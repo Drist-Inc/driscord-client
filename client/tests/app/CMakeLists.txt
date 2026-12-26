@@ -727,10 +727,12 @@ if(WIN32)
         ENVIRONMENT "QT_QPA_PLATFORM=windows;QSG_RHI_BACKEND=d3d11")
 endif()
 
+set(PROXY_TEST_SOURCES
+    calls/QtSignalingSocket.cpp api/ServerRoute.cpp api/CallProxyRoute.cpp api/ProxyLink.cpp
+    api/ProxyTunnel.cpp api/ProxyTunnel.h api/ProxyManager.cpp api/ProxyManager.h
+    api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp)
 driscord_client_test(test_qt_signaling_socket
-    SOURCES calls/QtSignalingSocket.cpp api/ServerRoute.cpp api/CallProxyRoute.cpp api/CallProxyCheck.cpp api/CallProxyCheck.h
-            api/ProxyLink.cpp api/ProxyTunnel.cpp api/ProxyTunnel.h api/ProxyManager.cpp api/ProxyManager.h
-            api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp
+    SOURCES ${PROXY_TEST_SOURCES} api/CallProxyCheck.cpp api/CallProxyCheck.h
     LIBS Qt6::Network Qt6::WebSockets Qt6::Qml driscord_core ${DRISCORD_LOG_ZLIB})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
@@ -740,7 +742,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DRISCORD_PROXY_ENGINE_BINARY}"
             "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box"
         VERBATIM)
-    foreach(proxy_test IN ITEMS test_application test_qt_signaling_socket test_proxy_versions)
+    list(TRANSFORM PROXY_TEST_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../app/")
+    add_executable(proxy_call_e2e proxy_call_e2e.cpp ${PROXY_TEST_SOURCES}
+        ../core/support/livekit_server.cpp ../core/support/livekit_heard.cpp
+        ../core/support/test_signaling_socket.cpp ../core/support/paced_feed.cpp)
+    target_include_directories(proxy_call_e2e PRIVATE ../../app ../../core ../../core/utils
+        ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/shared/utils ../core ../core/support)
+    target_compile_options(proxy_call_e2e PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
+    target_include_directories(proxy_call_e2e SYSTEM PRIVATE
+        $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(proxy_call_e2e PRIVATE
+        $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_COMPILE_DEFINITIONS>)
+    target_link_libraries(proxy_call_e2e PRIVATE Qt6::Test Qt6::Network Qt6::WebSockets Qt6::Qml
+        driscord_core driscord_webrtc_backend driscord::boringssl_headers
+        $<LINK_ONLY:driscord::google_webrtc> ${DRISCORD_LOG_ZLIB})
+    foreach(protocol IN ITEMS vless hysteria2)
+        add_test(NAME test_proxy_call_e2e_${protocol}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/proxy_call_e2e.py"
+                "${DRISCORD_PROXY_ENGINE_BINARY}" "$<TARGET_FILE:proxy_call_e2e>" ${protocol})
+        set_tests_properties(test_proxy_call_e2e_${protocol} PROPERTIES
+            TIMEOUT 30 SKIP_RETURN_CODE 77 LABELS "integration;client;media;proxy"
+            ENVIRONMENT "PULSE_SERVER=unix:/nonexistent/driscord-test")
+    endforeach()
+    foreach(proxy_test IN ITEMS proxy_call_e2e test_application test_qt_signaling_socket test_proxy_versions)
         add_dependencies(${proxy_test} stage_test_proxy_engine)
     endforeach()
     set_property(TEST test_proxy_link APPEND PROPERTY ENVIRONMENT "DRISCORD_SING_BOX=${DRISCORD_PROXY_ENGINE_BINARY}")

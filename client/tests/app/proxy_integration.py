@@ -83,7 +83,7 @@ def listener(command, kind, port, config=None):
                 time.sleep(0.02)
             else:
                 raise TimeoutError(f"{command[0]} did not start")
-            yield
+            yield process
         finally:
             process.terminate()
             try:
@@ -93,7 +93,7 @@ def listener(command, kind, port, config=None):
 
 
 @contextmanager
-def tunnel(binary, origin, cert, key, handshake_port):
+def tunnel(binary, targets, cert, key, handshake_port):
     kind = socket.SOCK_STREAM if handshake_port else socket.SOCK_DGRAM
     port = free_port(kind)
     tls = {"enabled": True, "server_name": SNI}
@@ -114,18 +114,39 @@ def tunnel(binary, origin, cert, key, handshake_port):
         inbound.update(type="hysteria2", users=[{"name": "local", "password": password}])
         tls.update(certificate_path=str(cert), key_path=str(key))
         link = f"hy2://{password}@{LOOPBACK}:{port}/?sni={SNI}"
-    ip, target = origin.server_address
     config = {
         "log": {"disabled": True},
         "inbounds": [inbound],
         "outbounds": [{"type": "direct", "tag": "origin", "inet4_bind_address": EGRESS}],
         "route": {"rules": [
-            {"network": "tcp", "ip_cidr": [ip + "/32"], "port": target, "action": "route", "outbound": "origin"},
+            *({"network": network, "ip_cidr": [ip + "/32"], "port": target,
+               "action": "route", "outbound": "origin"} for network, ip, target in targets),
             {"action": "reject"},
         ]},
     }
-    with listener([binary, "run", "-c", "stdin"], kind, port, config):
-        yield link
+    with listener([binary, "run", "-c", "stdin"], kind, port, config) as process:
+        yield link, process
+
+
+@contextmanager
+def proxy_server(binary, protocol, targets, temp):
+    cert, key = Path(temp) / "cert.pem", Path(temp) / "key.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-days", "1", "-keyout", key, "-out", cert, "-subj", "/CN=" + SNI,
+        "-addext", "subjectAltName=DNS:" + SNI, "-addext", "extendedKeyUsage=serverAuth",
+    ], check=True)
+    if protocol == "vless":
+        # REALITY uses this disposable TLS endpoint instead of connecting to a public site.
+        handshake = free_port(socket.SOCK_STREAM)
+        command = ["openssl", "s_server", "-accept", f"{LOOPBACK}:{handshake}", "-key", key, "-cert", cert,
+                   "-tls1_3", "-groups", "X25519", "-alpn", "h2,http/1.1", "-quiet", "-www"]
+        with listener(command, socket.SOCK_STREAM, handshake):
+            with tunnel(binary, targets, cert, key, handshake) as server:
+                yield server
+    else:
+        with tunnel(binary, targets, cert, key, None) as server:
+            yield server
 
 
 def main():
@@ -134,36 +155,25 @@ def main():
     parser.add_argument("qt_test", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp, Origin((interface_ip(), 0), Handler) as origin:
-        cert, key = Path(temp) / "cert.pem", Path(temp) / "key.pem"
-        subprocess.run([
-            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-            "-nodes", "-days", "1", "-keyout", key, "-out", cert, "-subj", "/CN=" + SNI,
-            "-addext", "subjectAltName=DNS:" + SNI, "-addext", "extendedKeyUsage=serverAuth",
-        ], check=True)
         ip, port = origin.server_address
-        env = dict(os.environ, SSL_CERT_FILE=str(cert), DRISCORD_TEST_ORIGIN=f"http://{ip}:{port}")
+        env = dict(os.environ, SSL_CERT_FILE=str(Path(temp) / "cert.pem"), DRISCORD_TEST_ORIGIN=f"http://{ip}:{port}")
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
         origin.arrived = threading.Event()
         origin.bypassed = threading.Event()
         thread = threading.Thread(target=origin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
-            # REALITY uses this disposable TLS endpoint instead of connecting to a public site.
-            handshake = free_port(socket.SOCK_STREAM)
-            command = ["openssl", "s_server", "-accept", f"{LOOPBACK}:{handshake}", "-key", key, "-cert", cert,
-                       "-tls1_3", "-groups", "X25519", "-alpn", "h2,http/1.1", "-quiet", "-www"]
-            with listener(command, socket.SOCK_STREAM, handshake):
-                for protocol, endpoint in (("Hysteria 2", None), ("VLESS REALITY", handshake)):
-                    with tunnel(args.sing_box, origin, cert, key, endpoint) as link:
-                        for test in TESTS:
-                            print(f"Testing {protocol} via {test}", flush=True)
-                            origin.arrived.clear()
-                            subprocess.run([args.qt_test, test], env=dict(env, DRISCORD_TEST_LINK=link),
-                                           check=True, timeout=20)
-                            if origin.bypassed.is_set():
-                                raise RuntimeError(f"Direct origin connection during {protocol} for {test}")
-                            if not origin.arrived.is_set():
-                                raise RuntimeError(f"No HTTP HEAD through {protocol} for {test}")
+            for protocol in ("hysteria2", "vless"):
+                with proxy_server(args.sing_box, protocol, [("tcp", ip, port)], temp) as (link, _):
+                    for test in TESTS:
+                        print(f"Testing {protocol} via {test}", flush=True)
+                        origin.arrived.clear()
+                        subprocess.run([args.qt_test, test], env=dict(env, DRISCORD_TEST_LINK=link),
+                                       check=True, timeout=20)
+                        if origin.bypassed.is_set():
+                            raise RuntimeError(f"Direct origin connection during {protocol} for {test}")
+                        if not origin.arrived.is_set():
+                            raise RuntimeError(f"No HTTP HEAD through {protocol} for {test}")
         finally:
             origin.shutdown()
             thread.join()
