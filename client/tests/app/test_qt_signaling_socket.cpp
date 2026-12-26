@@ -21,10 +21,12 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <QWebSocket>
 #include <QWebSocketServer>
+#include <cstdlib>
 
 #include <atomic>
 #include <chrono>
@@ -267,7 +269,16 @@ namespace {
 class TestQtSignalingSocket : public QObject {
     Q_OBJECT
 
+    QTemporaryDir m_settings;
+
 private slots:
+    void initTestCase() {
+        QVERIFY(m_settings.isValid());
+        QCoreApplication::setOrganizationName(QStringLiteral("DriscordTest"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+    }
+
     void cleanup() { QNetworkProxy::setApplicationProxy(QNetworkProxy()); }
 
     void opensReceivesAndSendsOffTheCallersThread() {
@@ -714,10 +725,15 @@ private slots:
         constexpr auto key = "DRISCORD_API_DIAGNOSTICS";
         const auto previous = qgetenv(key);
         const auto set = [&](const QByteArray& value) {
+#ifdef Q_OS_WIN
+            // diagnostics_enabled reads the executable's CRT, which can differ from Qt's.
+            QCOMPARE(_putenv_s(key, value.constData()), 0);
+#else
             if (value.isNull())
                 qunsetenv(key);
             else
                 qputenv(key, value);
+#endif
         };
         const auto restore = qScopeGuard([&] { set(previous); });
         const auto validHex = [](const QByteArray& value, qsizetype size) {

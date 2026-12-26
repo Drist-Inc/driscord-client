@@ -10,7 +10,7 @@ import signal
 import socket
 import subprocess
 import tempfile
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
 from proxy_integration import EGRESS, LOOPBACK, free_port, interface_ip, listener, proxy_server
@@ -53,7 +53,11 @@ class Monitor:
         await asyncio.gather(copy(reader, server), copy(upstream, writer))
 
     def media(self, front):
-        packet, peer = front.recvfrom(65536)
+        try:
+            packet, peer = front.recvfrom(65536)
+        except ConnectionResetError:
+            # Winsock reports ICMP port unreachable after the proxy has exited.
+            return
         if not self.allowed("ICE/UDP", peer):
             return
         self.datagrams += 1
@@ -90,23 +94,30 @@ async def exercise(args, temp, livekit):
     targets = [("tcp", ip, port), ("udp", ICE, udp)]
     config_path = temp / "livekit.yaml"
     config_path.write_text(json.dumps(config))
-    async with server:
+    async with server, AsyncExitStack() as stack:
+        # Windows cannot dial an adapter IP from a loopback source. Only the test
+        # proxy rewrites this destination. The advertised IP still catches bypasses.
+        if os.name == "nt":
+            await stack.enter_async_context(await asyncio.start_server(monitor.signal, LOOPBACK, port))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as front, \
                 listener([livekit, "--config", config_path], socket.SOCK_STREAM, http) as sfu, \
                 proxy_server(args.sing_box, args.protocol, targets, temp) as (link, proxy):
             front.bind((ICE, udp))
             front.setblocking(False)
             loop = asyncio.get_running_loop()
-            loop.add_reader(front, monitor.media, front)
             env = dict(os.environ, XDG_CONFIG_HOME=str(temp), XDG_DATA_HOME=str(temp),
                        SSL_CERT_FILE=str(temp / "cert.pem"), DRISCORD_TEST_ORIGIN=f"ws://{ip}:{port}",
                        DRISCORD_TEST_SECRET=secret, DRISCORD_TEST_LINK=link)
-            client = await asyncio.create_subprocess_exec(
-                args.client.resolve(), cwd=temp, env=env, start_new_session=True)
+            # A Windows GUI-subsystem QtTest binary has no console for its default logger.
+            result = temp / "qt-test.log"
+            command = [args.client.resolve(), "-o", "qt-test.log,txt"]
+            client = subprocess.Popen(command, cwd=temp, env=env,
+                                      start_new_session=os.name != "nt")
 
             async def interrupt_call():
+                loop.add_reader(front, monitor.media, front)
                 while not (temp / "media-ready").exists():
-                    if client.returncode is not None or proxy.poll() is not None:
+                    if client.poll() is not None or proxy.poll() is not None:
                         raise RuntimeError("Client or proxy exited before media was decoded")
                     await asyncio.sleep(.01)
                 if monitor.signals < 2 or not monitor.datagrams:
@@ -114,7 +125,9 @@ async def exercise(args, temp, livekit):
                 proxy.kill()
                 proxy.wait(timeout=2)
                 (temp / "proxy-down").touch()
-                if await client.wait() or sfu.poll() is not None:
+                while client.poll() is None:
+                    await asyncio.sleep(.01)
+                if client.returncode or sfu.poll() is not None:
                     raise RuntimeError("Call test failed or LiveKit unexpectedly exited")
 
             try:
@@ -122,15 +135,22 @@ async def exercise(args, temp, livekit):
             finally:
                 if client.returncode != 0:
                     # Terminate this test's local sing-box too if Qt crashed or timed out.
-                    with suppress(ProcessLookupError):
-                        os.killpg(client.pid, signal.SIGKILL)
-                    await client.wait()
+                    if os.name == "nt":
+                        if client.poll() is None:
+                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(client.pid)], timeout=3)
+                            client.kill()
+                    else:
+                        with suppress(ProcessLookupError):
+                            os.killpg(client.pid, signal.SIGKILL)
+                    client.wait(timeout=2)
                 # No graceful drain is needed for an ephemeral SFU after both clients have exited.
                 sfu.kill()
                 loop.remove_reader(front)
                 monitor.close()
                 print(f"{args.protocol}: proxied WebSockets={monitor.signals}, UDP packets={monitor.datagrams}, "
                       f"direct attempts={len(monitor.direct)}", flush=True)
+                if result.exists():
+                    print(result.read_text(encoding="utf-8", errors="replace"))
                 if monitor.direct:
                     raise AssertionError(f"Direct LiveKit traffic: {monitor.direct[:3]}")
 
@@ -149,7 +169,12 @@ def main():
     if "1.13.8" not in version.split():
         raise RuntimeError("Expected LiveKit Server 1.13.8")
     with tempfile.TemporaryDirectory() as work:
-        asyncio.run(exercise(args, Path(work), binary))
+        # add_reader for UDP monitoring needs a selector on Windows.
+        if os.name == "nt":
+            with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+                runner.run(exercise(args, Path(work), binary))
+        else:
+            asyncio.run(exercise(args, Path(work), binary))
 
 
 if __name__ == "__main__":

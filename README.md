@@ -39,6 +39,18 @@ cmake --build --preset client-tests --target proxy_call_e2e -j 3
 DRISCORD_LIVEKIT_SERVER=/path/to/livekit-server ctest --preset client-tests -j 2 --no-tests=error --output-on-failure -R '^test_proxy_call_e2e_(vless|hysteria2)$'
 ```
 
+For Windows x64, configure `client-windows` with `-DBUILD_TESTS=ON` and build the `proxy_call_e2e`, `test_proxy_link` and `test_qt_signaling_socket` targets. Run the resulting binaries on Windows with their Qt runtime DLLs, the staged `proxy/sing-box.exe`, OpenSSL on PATH, Python 3.11+ and the Windows LiveKit 1.13.8 binary. From the directory containing the executables, use PowerShell with `$tests` set to the absolute path of `client/tests/app`.
+
+```powershell
+$env:DRISCORD_LIVEKIT_SERVER = (Resolve-Path .\livekit-server.exe).Path
+$env:DRISCORD_SING_BOX = (Resolve-Path .\proxy\sing-box.exe).Path
+python "$tests\proxy_integration.py" $env:DRISCORD_SING_BOX .\test_qt_signaling_socket.exe
+python "$tests\proxy_call_e2e.py" $env:DRISCORD_SING_BOX .\proxy_call_e2e.exe vless
+python "$tests\proxy_call_e2e.py" $env:DRISCORD_SING_BOX .\proxy_call_e2e.exe hysteria2
+```
+
+The Windows test executables pass the temporary Hysteria 2 certificate to sing-box explicitly. This keeps verification enabled without installing a root certificate on the host. The normal client uses its standard trust store.
+
 Each case starts a local LiveKit server and a VLESS + REALITY or Hysteria 2 server. Two headless clients share one local sing-box process. They exchange synthetic audio and decode camera and screen tracks without capture hardware. Monitors reject direct WebSocket and ICE/UDP traffic throughout the call, after the remote proxy stops and during redial. The test also stops the local engine and checks that the next call fails. ICE over TCP is disabled for these cases.
 
 Without `DRISCORD_LIVEKIT_SERVER` the two cases skip locally. The Proxy calls workflow sets `DRISCORD_REQUIRE_PROXY_E2E=1` and requires both cases to pass.

@@ -735,12 +735,11 @@ driscord_client_test(test_qt_signaling_socket
     SOURCES ${PROXY_TEST_SOURCES} api/CallProxyCheck.cpp api/CallProxyCheck.h
     LIBS Qt6::Network Qt6::WebSockets Qt6::Qml driscord_core ${DRISCORD_LOG_ZLIB})
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING))
     add_custom_target(stage_test_proxy_engine
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DRISCORD_PROXY_ENGINE_BINARY}"
-            "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box"
+            "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box${CMAKE_EXECUTABLE_SUFFIX}"
         VERBATIM)
     list(TRANSFORM PROXY_TEST_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../app/")
     add_executable(proxy_call_e2e proxy_call_e2e.cpp ${PROXY_TEST_SOURCES}
@@ -748,6 +747,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         ../core/support/test_signaling_socket.cpp ../core/support/paced_feed.cpp)
     target_include_directories(proxy_call_e2e PRIVATE ../../app ../../core ../../core/utils
         ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/shared/utils ../core ../core/support)
+    if(WIN32)
+        target_compile_definitions(proxy_call_e2e PRIVATE DRISCORD_TEST_PROXY_CA=1)
+        target_compile_definitions(test_qt_signaling_socket PRIVATE DRISCORD_TEST_PROXY_CA=1)
+    endif()
     target_compile_options(proxy_call_e2e PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
     target_include_directories(proxy_call_e2e SYSTEM PRIVATE
         $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_INCLUDE_DIRECTORIES>)
@@ -756,6 +759,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(proxy_call_e2e PRIVATE Qt6::Test Qt6::Network Qt6::WebSockets Qt6::Qml
         driscord_core driscord_webrtc_backend driscord::boringssl_headers
         $<LINK_ONLY:driscord::google_webrtc> ${DRISCORD_LOG_ZLIB})
+    foreach(proxy_test IN ITEMS proxy_call_e2e test_application test_qt_signaling_socket test_proxy_versions)
+        add_dependencies(${proxy_test} stage_test_proxy_engine)
+    endforeach()
+endif()
+
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     foreach(protocol IN ITEMS vless hysteria2)
         add_test(NAME test_proxy_call_e2e_${protocol}
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/proxy_call_e2e.py"
@@ -763,9 +773,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         set_tests_properties(test_proxy_call_e2e_${protocol} PROPERTIES
             TIMEOUT 30 SKIP_RETURN_CODE 77 LABELS "integration;client;media;proxy"
             ENVIRONMENT "PULSE_SERVER=unix:/nonexistent/driscord-test")
-    endforeach()
-    foreach(proxy_test IN ITEMS proxy_call_e2e test_application test_qt_signaling_socket test_proxy_versions)
-        add_dependencies(${proxy_test} stage_test_proxy_engine)
     endforeach()
     set_property(TEST test_proxy_link APPEND PROPERTY ENVIRONMENT "DRISCORD_SING_BOX=${DRISCORD_PROXY_ENGINE_BINARY}")
     add_test(NAME test_proxy_integration

@@ -96,6 +96,11 @@ namespace proxy_link {
         }
 
         bool hysteria(Parameters& params, const QString& auth, QJsonObject& out, QJsonObject& tls) {
+#if defined(DRISCORD_TEST_PROXY_CA)
+            // Go on Windows ignores SSL_CERT_FILE. Trust the ephemeral CA only in the E2E binary.
+            if (const auto cert = qEnvironmentVariable("SSL_CERT_FILE"); !cert.isEmpty())
+                tls["certificate_path"] = cert;
+#endif
             // pinSHA256 pins the certificate, not the public key. Reject unsupported pins and never disable verification.
             const auto insecure = params.take("insecure");
             if (!insecure.isEmpty() && insecure != "0" && insecure != "false")

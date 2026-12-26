@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the Qt proxy paths against local Hysteria 2 and VLESS REALITY servers on Linux."""
+"""Exercise the Qt proxy paths against local Hysteria 2 and VLESS REALITY servers on Linux and Windows."""
 
 import argparse
 import errno
-import fcntl
 import json
 import os
 import secrets
@@ -24,7 +23,13 @@ TESTS = ("proxyLinkReachesOrigin", "proxyLinkRoutesApplication")
 
 
 def interface_ip():
-    # Qt bypasses the proxy for loopback destinations. Query local interfaces without DNS or a network probe.
+    # Qt bypasses the proxy for loopback destinations. Select a local adapter address.
+    if os.name == "nt":
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if not ip.startswith("127."):
+                return ip
+        raise RuntimeError("The Qt proxy test requires a non-loopback local IPv4 address")
+    import fcntl
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         for _, name in socket.if_nameindex():
             if name == "lo":
@@ -120,7 +125,9 @@ def tunnel(binary, targets, cert, key, handshake_port):
         "outbounds": [{"type": "direct", "tag": "origin", "inet4_bind_address": EGRESS}],
         "route": {"rules": [
             *({"network": network, "ip_cidr": [ip + "/32"], "port": target,
-               "action": "route", "outbound": "origin"} for network, ip, target in targets),
+               "action": "route", "outbound": "origin",
+               **({"override_address": LOOPBACK} if os.name == "nt" and network == "tcp" else {})}
+              for network, ip, target in targets),
             {"action": "reject"},
         ]},
     }
@@ -154,8 +161,9 @@ def main():
     parser.add_argument("sing_box", type=Path)
     parser.add_argument("qt_test", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as temp, Origin((interface_ip(), 0), Handler) as origin:
-        ip, port = origin.server_address
+    ip = interface_ip()
+    with tempfile.TemporaryDirectory() as temp, Origin((LOOPBACK if os.name == "nt" else ip, 0), Handler) as origin:
+        port = origin.server_port
         env = dict(os.environ, SSL_CERT_FILE=str(Path(temp) / "cert.pem"), DRISCORD_TEST_ORIGIN=f"http://{ip}:{port}")
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
         origin.arrived = threading.Event()
