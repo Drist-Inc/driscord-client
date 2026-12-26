@@ -29,7 +29,7 @@ AttachmentMediaPlayer {
     readonly property real seekDuration: root.pendingSeekPosition >= 0 ? root.pendingSeekDuration : (root.timelineReady ? root.duration : 0)
     property AttachmentMediaPlayer posterPlayer: AttachmentMediaPlayer {
         objectName: "videoPosterPlayer"
-        onPosterReady: source => root.finishVideoPoster(source.toString())
+        onPosterReady: (source, cached) => root.finishVideoPoster(source.toString(), cached)
     }
     property var videoPosters: ({})
     property var videoPosterOrder: []
@@ -145,15 +145,20 @@ AttachmentMediaPlayer {
     function queueVideoPoster(attachmentId: real, messages: var): bool {
         if (attachmentId < 0 || !messages || root.videoPoster(attachmentId) !== "")
             return false;
-        if (root.videoPosterInFlight === attachmentId
-                || root.videoPosterQueue.some(request => request.attachmentId === attachmentId))
+        const existing = root.videoPosterQueue.find(request => request.attachmentId === attachmentId);
+        if (existing) {
+            ++existing.viewers;
             return true;
-        root.videoPosterQueue = root.videoPosterQueue.concat([{attachmentId: attachmentId, messages: messages}]);
+        }
+        root.videoPosterQueue = root.videoPosterQueue.concat([{attachmentId: attachmentId, messages: messages, viewers: 1}]);
         Qt.callLater(root.startVideoPoster);
         return true;
     }
 
     function cancelVideoPoster(attachmentId: real) {
+        const pending = root.videoPosterQueue.find(request => request.attachmentId === attachmentId);
+        if (!pending || --pending.viewers > 0)
+            return;
         root.videoPosterQueue = root.videoPosterQueue.filter(request => request.attachmentId !== attachmentId);
         if (root.videoPosterInFlight === attachmentId) {
             root.videoPosterInFlight = -1;
@@ -174,15 +179,8 @@ AttachmentMediaPlayer {
                 || root.mediaStatus === MediaPlayer.LoadingMedia)
             return;
         const request = root.videoPosterQueue[0];
-        const cached = request.messages.cachedVideoPoster(request.attachmentId);
-        if (cached !== "") {
-            root.videoPosterQueue = root.videoPosterQueue.slice(1);
-            root.rememberVideoPoster(request.attachmentId, cached);
-            Qt.callLater(root.startVideoPoster);
-            return;
-        }
         root.videoPosterInFlight = request.attachmentId;
-        if (request.messages.requestVideoPoster(request.attachmentId, root.posterPlayer))
+        if (request.messages && request.messages.requestVideoPoster(request.attachmentId, root.posterPlayer))
             return;
         root.videoPosterInFlight = -1;
         root.videoPosterQueue = root.videoPosterQueue.slice(1);
@@ -190,7 +188,7 @@ AttachmentMediaPlayer {
         Qt.callLater(root.startVideoPoster);
     }
 
-    function finishVideoPoster(url: string) {
+    function finishVideoPoster(url: string, cached: bool) {
         const attachmentId = root.videoPosterInFlight;
         if (attachmentId < 0)
             return;
@@ -198,7 +196,7 @@ AttachmentMediaPlayer {
         const request = root.videoPosterQueue[0];
         root.videoPosterQueue = root.videoPosterQueue.slice(1);
         if (url !== "") {
-            if (request && request.attachmentId === attachmentId)
+            if (!cached && request && request.messages && request.attachmentId === attachmentId)
                 request.messages.storeVideoPoster(attachmentId, url);
             root.rememberVideoPoster(attachmentId, url);
         } else {

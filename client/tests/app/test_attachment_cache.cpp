@@ -1,6 +1,9 @@
 #include "data/AttachmentCache.h"
 #include <QDateTime>
 #include <QFile>
+#include <QImage>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThreadPool>
@@ -14,6 +17,124 @@ class TestAttachmentCache final : public QObject {
     }
 
 private slots:
+    void posterChecksRunOffThread() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 1000000, {}, {});
+        const handlers::AttachmentId id{12};
+        const auto path = cache.videoPosterPath(id);
+        QImage picture(32, 18, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QVERIFY(picture.save(path, "JPEG"));
+        auto* pool = QThreadPool::globalInstance();
+        QVERIFY(pool->waitForDone(5000));
+        const int threads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        QSemaphore gate;
+        pool->start([&gate] { gate.acquire(); });
+        auto release = qScopeGuard([&] {
+            gate.release();
+            pool->waitForDone(5000);
+            pool->setMaxThreadCount(threads);
+        });
+        QStringList results;
+        QObject first, second;
+        const auto done = [&](const auto& url) { results.append(url.value()); };
+        cache.checkVideoPoster(id, &first, done);
+        cache.checkVideoPoster(id, &second, done);
+        QVERIFY(results.isEmpty());
+        QVERIFY(QFile::remove(path));
+        gate.release();
+        QTRY_COMPARE(results.size(), 2);
+        QVERIFY(results.first().isEmpty());
+        QVERIFY(results.last().isEmpty());
+    }
+
+    void duplicateViewersShareOneReadAndRetryAfterCorruption() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 1000000, {}, {});
+        const handlers::AttachmentId id{42};
+        const auto path = cache.videoPosterPath(id);
+        QVERIFY(oldFile(path)); // Not a JPEG.
+        auto* pool = QThreadPool::globalInstance();
+        QObject first, second;
+        QStringList results;
+        const auto done = [&](const auto& url) { results.append(url.value()); };
+        cache.checkVideoPoster(id, &first, done);
+        QVERIFY(pool->waitForDone(5000));
+
+        // Replace the file after the first read but before its queued reply.
+        // Another read would see blue instead of the same cache miss.
+        QImage picture(32, 18, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QVERIFY(picture.save(path, "JPEG"));
+        cache.checkVideoPoster(id, &second, done);
+        QTRY_COMPARE(results.size(), 2);
+        QCOMPARE(results, QStringList({QString{}, QString{}}));
+        cache.checkVideoPoster(id, &first, done);
+        QTRY_COMPARE(results.size(), 3);
+        QCOMPARE(QUrl(results.last()).toLocalFile(), path);
+        QVERIFY(pool->waitForDone(5000));
+
+        // A previous hit must not authorize a different file at the same path.
+        cache.checkVideoPoster(id, &first, done);
+        QTRY_COMPARE(results.size(), 4);
+        QCOMPARE(results.last(), results.at(2));
+        QFile replacement(path);
+        const auto size = replacement.size();
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write(QByteArray(size, 'x')), size);
+        replacement.close();
+        cache.checkVideoPoster(id, &first, done);
+        QTRY_COMPARE(results.size(), 5);
+        QVERIFY(results.last().isEmpty());
+    }
+
+    void cancellationIsPerViewerAndStaleResultsCannotFinishANewRead() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 1000000, {}, {});
+        const handlers::AttachmentId id{42};
+        auto* pool = QThreadPool::globalInstance();
+        QObject remaining;
+        QList<std::optional<QString>> results;
+        const auto done = [&](const auto& url) { results.append(url); };
+        {
+            QObject first;
+            cache.checkVideoPoster(id, &first, done);
+            cache.checkVideoPoster(id, &remaining, done);
+        }
+        QVERIFY(pool->waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(results.size(), 1);
+        QVERIFY(results.first() && results.first()->isEmpty());
+
+        {
+            QObject last;
+            cache.checkVideoPoster(id, &last, done);
+            QVERIFY(pool->waitForDone(5000));
+        }
+        QImage picture(32, 18, QImage::Format_RGB32);
+        picture.fill(Qt::green);
+        const auto path = cache.videoPosterPath(id);
+        QVERIFY(picture.save(path, "JPEG"));
+        cache.checkVideoPoster(id, &remaining, done);
+        QTRY_COMPARE(results.size(), 2);
+        QCOMPARE(QUrl(results.last().value()).toLocalFile(), path);
+
+        cache.checkVideoPoster(id, &remaining, done);
+        QVERIFY(pool->waitForDone(5000));
+        cache.forgetShown();
+        QCOMPARE(results.size(), 3);
+        QVERIFY(!results.last());
+        cache.checkVideoPoster(id, &remaining, done);
+        cache.stop();
+        QVERIFY(pool->waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(results.size(), 3);
+    }
+
     void trimCoalescesAndProtectsCurrentFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

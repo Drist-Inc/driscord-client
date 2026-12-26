@@ -4,10 +4,12 @@
 #include "data/Directory.h"
 #include "data/Emoji.h"
 #include "data/GifSearch.h"
+#include "data/MessageMedia.h"
 #include "data/MessageTimeline.h"
 #include "data/Messages.h"
 #include "data/RecordModel.h"
 #include "data/UserDirectory.h"
+#include "media/AttachmentMediaPlayer.h"
 #include "session/Session.h"
 #include "support/session_harness.h"
 
@@ -473,6 +475,43 @@ private slots:
         QVERIFY(notifications <= 100);
     }
 
+    void posterLookupFollowsThePlayerAndConversation() {
+        Timeline t;
+        t.load(1, 1);
+        MessageMedia media(nullptr, nullptr, &t.cache);
+        AttachmentMediaPlayer player;
+        QSignalSpy posters(&player, &AttachmentMediaPlayer::posterReady);
+        const auto path = t.cache.videoPosterPath(handlers::AttachmentId{1});
+        QImage image(32, 18, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(path, "JPEG"));
+        QVERIFY(media.requestVideoPoster(t.core, 1, &player));
+        player.clearSource();
+        QVERIFY(media.requestVideoPoster(t.core, 1, &player));
+        QTRY_COMPARE(posters.size(), 1);
+        QCOMPARE(posters.front().front().toUrl().toLocalFile(), path);
+        QVERIFY(posters.front().at(1).toBool());
+        QVERIFY(!player.sourceDevice());
+
+        QVERIFY(media.requestVideoPoster(t.core, 1, &player));
+        t.cache.forgetShown();
+        QCOMPARE(posters.size(), 2);
+        QVERIFY(posters.last().front().toUrl().isEmpty());
+        {
+            MessageMedia temporary(nullptr, nullptr, &t.cache);
+            QVERIFY(temporary.requestVideoPoster(t.core, 1, &player));
+        }
+        QTRY_COMPARE(posters.size(), 3);
+        QVERIFY(posters.last().front().toUrl().isEmpty());
+
+        QVERIFY(media.requestVideoPoster(t.core, 1, &player));
+        t.core.deleted(t.core.messages().front().id);
+        QTRY_COMPARE(posters.size(), 4);
+        QVERIFY(posters.last().front().toUrl().isEmpty());
+        QVERIFY(!media.requestVideoPoster(t.core, 1, &player));
+        QVERIFY(!player.sourceDevice());
+    }
+
     void videoPostersSurviveReopeningTheCache() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -484,12 +523,16 @@ private slots:
         QVERIFY(image.save(&encoded, "JPEG"));
         {
             AttachmentCache cache(directory.path(), 1024 * 1024, {}, {});
-            QVERIFY(cache.videoPoster(attachment).isEmpty());
+            QStringList missing;
+            cache.checkVideoPoster(attachment, this, [&](const auto& url) { missing.append(url.value()); });
+            QTRY_COMPARE(missing, QStringList{QString{}});
             QVERIFY(!cache.storeVideoPoster(attachment, "invalid jpeg"));
             QVERIFY(cache.storeVideoPoster(attachment, encoded.data()));
         }
         AttachmentCache reopened(directory.path(), 1024 * 1024, {}, {});
-        const QUrl poster(reopened.videoPoster(attachment));
+        QUrl poster;
+        reopened.checkVideoPoster(attachment, this, [&](const auto& url) { poster = QUrl(url.value()); });
+        QTRY_VERIFY(!poster.isEmpty());
         QVERIFY(poster.isLocalFile());
         QCOMPARE(QImage(poster.toLocalFile()).size(), image.size());
         QThreadPool::globalInstance()->waitForDone();

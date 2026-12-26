@@ -24,6 +24,7 @@ public:
                 const driscord::messages::Messages::AttachmentSource& source,
                 bool poster = false,
                 QString posterSavePath = {});
+    QObject* beginPosterLookup();
     Q_INVOKABLE bool openBrowserVideo(const QUrl& file);
     Q_INVOKABLE void clearSource();
     Q_INVOKABLE void playFromControl();
@@ -31,7 +32,7 @@ public:
     qint64 presentationPosition() const;
 
 signals:
-    void posterReady(const QUrl& source);
+    void posterReady(const QUrl& source, bool cached);
     void presentationPositionChanged();
 
 private:
@@ -42,6 +43,7 @@ private:
     void finishPoster(const QUrl& source);
 
     std::unique_ptr<AttachmentStream> m_stream;
+    std::unique_ptr<QObject> m_posterLookup;
     QVideoSink* m_posterSink = nullptr;
     QMetaObject::Connection m_presentationConnection;
     qint64 m_presentedPosition = 0;

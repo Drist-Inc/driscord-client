@@ -1443,8 +1443,6 @@ bool Messages::requestVideoPoster(qlonglong attachmentId, AttachmentMediaPlayer*
     return m_media->requestVideoPoster(m_core, attachmentId, player);
 }
 
-QString Messages::cachedVideoPoster(qlonglong attachmentId) { return m_media->cachedVideoPoster(m_core, attachmentId); }
-
 bool Messages::storeVideoPoster(qlonglong attachmentId, const QString& dataUrl) {
     return m_media->storeVideoPoster(m_core, attachmentId, dataUrl);
 }

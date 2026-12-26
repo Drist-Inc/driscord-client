@@ -299,7 +299,6 @@ public:
     Q_INVOKABLE void fetch(qlonglong attachmentId, bool preview);
     Q_INVOKABLE void stream(qlonglong attachmentId, AttachmentMediaPlayer* player);
     Q_INVOKABLE bool requestVideoPoster(qlonglong attachmentId, AttachmentMediaPlayer* player);
-    Q_INVOKABLE QString cachedVideoPoster(qlonglong attachmentId);
     Q_INVOKABLE bool storeVideoPoster(qlonglong attachmentId, const QString& dataUrl);
     Q_INVOKABLE void cancel(qlonglong attachmentId, bool preview);
     Q_INVOKABLE void refreshGifs();

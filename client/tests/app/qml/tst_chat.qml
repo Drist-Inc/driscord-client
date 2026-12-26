@@ -3423,6 +3423,22 @@ UiTestCase {
         view.destroy();
     }
 
+    function test_posterWaitsForTheLastVisibleRow() {
+        messages.posterSource = uiTestHarness.makeImage(64, 36, "blue");
+        const player = make("AttachmentPlayer");
+        verify(player.queueVideoPoster(81, messages));
+        verify(player.queueVideoPoster(81, messages));
+        player.cancelVideoPoster(81);
+        compare(player.videoPosterQueue.length, 1);
+        tryVerify(() => player.videoPoster(81) !== "");
+        compare(calls("poster"), [[81]]);
+        compare(calls("posterStore"), [[81]]);
+        verify(player.queueVideoPoster(82, messages));
+        player.cancelVideoPoster(82);
+        compare(player.videoPosterQueue.length, 0);
+        player.destroy();
+    }
+
     function test_videoShowsTheFirstFrameWithoutStartingPlayback() {
         failOnWarning(/.*queueVideoPoster.*null.*/);
         const source = uiTestHarness.makeImage(64, 36, "blue").toString();
@@ -3438,6 +3454,7 @@ UiTestCase {
         const poster = child(video, "videoPoster");
         tryCompare(poster, "status", Image.Ready);
         compare(poster.source.toString(), source);
+        compare(video.posterRequestedId, -1);
         compare(poster.visible, true);
         compare(player.attachmentId, -1);
         compare(calls("stream"), []);
@@ -3462,6 +3479,7 @@ UiTestCase {
         tryCompare(restoredPoster, "status", Image.Ready);
         compare(restoredPoster.source.toString(), source);
         compare(calls("poster"), [[81]]);
+        compare(calls("posterStore"), [[81]]);
         compare(restoredPlayer.attachmentId, -1);
         compare(calls("stream"), []);
         restoredVideo.destroy();

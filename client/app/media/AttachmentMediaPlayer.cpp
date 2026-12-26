@@ -543,7 +543,14 @@ void AttachmentMediaPlayer::stopSourceInternal() {
     resetPresentationPosition();
 }
 
+QObject* AttachmentMediaPlayer::beginPosterLookup() {
+    clearSource();
+    m_posterLookup = std::make_unique<QObject>();
+    return m_posterLookup.get();
+}
+
 void AttachmentMediaPlayer::clearSource() {
+    m_posterLookup.reset();
     ++m_posterGeneration;
     stopSourceInternal();
 }
@@ -622,7 +629,7 @@ void AttachmentMediaPlayer::preparePoster(QString posterSavePath) {
                         app,
                         [self, generation, result = std::move(result)] {
                             if (self && self->m_posterGeneration == generation)
-                                emit self->posterReady(result);
+                                emit self->posterReady(result, false);
                         },
                         Qt::QueuedConnection);
             });
@@ -632,5 +639,5 @@ void AttachmentMediaPlayer::preparePoster(QString posterSavePath) {
 
 void AttachmentMediaPlayer::finishPoster(const QUrl& source) {
     clearSource();
-    emit posterReady(source);
+    emit posterReady(source, false);
 }

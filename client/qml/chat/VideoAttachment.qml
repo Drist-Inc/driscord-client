@@ -68,7 +68,8 @@ Item {
     Component.onDestruction: {
         if (!root.player)
             return;
-        root.player.cancelVideoPoster(root.attachment.id);
+        if (root.posterRequestedId >= 0)
+            root.player.cancelVideoPoster(root.posterRequestedId);
         if (!root.current)
             return;
         if (root.player.automatic)
@@ -95,6 +96,10 @@ Item {
         root.syncPoster();
     }
     onPosterWantedChanged: root.syncPoster()
+    onPosterUrlChanged: {
+        if (!Platform.isWeb && root.posterUrl !== "" && root.posterRequestedId === root.attachment.id)
+            root.posterRequestedId = -1;
+    }
     onFailedChanged: if (root.failed && root.player.automatic)
         root.player.releaseAutomatic()
     onLoadedChanged: {

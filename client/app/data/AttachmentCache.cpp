@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "media/sandboxed_image_decoder.hpp"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -106,27 +107,81 @@ QString AttachmentCache::videoPosterPath(handlers::AttachmentId attachment) cons
            QStringLiteral(".jpg");
 }
 
-QString AttachmentCache::videoPoster(handlers::AttachmentId attachment) {
-    if (attachment.value <= 0)
-        return {};
-    const QString path = videoPosterPath(attachment);
-    if (!QFileInfo::exists(path)) {
-        m_verifiedPosters.remove(path);
-        return {};
+struct AttachmentCache::PosterCheck : QObject {
+    struct Viewer {
+        QPointer<QObject> context;
+        PosterResult done;
+    };
+    QList<Viewer> viewers;
+
+    void finish(const std::optional<QString>& url) {
+        for (const auto& viewer : std::as_const(viewers))
+            if (viewer.context)
+                viewer.done(url);
     }
-    if (m_verifiedPosters.contains(path))
-        return handOut(path.toStdString());
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
-    const QByteArray jpeg = file.read(kVideoPosterMaxBytes + 1);
-    if (!validVideoPoster(jpeg)) {
+};
+
+void AttachmentCache::checkVideoPoster(handlers::AttachmentId attachment, QObject* context, PosterResult done) {
+    const auto id = attachment.value;
+    auto& check = m_posterChecks[id];
+    const bool start = !check;
+    if (start)
+        check = std::make_shared<PosterCheck>();
+    check->viewers.append({context, std::move(done)});
+    const std::weak_ptr<PosterCheck> weak = check;
+    const QPointer<AttachmentCache> self(this);
+    connect(context, &QObject::destroyed, check.get(), [self, id, weak] {
+        // The last viewer leaving invalidates work even if it is already queued.
+        auto current = weak.lock();
+        if (!self || !current || self->m_posterChecks.value(id) != current)
+            return;
+        current->viewers.removeIf([](const auto& viewer) { return !viewer.context; });
+        if (current->viewers.isEmpty())
+            self->m_posterChecks.remove(id);
+    });
+    if (!start)
+        return;
+
+    const auto path = videoPosterPath(attachment);
+    const auto* previous = m_verifiedPosters.object(id);
+    const QByteArray verified = previous ? *previous : QByteArray{};
+    QThreadPool::globalInstance()->start([self, weak, path, id, verified] {
+        if (weak.expired())
+            return;
+        QFile file(path);
+        const auto jpeg = file.open(QIODevice::ReadOnly) ? file.read(kVideoPosterMaxBytes + 1) : QByteArray{};
         file.close();
-        QFile::remove(path);
-        return {};
-    }
-    m_verifiedPosters.insert(path);
-    return handOut(path.toStdString());
+        if (weak.expired())
+            return;
+        QByteArray fingerprint;
+        if (!jpeg.isEmpty() && jpeg.size() <= kVideoPosterMaxBytes) {
+            fingerprint = QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256);
+            if (weak.expired())
+                return;
+            if (fingerprint != verified && !validVideoPoster(jpeg))
+                fingerprint.clear();
+        }
+        if (weak.expired())
+            return;
+        // Do not unlink a rejected file here. A concurrent writer may already have
+        // replaced it. Regenerating a poster replaces the old file atomically.
+        if (auto* app = QCoreApplication::instance())
+            QMetaObject::invokeMethod(
+                app,
+                [self, weak, id, path, fingerprint] {
+                    auto current = weak.lock();
+                    if (!self || !current || self->m_posterChecks.value(id) != current)
+                        return;
+                    self->m_posterChecks.remove(id);
+                    if (fingerprint.isEmpty()) {
+                        current->finish(QString{});
+                        return;
+                    }
+                    self->m_verifiedPosters.insert(id, new QByteArray(fingerprint));
+                    current->finish(self->handOut(path.toStdString()));
+                },
+                Qt::QueuedConnection);
+    });
 }
 
 bool AttachmentCache::storeVideoPoster(handlers::AttachmentId attachment, const QByteArray& jpeg) {
@@ -137,7 +192,6 @@ bool AttachmentCache::storeVideoPoster(handlers::AttachmentId attachment, const 
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(jpeg) != jpeg.size() || !file.commit())
         return false;
-    m_verifiedPosters.insert(path);
     trimSoon();
     return true;
 }
@@ -157,10 +211,9 @@ void AttachmentCache::storeVideoPosterAsync(handlers::AttachmentId attachment, Q
         if (auto* app = QCoreApplication::instance())
             QMetaObject::invokeMethod(
                 app,
-                [self, path] {
+                [self] {
                     if (!self)
                         return;
-                    self->m_verifiedPosters.insert(path);
                     self->trimSoon();
                 },
                 Qt::QueuedConnection);
@@ -171,7 +224,6 @@ void AttachmentCache::markVideoPosterStored(handlers::AttachmentId attachment) {
     if (attachment.value <= 0)
         return;
     const QString path = videoPosterPath(attachment);
-    m_verifiedPosters.insert(path);
     (void) handOut(path.toStdString());
     trimSoon();
 }
@@ -187,7 +239,11 @@ QString AttachmentCache::handOut(const std::string& held) {
     return QUrl::fromLocalFile(path).toString();
 }
 
-void AttachmentCache::forgetShown() { m_handed.clear(); }
+void AttachmentCache::forgetShown() {
+    m_handed.clear();
+    const auto stale = std::exchange(m_posterChecks, {});
+    for (const auto& check : stale) check->finish(std::nullopt);
+}
 
 void AttachmentCache::trimSoon() { m_trim->start(); }
 
@@ -222,12 +278,12 @@ void AttachmentCache::stop() {
     m_trim->stop();
     m_trimPending = false;
     m_handed.clear();
+    m_posterChecks.clear();
     m_verifiedPosters.clear();
 }
 
 void AttachmentCache::evicted(const QStringList& paths) {
     for (const auto& path : paths) {
-        m_verifiedPosters.remove(path);
         if (!m_handed.remove(path))
             continue;
         QString name = QFileInfo(path).fileName();
