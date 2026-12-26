@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/../DriscordHelpers.cmake)
 
-driscord_cache_from_env(DRISCORD_HWVIDEO_TAG STRING "v0.3.9" "Git tag or commit of Drist-Inc/hwvideo")
+driscord_cache_from_env(DRISCORD_HWVIDEO_TAG STRING "v0.3.10" "Git tag or commit of Drist-Inc/hwvideo")
 driscord_cache_from_env(DRISCORD_HWVIDEO_GIT_REPOSITORY STRING "" "Optional git repository URL override for Drist-Inc/hwvideo")
 
 set(HWVIDEO_BUILD_TESTS OFF CACHE BOOL "Build hwvideo unit tests" FORCE)
