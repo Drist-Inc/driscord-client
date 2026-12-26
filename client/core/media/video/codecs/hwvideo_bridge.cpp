@@ -124,10 +124,12 @@ namespace driscord::media::detail {
                 native_ = settings.native;
                 width_ = settings.width;
                 height_ = settings.height;
+                const auto hw_settings = to_hwvideo_settings(settings);
+                colour_ = hw_settings.colour;
 #if defined(_WIN32)
                 d3d_input_.reset();
 #endif
-                auto res = backend_->open(to_hwvideo_settings(settings));
+                auto res = backend_->open(hw_settings);
                 if (!res)
                     return std::unexpected(to_driscord_fault(res.error()));
                 return {};
@@ -138,6 +140,7 @@ namespace driscord::media::detail {
                 ::hwvideo::FrameInput input{};
                 input.width = buffer.width();
                 input.height = buffer.height();
+                input.colour = colour_;
 
                 // Keep any locally converted I420 buffer alive for the synchronous backend_->encode() call.
                 // Direct hwvideo backends (NVENC, MF, VA-API, VideoToolbox) synchronously copy/upload
@@ -204,6 +207,19 @@ namespace driscord::media::detail {
 #else
                     return std::unexpected(EncoderFault{"Native frames unsupported on this platform", false});
 #endif
+                } else if (buffer.type() == webrtc::VideoFrameBuffer::Type::kNV12) {
+                    const auto* nv12 = buffer.GetNV12();
+                    if (!nv12)
+                        return std::unexpected(EncoderFault{"Invalid NV12 frame buffer", false});
+                    input.nv12 = ::hwvideo::Nv12FrameView{
+                        .y = nv12->DataY(),
+                        .uv = nv12->DataUV(),
+                        .y_stride = nv12->StrideY(),
+                        .uv_stride = nv12->StrideUV(),
+                        .width = nv12->width(),
+                        .height = nv12->height(),
+                        .keep_alive = {},
+                    };
                 } else {
                     const webrtc::I420BufferInterface* i420 = nullptr;
                     if (buffer.type() == webrtc::VideoFrameBuffer::Type::kI420) {
@@ -268,6 +284,7 @@ namespace driscord::media::detail {
             bool native_ = false;
             int width_ = 0;
             int height_ = 0;
+            ::hwvideo::EncoderColour colour_{};
         };
     } // namespace
 
