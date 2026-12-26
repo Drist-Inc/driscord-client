@@ -1189,6 +1189,25 @@ namespace {
         EXPECT_EQ(m.read_before_open(), 9);
     }
 
+    TEST_F(MessagesTest, LeavingDeepHistoryReleasesExcessStorageAndKeepsTheNewestPage) {
+        m.open_direct(kPeer);
+        constexpr auto count = 8192;
+        auto page = direct_page({});
+        page.messages.reserve(count);
+        for (int id = count; id > 0; --id) page.messages.push_back(direct_message(id, 7, 1, "message"));
+        api.answer(direct_history(), page);
+        ASSERT_EQ(m.messages().size(), count);
+        m.close();
+        m.open_direct(kPeer);
+        ASSERT_EQ(m.messages().size(), message_config::kCachedMessages);
+        EXPECT_LE(m.messages().capacity(), 2 * message_config::kCachedMessages);
+        EXPECT_EQ(m.messages().front().id.value, count);
+        EXPECT_EQ(m.messages().back().id.value, count + 1 - message_config::kCachedMessages);
+        EXPECT_TRUE(m.has_more());
+        m.older();
+        EXPECT_EQ(api.count(direct_history(count + 1 - message_config::kCachedMessages)), 1u);
+    }
+
     TEST_F(MessagesTest, CachedWindowsAreBoundedAndEvictTheLeastRecentlyOpenedConversation) {
         m.open_direct(kPeer);
         auto many = direct_page({});
