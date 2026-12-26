@@ -889,7 +889,8 @@ namespace test_util {
             "port: " + std::to_string(port_) +
             "\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: " + std::to_string(tcp.port) +
             "\n  udp_port: " + std::to_string(udp.port) +
-            "\n  use_external_ip: false\n  node_ip: 127.0.0.1\n  enable_loopback_candidate: true\n  "
+            "\n  use_external_ip: false\n  node_ip: 127.0.0.1\n  ips:\n    includes: [127.0.0.1/32]\n  "
+            "enable_loopback_candidate: true\n  "
             "allow_tcp_fallback: true\n  packet_buffer_size_video: 6000\n  packet_buffer_size_audio: 500\n  "
             "congestion_control:\n    allow_pause: true\naudio:\n  active_red_encoding: true\n  "
             "enable_loss_proxying: true\nkeys:\n  " +

@@ -87,11 +87,13 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
     m_renderRelay->engine = this;
     auto* sinks = m_videoSinks.get();
     m_controller = std::make_unique<CallController>(
-        [this](auto& runtime, auto callbacks) {
-            return std::make_unique<driscord::media::LiveKitClient>(
-                runtime,
-                std::make_shared<QtSignalingSocket>(*m_signalingThread),
-                std::move(callbacks));
+        [this, call = QtSignalingSocket::CallRoute{}](auto& runtime, auto callbacks) mutable {
+            auto socket = std::make_shared<QtSignalingSocket>(*m_signalingThread, &call);
+            return std::make_unique<driscord::media::LiveKitClient>(runtime,
+                                                                    socket,
+                                                                    std::move(callbacks),
+                                                                    driscord::media::LiveKitClient::Mode::Call,
+                                                                    socket->callProxy());
         },
         CallController::Callbacks{
             .on_state_changed = toFace(this, &CallBackend::stateChanged),
@@ -159,11 +161,12 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
             .decode_preview = preview_images::decode,
         },
         [this](auto& runtime, auto callbacks) {
-            return std::make_unique<driscord::media::LiveKitClient>(
-                runtime,
-                std::make_shared<QtSignalingSocket>(*m_signalingThread),
-                std::move(callbacks),
-                driscord::media::LiveKitClient::Mode::PreviewOnly);
+            auto socket = std::make_shared<QtSignalingSocket>(*m_signalingThread);
+            return std::make_unique<driscord::media::LiveKitClient>(runtime,
+                                                                    socket,
+                                                                    std::move(callbacks),
+                                                                    driscord::media::LiveKitClient::Mode::PreviewOnly,
+                                                                    socket->callProxy());
         });
 
     audio_settings_store::loadPeers(m_controller->peer_sound());
@@ -276,9 +279,9 @@ void CallEngine::networkChanged(CallId call) {
         m_controller->network_changed(call);
 }
 
-void CallEngine::routeChanged(CallId call) {
+void CallEngine::routeChanged(CallId call, bool replaceTransports) {
     if (m_controller)
-        m_controller->route_changed(call);
+        m_controller->route_changed(call, replaceTransports);
 }
 
 void CallEngine::setPublishingPermissions(CallId call, bool speak, bool video, bool stream, bool reconnect) {

@@ -27,7 +27,8 @@ public:
 
     Q_INVOKABLE QVariantMap get(int row) const;
     int indexOfId(const QVariant& id) const;
-    bool setRecords(const QVariantList& records);
+    // Optional previous snapshot must match the model, including any incremental updates.
+    bool setRecords(const QVariantList& records, const QVariantList* previous = nullptr);
     bool updateRow(const QVariant& id, const QVariantMap& record);
     bool updateField(const QVariant& id, const QString& key, const QVariant& value);
 
@@ -68,7 +69,7 @@ private:
 
     Row makeRow(const QVariantMap& record) const;
     bool matchesCurrent(const QVariantList& records) const;
-    bool applyRecords(const QVariantList& records);
+    bool applyRecords(const QVariantList& records, const QVariantList* previous = nullptr);
     bool applyRowUpdate(const QVariant& id, const QVariantMap& record);
     bool applyFieldUpdate(const QVariant& id, const QString& key, const QVariant& value);
     bool applyMutation(const PendingMutation& mutation);

@@ -84,7 +84,7 @@ def expected_runpath(root, path):
     rel = path.relative_to(root)
     if rel == Path("bin/driscord_client"):
         return "$ORIGIN:$ORIGIN/../lib:$ORIGIN/cef"
-    if rel == Path("bin/cef/chrome-sandbox") or len(rel.parts) == 1:
+    if rel in (Path("bin/cef/chrome-sandbox"), Path("bin/proxy/sing-box")) or len(rel.parts) == 1:
         return None
     if rel.parts[0] not in ("lib", "bin", "plugins", "qml"):
         return None

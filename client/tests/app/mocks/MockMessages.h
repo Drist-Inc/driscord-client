@@ -462,16 +462,19 @@ public:
         }
     }
     Q_INVOKABLE bool requestVideoPoster(qlonglong attachmentId, AttachmentMediaPlayer* player) {
-        if (!player || posterSource.isEmpty())
+        const bool cached = !cachedPosterSource.isEmpty();
+        if (!player || (!cached && posterSource.isEmpty()))
             return false;
-        record(QStringLiteral("poster"), {attachmentId});
+        if (!cached)
+            record(QStringLiteral("poster"), {attachmentId});
         QMetaObject::invokeMethod(
-            player,
-            [player, source = posterSource] { emit player->posterReady(source); },
+            player->beginPosterLookup(),
+            [player, source = cached ? cachedPosterSource : posterSource, cached] {
+                emit player->posterReady(source, cached);
+            },
             Qt::QueuedConnection);
         return true;
     }
-    Q_INVOKABLE QString cachedVideoPoster(qlonglong) const { return cachedPosterSource.toString(); }
     Q_INVOKABLE bool storeVideoPoster(qlonglong attachmentId, const QString& source) {
         if (source.isEmpty())
             return false;

@@ -13,6 +13,56 @@ class TestServerRoute final : public QObject {
     Q_OBJECT
 
 private slots:
+    void callProxyIsAnIndependentSnapshotAndCanBeDisabled() {
+        using driscord::media::CallProxy;
+        ServerRoute route(QUrl(QStringLiteral("https://chat.example.org")));
+        QVERIFY(!route.callProxy());
+        route.setCallProxy(CallProxy{
+            .type = CallProxy::Type::Http,
+            .host = "proxy.example.org",
+            .port = 8080,
+            .username = "alice",
+            .password = "example",
+        });
+        const auto snapshot = route.callProxy();
+        QVERIFY(snapshot.has_value());
+        route.setAddress(QHostAddress(QStringLiteral("192.0.2.1")));
+        QCOMPARE(route.callProxy()->host, std::string("proxy.example.org"));
+        route.setCallProxy(CallProxy{});
+        QVERIFY(route.callProxy().has_value());
+        QCOMPARE(route.callProxy()->port, 0);
+        route.setCallProxy(std::nullopt);
+        QVERIFY(!route.callProxy());
+        QCOMPARE(snapshot->type, CallProxy::Type::Http);
+        QCOMPARE(snapshot->port, 8080);
+        QCOMPARE(route.address(), QHostAddress(QStringLiteral("192.0.2.1")));
+    }
+
+    void directoryLookupIsInvalidatedWhenTheApplicationRouteChanges() {
+        using driscord::media::CallProxy;
+        ServerRoute route(QUrl(QStringLiteral("https://chat.example.org")));
+        const auto initial = route.directoryRoute();
+        QVERIFY(initial.allowHostLookup);
+        CallProxy settings;
+        settings.host = "proxy.test";
+        settings.port = 1080;
+        route.setCallProxy(settings);
+        QVERIFY(route.directoryRoute() == initial); // Calls-only keeps directory traffic unchanged.
+        settings.all_traffic = true;
+        route.setCallProxy(settings);
+        const auto proxied = route.directoryRoute();
+        QVERIFY(!proxied.allowHostLookup);
+        QVERIFY(proxied != initial);
+        CallProxy blocked;
+        blocked.all_traffic = true;
+        route.setCallProxy(blocked);
+        QVERIFY(!route.directoryRoute().allowHostLookup);
+        QVERIFY(route.directoryRoute() != proxied);
+        route.setCallProxy(std::nullopt);
+        QVERIFY(route.directoryRoute().allowHostLookup);
+        QVERIFY(route.directoryRoute() != initial); // Ignore answers pending since before the switch.
+    }
+
     void webSocketProxyUsesTheRoutedUrlAndKeepsSystemPolicy() {
         class Factory final : public QNetworkProxyFactory {
         public:

@@ -7,6 +7,7 @@ Loader {
     id: root
 
     property url sourceUrl: Theme.wallpaperSource
+    property int sourceExtent: 1920
     property color surface: Theme.bgPrimary
     property real blurAmount: Theme.wallpaperBlur
     property real brightness: Theme.wallpaperBrightness
@@ -21,7 +22,6 @@ Loader {
         readonly property bool imageReady: picture.status === Image.Ready
         clip: true
         visible: picture.status === Image.Ready
-        layer.enabled: visible && root.blurAmount > 0 && GraphicsInfo.api !== GraphicsInfo.Software
 
         Image {
             id: picture
@@ -30,8 +30,7 @@ Loader {
             asynchronous: true
             autoTransform: true
             fillMode: Image.PreserveAspectCrop
-            sourceSize.width: 1920
-            sourceSize.height: 1920
+            sourceSize: Qt.size(root.sourceExtent, root.sourceExtent)
             visible: root.blurAmount === 0 || GraphicsInfo.api === GraphicsInfo.Software
         }
         MultiEffect {

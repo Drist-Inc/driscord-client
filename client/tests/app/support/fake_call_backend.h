@@ -89,7 +89,10 @@ namespace test_support {
         void networkChanged(CallId call) override {
             log << QStringLiteral("networkChanged:%1").arg(QString::number(call));
         }
-        void routeChanged(CallId call) override { log << QStringLiteral("routeChanged:%1").arg(QString::number(call)); }
+        void routeChanged(CallId call, bool replaceTransports) override {
+            log << (replaceTransports ? QStringLiteral("proxyChanged:%1") : QStringLiteral("routeChanged:%1"))
+                       .arg(QString::number(call));
+        }
         struct Permissions {
             CallId call;
             bool speak;

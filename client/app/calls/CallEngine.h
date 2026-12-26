@@ -39,7 +39,7 @@ public:
     void leave(driscord::call::CallId call) override;
     void retryNow(driscord::call::CallId call) override;
     void networkChanged(driscord::call::CallId call) override;
-    void routeChanged(driscord::call::CallId call) override;
+    void routeChanged(driscord::call::CallId call, bool replaceTransports) override;
     void
     setPublishingPermissions(driscord::call::CallId call, bool speak, bool video, bool stream, bool reconnect) override;
     void provideToken(driscord::call::CallId call,

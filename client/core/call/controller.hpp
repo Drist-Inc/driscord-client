@@ -56,7 +56,7 @@ namespace driscord::call {
         void leave(CallId call);
         void retry_now(CallId call);
         void network_changed(CallId call);
-        void route_changed(CallId call);
+        void route_changed(CallId call, bool replace_transports);
         void set_publishing_permissions(CallId call, bool speak, bool video, bool stream, bool reconnect);
         void provide_token(CallId call, uint64_t request, std::optional<handlers::LiveKitToken> token);
         void watch(CallId call, std::string key, WatchChange change);

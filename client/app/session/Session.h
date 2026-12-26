@@ -92,7 +92,8 @@ public:
 
     void retranslate();
     void reconnectGateway();
-    void routeChanged();
+    void releaseProxyPreviews();
+    void routeChanged(bool replaceTransports = false);
     bool restoring() const;
     void promote();
     void attachCache(EncryptedCache* cache);

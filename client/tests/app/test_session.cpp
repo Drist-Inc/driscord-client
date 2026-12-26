@@ -1688,6 +1688,20 @@ private slots:
         QCOMPARE(h.calls.joins.size(), 1);
     }
 
+    void applicationProxyChangeReplacesCallTransports() {
+        SessionHarness h;
+        QVERIFY(h.ready());
+        h.session->joinVoiceChannel(1, 10);
+        auto* call = h.session->call();
+        h.calls.simulateConnected(call->id());
+        QTRY_VERIFY(call->connected());
+        h.calls.log.clear();
+        h.session->routeChanged(true);
+        QVERIFY(h.calls.log.contains(QStringLiteral("proxyChanged:%1").arg(call->id())));
+        QVERIFY(h.calls.log.contains(QStringLiteral("roomPreview:")));
+        QCOMPARE(h.session->call(), call);
+    }
+
     void inviteCurrentConnectedTargetDoesNotRejoin() {
         SessionHarness h;
         QVERIFY(h.ready());

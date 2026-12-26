@@ -198,6 +198,34 @@ namespace {
         EXPECT_EQ(h.resumes, 1);
     }
 
+    TEST(Reconnect, ProxyChangeClosesHealthyMediaBeforeRequestingNewAccess) {
+        Harness h;
+        h.up();
+        h.order.clear();
+        h.policy.rejoin_requested(h.now, Reconnect::RejoinReason::ProxyChanged);
+        EXPECT_EQ(h.order, (std::vector<std::string>{"disconnect", "state", "token"}));
+        EXPECT_TRUE(std::holds_alternative<Reconnecting>(h.policy.phase()));
+        h.access();
+        EXPECT_EQ(h.joins, 2);
+        EXPECT_EQ(h.resumes, 0);
+        h.policy.connected();
+        EXPECT_TRUE(std::holds_alternative<Connected>(h.policy.phase()));
+    }
+
+    TEST(Reconnect, ProxyChangeCancelsMigrationAndIgnoresItsLateToken) {
+        Harness h;
+        h.up();
+        h.policy.rejoin_requested(h.now, Reconnect::RejoinReason::Migration);
+        const auto stale = h.requested;
+        h.policy.rejoin_requested(h.now, Reconnect::RejoinReason::ProxyChanged);
+        EXPECT_EQ(h.disconnects, 1);
+        h.policy.token(stale, handlers::LiveKitToken{.url = "ws://test", .token = "old"}, h.now);
+        EXPECT_EQ(h.migrations, 0);
+        EXPECT_EQ(h.joins, 1);
+        h.access();
+        EXPECT_EQ(h.joins, 2);
+    }
+
     TEST(Reconnect, RouteChangeRestartsPendingJoinWithFreshToken) {
         Harness h;
         h.up();

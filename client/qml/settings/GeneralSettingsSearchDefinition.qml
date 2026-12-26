@@ -14,6 +14,7 @@ App.SettingsSearchSection {
     readonly property alias scale: scaleEntry
     readonly property alias language: languageEntry
     readonly property alias connectionServer: connectionServerEntry
+    readonly property alias callProxy: callProxyEntry
     readonly property alias autoplay: autoplayEntry
     readonly property alias overlayEnabled: overlayEnabledEntry
     readonly property alias overlayMove: overlayMoveEntry
@@ -53,6 +54,18 @@ App.SettingsSearchSection {
         hintSource: QT_TRANSLATE_NOOP("GeneralSettingsPage", "Automatic chooses an available server.")
         aliasesSource: QT_TRANSLATE_NOOP("GeneralSettingsPage", "network region automatic failover")
         included: definition.application?.serverSelectionAvailable ?? false
+    }
+
+    App.SettingsSearchEntry {
+        id: callProxyEntry
+        key: "user.general.call-proxy"
+        translationContext: "GeneralSettingsPage"
+        titleSource: QT_TRANSLATE_NOOP("GeneralSettingsPage", "Proxy")
+        hintSource: QT_TRANSLATE_NOOP("GeneralSettingsPage", "Use a proxy for calls only or for all of Driscord.")
+        aliasesSource: Platform.isAndroid
+            ? QT_TRANSLATE_NOOP("GeneralSettingsPage", "network voice audio video system SOCKS5 HTTP CONNECT UDP TCP saved profiles ping check latency timeout")
+            : QT_TRANSLATE_NOOP("GeneralSettingsPage", "network voice audio video system SOCKS5 HTTP CONNECT UDP TCP VLESS REALITY Hysteria 2 hy2 saved profiles ping check latency timeout sing-box versions")
+        included: !Platform.isWeb
     }
 
     App.SettingsSearchEntry {

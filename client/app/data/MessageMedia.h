@@ -50,7 +50,6 @@ public:
     void fetch(Core& core, qlonglong attachmentId, bool preview);
     void stream(const Core& core, qlonglong attachmentId, AttachmentMediaPlayer* player);
     bool requestVideoPoster(const Core& core, qlonglong attachmentId, AttachmentMediaPlayer* player);
-    QString cachedVideoPoster(const Core& core, qlonglong attachmentId);
     bool storeVideoPoster(const Core& core, qlonglong attachmentId, const QString& dataUrl);
     void saveAs(Core& core, qlonglong attachmentId, const QUrl& target);
     void downloadBrowserAttachment(Core& core, qlonglong attachmentId, const QString& name);

@@ -49,6 +49,7 @@ namespace driscord::call {
         void set_viewport(TileViewport viewport);
         void set_focus(Focus focus);
         void resume();
+        void drop_transport();
         void disconnect();
         [[nodiscard]] bool connected() const;
         [[nodiscard]] std::string self_key() const;

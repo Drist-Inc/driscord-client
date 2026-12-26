@@ -106,6 +106,9 @@ add_library(driscord_webrtc_backend STATIC
     media/audio/pcm.cpp
     media/runtime.cpp
     media/peer_connection.cpp
+    media/proxy_allocator.cpp
+    media/proxy_tcp.cpp
+    media/proxy_udp.cpp
     media/video/screen/capture.cpp
     media/video/screen/capture_preview.cpp
     media/video/screen/dcapture_bridge.cpp

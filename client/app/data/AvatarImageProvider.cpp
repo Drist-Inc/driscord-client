@@ -2,13 +2,14 @@
 
 #include "media/sandboxed_image_decoder.hpp"
 #include "storage/EncryptedCache.h"
-#include <QCoreApplication>
+#include <QFutureWatcher>
 #include <QImage>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPromise>
 #include <QQuickTextureFactory>
 #include <QStringView>
 #include <QThreadPool>
@@ -238,34 +239,36 @@ namespace {
         return result;
     }
 
-    class AvatarResponse final : public QQuickImageResponse {
-    public:
-        QQuickTextureFactory* textureFactory() const override {
-            QMutexLocker lock(&m_mutex);
-            return QQuickTextureFactory::textureFactoryForImage(m_image);
-        }
-
-        QString errorString() const override {
-            QMutexLocker lock(&m_mutex);
-            return m_image.isNull() ? QStringLiteral("Avatar unavailable") : QString();
-        }
-
-        void cancel() override { m_cancelled.store(true); }
-
-        void complete(QImage image) {
-            if (!m_cancelled.load()) {
-                QMutexLocker lock(&m_mutex);
-                m_image = std::move(image);
-            }
-            emit finished();
-        }
-
-    private:
-        mutable QMutex m_mutex;
-        QImage m_image;
-        std::atomic<bool> m_cancelled{false};
-    };
 } // namespace
+
+class AvatarImages::Response final : public QQuickImageResponse {
+public:
+    QQuickTextureFactory* textureFactory() const override {
+        QMutexLocker lock(&m_mutex);
+        return QQuickTextureFactory::textureFactoryForImage(m_image);
+    }
+
+    QString errorString() const override {
+        QMutexLocker lock(&m_mutex);
+        return m_image.isNull() ? QStringLiteral("Avatar unavailable") : QString();
+    }
+
+    void cancel() override { m_cancelled.store(true); }
+    bool cancelled() const { return m_cancelled.load(); }
+
+    void complete(QImage image) {
+        if (!m_cancelled.load()) {
+            QMutexLocker lock(&m_mutex);
+            m_image = std::move(image);
+        }
+        emit finished();
+    }
+
+private:
+    mutable QMutex m_mutex;
+    QImage m_image;
+    std::atomic<bool> m_cancelled{false};
+};
 
 AvatarImages::AvatarImages(EncryptedCache* cache, QNetworkAccessManager* network, QObject* parent)
     : QObject(parent)
@@ -282,6 +285,7 @@ AvatarImages::AvatarImages(EncryptedCache* cache, QNetworkAccessManager* network
 
 AvatarImages::~AvatarImages() {
     ++*m_lifetimeEpoch;
+    clearPendingDecodes();
     const auto replies = m_replies;
     m_replies.clear();
     for (const auto& reply : replies) {
@@ -329,6 +333,7 @@ QString AvatarImages::source(const QString& rawUrl, const QString& logicalVersio
 void AvatarImages::reset() {
     ++m_epoch;
     m_lifetimeEpoch->store(m_epoch);
+    clearPendingDecodes();
     const auto replies = m_replies;
     m_replies.clear();
     auto waiting = std::move(m_waiting);
@@ -448,11 +453,43 @@ void AvatarImages::finish(const QString& rawUrl, quint64 serial, QByteArray byte
     for (const auto& wait : waiting) answer(wait.receiver, wait.done, bytes, m_lifetimeEpoch, serial);
 }
 
+void AvatarImages::deliver(const QPointer<Response>& target, QImage image) {
+    if (!target)
+        return;
+    QMetaObject::invokeMethod(
+        target,
+        [target, gate = m_lifetimeEpoch, serial = m_epoch, image = std::move(image)]() mutable {
+            if (target)
+                target->complete(serial == gate->load() ? std::move(image) : QImage{});
+        },
+        Qt::QueuedConnection);
+}
+
+void AvatarImages::clearPendingDecodes() {
+    for (const auto& responses : std::as_const(m_pendingDecodes))
+        for (const auto& response : responses) deliver(response, {});
+    m_pendingDecodes.clear();
+}
+
+void AvatarImages::finishDecode(const QString& rawUrl, const QString& cacheKey, const QImage& image) {
+    if (!image.isNull() && image.width() <= kMaxCachedDecodedSide && image.height() <= kMaxCachedDecodedSide) {
+        const auto cost = static_cast<int>(std::max<qsizetype>(1, image.sizeInBytes()));
+        if (cost <= m_decoded.maxCost()) {
+            m_decoded.insert(cacheKey, new QImage(image), cost);
+            m_latestDecodedKey.insert(rawUrl, cacheKey);
+            if (m_latestDecodedKey.size() > m_decoded.count() * 2 + 16)
+                pruneDecodedKeys();
+        }
+    }
+    const auto responses = m_pendingDecodes.take(cacheKey);
+    for (const auto& response : responses) deliver(response, image);
+}
+
 AvatarImageProvider::AvatarImageProvider(AvatarImages* images)
     : m_images(images) {}
 
 QQuickImageResponse* AvatarImageProvider::requestImageResponse(const QString& id, const QSize& requestedSize) {
-    auto* response = new AvatarResponse;
+    auto* response = new AvatarImages::Response;
     const auto owner = m_images;
     const auto target = QPointer(response);
     // Provider requests may arrive on Qt Quick's loader thread. All access to
@@ -474,94 +511,57 @@ QQuickImageResponse* AvatarImageProvider::requestImageResponse(const QString& id
                     else
                         valid = false;
                 }
-                if (!valid) {
-                    QMetaObject::invokeMethod(
-                        target,
-                        [target] {
-                            if (target)
-                                target->complete({});
-                        },
-                        Qt::QueuedConnection);
+                if (!valid || target->cancelled()) {
+                    owner->deliver(target, {});
                     return;
                 }
-                const auto serial = owner->epoch();
-                const auto gate = owner->m_lifetimeEpoch;
                 const auto rawUrl = decoded(parts[2]);
                 const auto shapeKey = parts.size() == 5 ? parts[4] : QString{};
                 const auto cacheKey = decodedCacheKey(rawUrl, requestedSize, shapeKey);
                 if (const auto* cached = owner->m_decoded.object(cacheKey)) {
-                    QImage hit = *cached;
-                    QMetaObject::invokeMethod(
-                        target,
-                        [target, gate, serial, hit = std::move(hit)]() mutable {
-                            if (!target)
-                                return;
-                            if (serial != gate->load())
-                                hit = {};
-                            target->complete(std::move(hit));
-                        },
-                        Qt::QueuedConnection);
+                    owner->deliver(target, *cached);
                     return;
                 }
+
+                // Keep the entire batch on the owner's thread from the first byte
+                // request through cache publication. No response owns the work.
+                auto& responses = owner->m_pendingDecodes[cacheKey];
+                responses.append(target);
+                if (responses.size() > 1)
+                    return;
+                const auto serial = owner->epoch();
                 owner->requestBytes(
                     rawUrl,
                     owner,
-                    [owner, target, gate, serial, rawUrl, requestedSize, mask, cacheKey](QByteArray bytes) {
-                        if (!target)
+                    [owner, serial, rawUrl, requestedSize, mask, cacheKey](QByteArray bytes) {
+                        if (!owner || owner->epoch() != serial)
                             return;
-                        if (serial != gate->load())
-                            bytes.clear();
-                        QThreadPool::globalInstance()->start([owner,
-                                                              target,
-                                                              gate,
-                                                              serial,
-                                                              rawUrl,
-                                                              requestedSize,
-                                                              mask,
-                                                              cacheKey,
-                                                              bytes = std::move(bytes)] {
-                            auto image = decode(bytes, requestedSize, mask);
-                            if (serial == gate->load() && !image.isNull() && image.width() <= kMaxCachedDecodedSide &&
-                                image.height() <= kMaxCachedDecodedSide) {
-                                if (auto* app = QCoreApplication::instance()) {
-                                    QImage forCache = image;
-                                    QMetaObject::invokeMethod(
-                                        app,
-                                        [owner,
-                                         gate,
-                                         serial,
-                                         rawUrl,
-                                         cacheKey,
-                                         forCache = std::move(forCache)]() mutable {
-                                            if (!owner || serial != gate->load() || owner->epoch() != serial)
-                                                return;
-                                            const auto cost =
-                                                static_cast<int>(std::max<qsizetype>(1, forCache.sizeInBytes()));
-                                            if (cost <= owner->m_decoded.maxCost()) {
-                                                owner->m_decoded.insert(cacheKey,
-                                                                        new QImage(std::move(forCache)),
-                                                                        cost);
-                                                owner->m_latestDecodedKey.insert(rawUrl, cacheKey);
-                                                if (owner->m_latestDecodedKey.size() >
-                                                    owner->m_decoded.count() * 2 + 16)
-                                                    owner->pruneDecodedKeys();
-                                            }
-                                        },
-                                        Qt::QueuedConnection);
-                                }
-                            }
-                            if (target)
-                                QMetaObject::invokeMethod(
-                                    target,
-                                    [target, gate, serial, image = std::move(image)]() mutable {
-                                        if (!target)
-                                            return;
-                                        if (serial != gate->load())
-                                            image = {};
-                                        target->complete(std::move(image));
-                                    },
-                                    Qt::QueuedConnection);
-                        });
+                        const auto pending = owner->m_pendingDecodes.constFind(cacheKey);
+                        if (pending == owner->m_pendingDecodes.cend())
+                            return;
+                        if (bytes.isEmpty() || std::ranges::none_of(*pending, [](const auto& response) {
+                                return response && !response->cancelled();
+                            })) {
+                            owner->finishDecode(rawUrl, cacheKey, {});
+                            return;
+                        }
+                        auto* watcher = new QFutureWatcher<QImage>(owner);
+                        QObject::connect(watcher,
+                                         &QFutureWatcher<QImage>::finished,
+                                         owner,
+                                         [watcher, owner, serial, rawUrl, cacheKey] {
+                                             watcher->deleteLater();
+                                             if (owner && owner->epoch() == serial)
+                                                 owner->finishDecode(rawUrl, cacheKey, watcher->result());
+                                         });
+                        QPromise<QImage> result;
+                        result.start();
+                        watcher->setFuture(result.future());
+                        QThreadPool::globalInstance()->start(
+                            [bytes = std::move(bytes), requestedSize, mask, result = std::move(result)]() mutable {
+                                result.addResult(decode(bytes, requestedSize, mask));
+                                result.finish();
+                            });
                     });
             },
             Qt::QueuedConnection);

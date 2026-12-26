@@ -216,6 +216,8 @@ driscord_macho_require_stripped("{otool}" "client")
         contents = self.root / "Driscord.app/Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "MacOS/driscord_client").write_bytes(b"executable fixture\n")
+        (contents / "MacOS/proxy").mkdir()
+        (contents / "MacOS/proxy/sing-box").write_bytes(b"executable fixture\n")
         otool, lipo = self.inspection_tools()
         subprocess.run([
             "cmake", f"-DDRISCORD_BUNDLE={contents.parent}",
@@ -234,6 +236,8 @@ driscord_macho_require_stripped("{otool}" "client")
         contents = stage / "Driscord.app/Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "MacOS/driscord_client").write_bytes(b"executable fixture\n")
+        (contents / "MacOS/proxy").mkdir()
+        (contents / "MacOS/proxy/sing-box").write_bytes(b"executable fixture\n")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "driscord_client", "NSMicrophoneUsageDescription": "Microphone",
             "NSCameraUsageDescription": "Camera", "NSScreenCaptureUsageDescription": "Screen",
@@ -241,6 +245,7 @@ driscord_macho_require_stripped("{otool}" "client")
         }))
         (contents / "PkgInfo").write_bytes(b"APPL????")
         for relative in (
+            "MacOS/proxy/LICENSE",
             "Resources/qt.conf", "Resources/driscord.icns", "Resources/CEF-LICENSE.txt",
             "Resources/qml/QtQuick/qmldir", "Resources/qml/QtQuick/Controls/qmldir",
             "Resources/qml/QtQuick/Controls/Basic/qmldir", "Resources/qml/QtQuick/Effects/qmldir",

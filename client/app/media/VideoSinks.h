@@ -55,7 +55,8 @@ private:
     void showView(const QString& id, const View& view);
     void enqueue(const QString& id, PendingFrame frame);
     void deliverPending();
-    void deliver(const QString& id, const QVideoFrame& frame, bool local, bool discardPending);
+    template<typename Prepare>
+    void deliver(const QString& id, Prepare prepare, bool local, bool discardPending);
     void deliverGuided(const QString& id, const GuidedCameraFrame& frame, bool discardPending);
     void updateSelfCameraGuidedLocked();
     void refreshSelfCameraGuided();

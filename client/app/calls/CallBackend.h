@@ -26,7 +26,7 @@ public:
     virtual void leave(driscord::call::CallId call) = 0;
     virtual void retryNow(driscord::call::CallId call) = 0;
     virtual void networkChanged(driscord::call::CallId call) = 0;
-    virtual void routeChanged(driscord::call::CallId call) = 0;
+    virtual void routeChanged(driscord::call::CallId call, bool replaceTransports) = 0;
     virtual void
     setPublishingPermissions(driscord::call::CallId call, bool speak, bool video, bool stream, bool reconnect) = 0;
     virtual void

@@ -517,15 +517,24 @@ bool MessageMedia::requestVideoPoster(const Core& core, qlonglong attachmentId, 
     const auto source = core.attachment_source(attachment);
     if (!player || !source || source->attachment.size <= 0)
         return false;
-    player->stream(m_api, *source, true, m_cache ? m_cache->videoPosterPath(attachment) : QString{});
+    m_cache->checkVideoPoster(
+        attachment,
+        player->beginPosterLookup(),
+        [self = QPointer<MessageMedia>(this), &core, attachment, player](const std::optional<QString>& url) {
+            if (!self || !url) {
+                emit player->posterReady({}, false);
+                return;
+            }
+            const auto current = core.attachment_source(attachment);
+            if (!current || current->attachment.size <= 0) {
+                emit player->posterReady({}, false);
+            } else if (!url->isEmpty()) {
+                emit player->posterReady(QUrl(*url), true);
+            } else {
+                player->stream(self->m_api, *current, true, self->m_cache->videoPosterPath(attachment));
+            }
+        });
     return true;
-}
-
-QString MessageMedia::cachedVideoPoster(const Core& core, qlonglong attachmentId) {
-    const handlers::AttachmentId attachment{attachmentId};
-    if (!core.attachment_source(attachment))
-        return {};
-    return m_cache->videoPoster(attachment);
 }
 
 bool MessageMedia::storeVideoPoster(const Core& core, qlonglong attachmentId, const QString& dataUrl) {

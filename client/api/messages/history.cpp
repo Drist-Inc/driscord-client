@@ -65,10 +65,16 @@ namespace driscord::messages {
     }
 
     void Messages::TimelineHistory::trim(Window& window) {
-        if (window.history != History::Loading && window.messages.size() > message_config::kCachedMessages) {
-            window.messages.resize(message_config::kCachedMessages);
+        if (window.history == History::Loading)
+            return;
+        auto& messages = window.messages;
+        if (messages.size() > message_config::kCachedMessages) {
+            messages.resize(message_config::kCachedMessages);
             window.has_more = true;
         }
+        // Keep room for routine live inserts, but release the backing store of deeply scrolled chats.
+        if (messages.capacity() > 4 * message_config::kCachedMessages)
+            messages.shrink_to_fit();
     }
 
     void Messages::TimelineHistory::switch_place(const Timeline& leaving, const Timeline& entering, bool force_stale) {

@@ -1,6 +1,7 @@
 #include "media/audio/playback/notification_mixer.hpp"
 #include "media/livekit_client_internal.hpp"
 #include "media/media_config.hpp"
+#include "media/proxy_allocator.hpp"
 
 #include "media/video/camera/capture.hpp"
 #include "media/video/camera/video_source.hpp"
@@ -124,11 +125,19 @@ namespace driscord::media {
 
         webrtc::PeerConnectionInterface::RTCConfiguration
         ice_configuration(const google::protobuf::RepeatedPtrField<livekit::ICEServer>& servers,
-                          const livekit::ClientConfiguration& client) {
+                          const livekit::ClientConfiguration& client,
+                          const std::optional<CallProxy>& proxy) {
             webrtc::PeerConnectionInterface::RTCConfiguration config;
             for (const auto& server : servers) {
                 webrtc::PeerConnectionInterface::IceServer entry;
-                entry.urls.assign(server.urls().begin(), server.urls().end());
+                for (const auto& url : server.urls()) {
+                    if (proxy &&
+                        !(url.starts_with("turns:") || (url.starts_with("turn:") && url.ends_with("?transport=tcp"))))
+                        continue;
+                    entry.urls.push_back(url);
+                }
+                if (entry.urls.empty())
+                    continue;
                 entry.username = server.username();
                 entry.password = server.credential();
                 config.servers.push_back(std::move(entry));
@@ -164,11 +173,13 @@ namespace driscord::media {
     LiveKitClient::Impl::Impl(std::shared_ptr<WebRtcRuntime::Impl> runtime_value,
                               std::shared_ptr<SignalingSocket> socket,
                               Callbacks callbacks_value,
-                              Mode mode_value)
+                              Mode mode_value,
+                              std::optional<CallProxy> proxy_value)
         : runtime(std::move(runtime_value))
         , playback_session(runtime->playback->new_session())
         , callbacks(std::move(callbacks_value))
         , mode(mode_value)
+        , proxy(std::move(proxy_value))
         , inbox(std::make_shared<utils::WorkerInbox>(worker))
         , signal(socket,
                  {.on_response = guard([this](std::uint64_t attempt, const livekit::SignalResponse& response) {
@@ -394,12 +405,14 @@ namespace driscord::media {
             if (loopback)
                 options.network_ignore_mask &= ~webrtc::ADAPTER_TYPE_LOOPBACK;
             runtime->factory->SetOptions(options);
-            return core->open(*runtime->factory,
-                              runtime->signaling_thread.get(),
-                              config,
-                              target == livekit::PUBLISHER
-                                  ? std::optional<int>(stream_defaults::kStartPublisherBitrateBps)
-                                  : std::nullopt);
+            return core->open(
+                *runtime->factory,
+                runtime->signaling_thread.get(),
+                config,
+                target == livekit::PUBLISHER ? std::optional<int>(stream_defaults::kStartPublisherBitrateBps)
+                                             : std::nullopt,
+                proxy ? detail::make_proxy_allocator(runtime->env, *runtime->network_thread->socketserver(), *proxy)
+                      : nullptr);
         });
         if (!opened) {
             return false;
@@ -421,10 +434,10 @@ namespace driscord::media {
         publications.set_call_id(participant_sid);
         LOG_INFO() << "Media session event=joined instance=" << this << " call_id=" << participant_sid
                    << " room_id=" << response.room().sid() << " hardware_owner=" << runtime->hardware_video.get();
-        auto config = ice_configuration(response.ice_servers(), response.client_configuration());
+        auto config = ice_configuration(response.ice_servers(), response.client_configuration(), proxy);
         // Binding sockets for all interface pairs can stall reception on the shared
         // network thread. Only reuse direct UDP when both current transports use it.
-        if ((playback == Playback::Standby || playback == Playback::StandbyIPv4) &&
+        if (!proxy && (playback == Playback::Standby || playback == Playback::StandbyIPv4) &&
             config.type != webrtc::PeerConnectionInterface::kRelay) {
             // Even with adapter enumeration disabled, WebRTC binds one socket per address family.
             if (playback == Playback::StandbyIPv4)
@@ -1159,7 +1172,7 @@ namespace driscord::media {
         if (state != State::Resuming || !peers[livekit::PUBLISHER].core) {
             return;
         }
-        const auto config = ice_configuration(response.ice_servers(), response.client_configuration());
+        const auto config = ice_configuration(response.ice_servers(), response.client_configuration(), proxy);
         for (const auto& peer : peers) {
             auto pc = peer.core->current_pc();
             auto updated = pc->GetConfiguration();
@@ -1403,8 +1416,10 @@ namespace driscord::media {
     LiveKitClient::LiveKitClient(WebRtcRuntime& runtime,
                                  std::shared_ptr<SignalingSocket> socket,
                                  Callbacks callbacks,
-                                 Mode mode)
-        : impl_(std::make_unique<Impl>(runtime.impl_, std::move(socket), std::move(callbacks), mode)) {}
+                                 Mode mode,
+                                 std::optional<CallProxy> proxy)
+        : impl_(
+              std::make_unique<Impl>(runtime.impl_, std::move(socket), std::move(callbacks), mode, std::move(proxy))) {}
     LiveKitClient::~LiveKitClient() = default;
 
     void LiveKitClient::connect(std::string url, std::string token) {
@@ -1414,6 +1429,8 @@ namespace driscord::media {
     void LiveKitClient::set_auxiliary_mode() { impl_->post(&Impl::set_auxiliary_mode); }
     LiveKitClient::Playback LiveKitClient::standby_playback() const {
         using Route = detail::PeerConnectionCore::DirectUdp;
+        if (impl_->proxy)
+            return Playback::StandbyFullIce;
         auto mode = Playback::StandbyFullIce;
         impl_->worker.run_and_wait([&] {
             bool ipv4_only = true;

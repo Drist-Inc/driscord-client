@@ -156,6 +156,10 @@ if(BUILD_CORE)
         LIBS driscord_core)
     driscord_add_test(test_signaling_socket LABELS unit signaling
         LIBS driscord_test_livekit_support driscord::boringssl_headers $<LINK_ONLY:driscord::google_webrtc>)
+    driscord_add_test(test_call_proxy LABELS unit media
+        SOURCES unit/test_proxy_tcp.cpp unit/test_proxy_udp.cpp
+        LIBS driscord_core driscord::google_webrtc
+        COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
     driscord_add_test(test_livekit_media LABELS unit media WINDOWS_SHARDS 2 COST 20
         SOURCES unit/test_livekit_media.cpp support/environment.cpp
         LIBS driscord_core driscord::google_webrtc

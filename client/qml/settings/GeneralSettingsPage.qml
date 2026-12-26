@@ -89,12 +89,13 @@ SettingsPage {
     }
 
     SettingsCard {
-        visible: root.searchDefinition.connectionServer.included
+        visible: root.searchDefinition.connectionServer.included || root.searchDefinition.callProxy.included
         SettingCaption {
             text: qsTr("Connection")
         }
         SettingRow {
             id: searchConnectionServerTarget
+            visible: root.searchDefinition.connectionServer.included
             property SettingsSearchAnchor searchAnchor: SettingsSearchAnchor {
                 session: root.searchSession
                 entry: root.searchDefinition.connectionServer
@@ -110,6 +111,52 @@ SettingsPage {
                 application: root.application
                 Layout.preferredWidth: Theme.dp(192)
             }
+        }
+        SettingRow {
+            id: searchCallProxyTarget
+            visible: root.searchDefinition.callProxy.included
+            readonly property var saved: root.application?.callProxySettings ?? ({})
+            property SettingsSearchAnchor searchAnchor: SettingsSearchAnchor {
+                session: root.searchSession
+                entry: root.searchDefinition.callProxy
+                targetItem: searchCallProxyTarget
+                viewport: root.contentItem
+                focusItem: callProxyButton
+            }
+            title: root.entryTitle(root.searchDefinition.callProxy)
+            hint: {
+                if (saved.type === "invalid")
+                    return qsTr("Check the saved proxy settings to reconnect.");
+                if (saved.needsCredentials)
+                    return saved.type === "link" ? qsTr("Paste your proxy link again to reconnect.")
+                        : qsTr("Enter your proxy credentials to reconnect.");
+                if (saved.type)
+                    return saved.allTraffic ? qsTr("All of Driscord") : qsTr("Calls only");
+                return root.entryHint(root.searchDefinition.callProxy);
+            }
+            DiscordButton {
+                id: callProxyButton
+                objectName: "callProxyButton"
+                Accessible.name: searchCallProxyTarget.title
+                text: {
+                    if (searchCallProxyTarget.saved.name)
+                        return searchCallProxyTarget.saved.name;
+                    switch (searchCallProxyTarget.saved.type) {
+                    case "socks5": return "SOCKS5";
+                    case "http": return "HTTP CONNECT";
+                    case "system": return qsTr("System proxy");
+                    case "link": return qsTr("Proxy link");
+                    case "invalid": return qsTr("Configure");
+                    default: return qsTr("Default");
+                    }
+                }
+                Layout.preferredWidth: Theme.dp(192)
+                onClicked: callProxyDialog.open()
+            }
+        }
+        CallProxyDialog {
+            id: callProxyDialog
+            application: root.application
         }
     }
 

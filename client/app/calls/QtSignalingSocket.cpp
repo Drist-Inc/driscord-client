@@ -1,4 +1,5 @@
 #include "calls/QtSignalingSocket.h"
+#include "api/CallProxyRoute.h"
 #include "api/ServerRoute.h"
 #include "api/client.hpp"
 #include "config.hpp"
@@ -125,7 +126,7 @@ namespace {
             reportClosed();
         }
 
-        void start(const QNetworkRequest& request) {
+        void start(const QNetworkRequest& request, const std::optional<driscord::media::CallProxy>& callProxy) {
             m_socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
             connect(m_socket, &QWebSocket::connected, this, &SocketWorker::onConnected);
             connect(m_socket, &QWebSocket::disconnected, this, &SocketWorker::finish);
@@ -138,6 +139,16 @@ namespace {
                     m_handlers.on_binary(payload.toStdString());
             });
             connect(m_socket, &QWebSocket::errorOccurred, this, &SocketWorker::onError);
+            if (callProxy) {
+                if (!call_proxy::valid(*callProxy) || QHostAddress(request.url().host()).isLoopback() ||
+                    request.url().host().compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0) {
+                    fail(QStringLiteral("No usable proxy for this call"));
+                    return;
+                }
+                m_socket->setProxy(call_proxy::tunnel(*callProxy));
+                m_socket->open(request);
+                return;
+            }
             const auto proxy = ServerRoute::webSocketProxy(request.url());
             if (!proxy) {
                 fail(proxy.error());
@@ -324,8 +335,30 @@ void SignalingThread::stop() {
     std::scoped_lock lock(m_state->mutex);
 }
 
-QtSignalingSocket::QtSignalingSocket(SignalingThread& thread)
-    : m_thread(thread.m_state) {}
+struct QtSignalingSocket::ProxyRoute {
+    std::shared_ptr<ProxyTunnel> tunnel;
+    std::optional<driscord::media::CallProxy> proxy;
+};
+
+QtSignalingSocket::QtSignalingSocket(SignalingThread& thread, CallRoute* call)
+    : m_thread(thread.m_state)
+    , m_proxyRoute(call ? call->lock() : nullptr) {
+    // A migration overlaps two sockets. Both must use the live call's tunnel,
+    // since the next tunnel can only start once the previous process exits.
+    if (m_proxyRoute)
+        return;
+    auto route = std::make_shared<ProxyRoute>();
+    if (m_thread->route) {
+        if (auto proxy = m_thread->route->callProxy(&route->tunnel))
+            route->proxy = call_proxy::resolve(m_thread->route->origin(), std::move(*proxy));
+    }
+    m_proxyRoute = std::move(route);
+    if (call)
+        *call = m_proxyRoute;
+}
+
+const std::optional<driscord::media::CallProxy>& QtSignalingSocket::callProxy() const { return m_proxyRoute->proxy; }
+
 QtSignalingSocket::~QtSignalingSocket() { retire(); }
 
 QtSignalingSocket::Route QtSignalingSocket::connected_route() const {
@@ -372,15 +405,15 @@ QtSignalingSocket::open(const std::string& url, const std::string& bearer_token,
     std::atomic_store(&m_channel, channel);
     if (!bearer_token.empty())
         request.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(bearer_token));
-    const auto posted =
-        m_thread->post([channel, handlers = std::move(handlers), request = std::move(request)](QObject* root) {
+    const auto posted = m_thread->post(
+        [channel, handlers = std::move(handlers), request = std::move(request), proxy = callProxy()](QObject* root) {
             std::unique_lock channelLock(channel->mutex);
             if (channel->state == Channel::State::Retired)
                 return;
             auto* worker = new SocketWorker(channel, handlers, root);
             channel->worker = worker;
             channelLock.unlock();
-            worker->start(request);
+            worker->start(request, proxy);
         });
     if (!posted)
         return std::unexpected(std::string("the signaling thread has stopped"));

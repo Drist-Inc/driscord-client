@@ -42,6 +42,7 @@ set(DRISCORD_ENGINE_TEST_SOURCES
     calls/CallBackend.cpp
     calls/CallEngine.cpp
     calls/QtSignalingSocket.cpp
+    api/CallProxyRoute.cpp
     api/ServerRoute.cpp
     calls/VoiceMode.h
     calls/CoreVoiceMode.cpp
@@ -204,6 +205,7 @@ if(NOT ANDROID AND NOT IOS)
     add_executable(livekit_soak_tls
         livekit_soak_tls.cpp
         ../../app/calls/QtSignalingSocket.cpp
+        ../../app/api/CallProxyRoute.cpp
         ../../app/api/ServerRoute.cpp
         ../core/integration/soak_runner.cpp
         ../core/support/soak_metrics.cpp
@@ -243,6 +245,18 @@ endif()
 driscord_client_test(test_json_decoder
     SOURCES api/JsonDecoder.cpp
     LIBS driscord_shared)
+
+driscord_client_test(test_proxy_archive
+    SOURCES api/ProxyArchive.cpp
+    LIBS ${DRISCORD_LOG_ZLIB})
+
+driscord_client_test(test_proxy_versions
+    SOURCES api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp
+    LIBS Qt6::Network Qt6::Qml ${DRISCORD_LOG_ZLIB})
+
+driscord_client_test(test_proxy_link
+    SOURCES api/ProxyLink.cpp
+    LIBS Qt6::Network)
 
 driscord_client_test(test_server_route
     SOURCES api/ServerRoute.cpp
@@ -372,6 +386,10 @@ driscord_client_test(test_api_client
     SOURCES api/ApiClient.cpp api/JsonDecoder.cpp api/ServerRoute.cpp storage/DocumentFiles.cpp ../api/telemetry/uploader.cpp
     LIBS Qt6::Network driscord_api_gen)
 target_include_directories(test_api_client PRIVATE ${CMAKE_SOURCE_DIR}/client)
+
+driscord_client_test(test_attachment_cache
+    SOURCES data/AttachmentCache.cpp
+    LIBS Qt6::Gui driscord_api driscord_sandboxed_image_decoder)
 
 driscord_client_test(test_attachment_player
     SOURCES api/ApiClient.cpp api/JsonDecoder.cpp api/ServerRoute.cpp media/AttachmentMediaPlayer.cpp storage/DocumentFiles.cpp
@@ -534,6 +552,18 @@ qt_add_resources(test_messages "test_emoji_list"
 set(DRISCORD_APPLICATION_TEST_SOURCES
     app/AppearanceSettings.cpp
     app/Application.cpp
+    storage/ProxyProfiles.cpp
+    api/ProxyVersions.cpp
+    api/ProxyVersions.h
+    api/ProxyArchive.cpp
+    api/ProxyLink.cpp
+    api/ProxyManager.cpp
+    api/ProxyManager.h
+    api/ProxyTunnel.cpp
+    api/ProxyTunnel.h
+    api/CallProxyCheck.cpp
+    api/CallProxyCheck.h
+    api/CallProxyRoute.cpp
     calls/MediaDiagnostics.cpp
     calls/MediaDiagnostics.h
     app/ServerSelection.cpp
@@ -701,9 +731,59 @@ if(WIN32)
         ENVIRONMENT "QT_QPA_PLATFORM=windows;QSG_RHI_BACKEND=d3d11")
 endif()
 
+set(PROXY_TEST_SOURCES
+    calls/QtSignalingSocket.cpp api/ServerRoute.cpp api/CallProxyRoute.cpp api/ProxyLink.cpp
+    api/ProxyTunnel.cpp api/ProxyTunnel.h api/ProxyManager.cpp api/ProxyManager.h
+    api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp)
 driscord_client_test(test_qt_signaling_socket
-    SOURCES calls/QtSignalingSocket.cpp api/ServerRoute.cpp
-    LIBS Qt6::Network Qt6::WebSockets driscord_core)
+    SOURCES ${PROXY_TEST_SOURCES} api/CallProxyCheck.cpp api/CallProxyCheck.h
+    LIBS Qt6::Network Qt6::WebSockets Qt6::Qml driscord_core ${DRISCORD_LOG_ZLIB})
+
+if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING))
+    add_custom_target(stage_test_proxy_engine
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DRISCORD_PROXY_ENGINE_BINARY}"
+            "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box${CMAKE_EXECUTABLE_SUFFIX}"
+        VERBATIM)
+    list(TRANSFORM PROXY_TEST_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../app/")
+    add_executable(proxy_call_e2e proxy_call_e2e.cpp ${PROXY_TEST_SOURCES}
+        ../core/support/livekit_server.cpp ../core/support/livekit_heard.cpp
+        ../core/support/test_signaling_socket.cpp ../core/support/paced_feed.cpp)
+    target_include_directories(proxy_call_e2e PRIVATE ../../app ../../core ../../core/utils
+        ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/shared/utils ../core ../core/support)
+    if(WIN32)
+        target_compile_definitions(proxy_call_e2e PRIVATE DRISCORD_TEST_PROXY_CA=1)
+        target_compile_definitions(test_qt_signaling_socket PRIVATE DRISCORD_TEST_PROXY_CA=1)
+    endif()
+    target_compile_options(proxy_call_e2e PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
+    target_include_directories(proxy_call_e2e SYSTEM PRIVATE
+        $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_definitions(proxy_call_e2e PRIVATE
+        $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_COMPILE_DEFINITIONS>)
+    target_link_libraries(proxy_call_e2e PRIVATE Qt6::Test Qt6::Network Qt6::WebSockets Qt6::Qml
+        driscord_core driscord_webrtc_backend driscord::boringssl_headers
+        $<LINK_ONLY:driscord::google_webrtc> ${DRISCORD_LOG_ZLIB})
+    foreach(proxy_test IN ITEMS proxy_call_e2e test_application test_qt_signaling_socket test_proxy_versions)
+        add_dependencies(${proxy_test} stage_test_proxy_engine)
+    endforeach()
+endif()
+
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    foreach(protocol IN ITEMS vless hysteria2 socks5 http_connect)
+        add_test(NAME test_proxy_call_e2e_${protocol}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/proxy_call_e2e.py"
+                "${DRISCORD_PROXY_ENGINE_BINARY}" "$<TARGET_FILE:proxy_call_e2e>" ${protocol})
+        set_tests_properties(test_proxy_call_e2e_${protocol} PROPERTIES
+            TIMEOUT 30 SKIP_RETURN_CODE 77 LABELS "integration;client;media;proxy"
+            ENVIRONMENT "PULSE_SERVER=unix:/nonexistent/driscord-test")
+    endforeach()
+    set_property(TEST test_proxy_link APPEND PROPERTY ENVIRONMENT "DRISCORD_SING_BOX=${DRISCORD_PROXY_ENGINE_BINARY}")
+    add_test(NAME test_proxy_integration
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/proxy_integration.py"
+            "${DRISCORD_PROXY_ENGINE_BINARY}" "$<TARGET_FILE:test_qt_signaling_socket>")
+    set_tests_properties(test_proxy_integration PROPERTIES TIMEOUT 120 LABELS "integration;client" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 driscord_client_test(test_qt_gateway_socket
     SOURCES api/QtGatewaySocket.cpp api/JsonDecoder.cpp api/ServerRoute.cpp

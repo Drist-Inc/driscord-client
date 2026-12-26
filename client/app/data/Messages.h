@@ -299,7 +299,6 @@ public:
     Q_INVOKABLE void fetch(qlonglong attachmentId, bool preview);
     Q_INVOKABLE void stream(qlonglong attachmentId, AttachmentMediaPlayer* player);
     Q_INVOKABLE bool requestVideoPoster(qlonglong attachmentId, AttachmentMediaPlayer* player);
-    Q_INVOKABLE QString cachedVideoPoster(qlonglong attachmentId);
     Q_INVOKABLE bool storeVideoPoster(qlonglong attachmentId, const QString& dataUrl);
     Q_INVOKABLE void cancel(qlonglong attachmentId, bool preview);
     Q_INVOKABLE void refreshGifs();
@@ -413,6 +412,7 @@ private:
     void showUploads();
     void showBlocks();
     void showGifs();
+    void updateGifRows();
     void syncForwardDestinations();
     void markUserDirty(handlers::UserId userId, bool timelineAffected);
     std::optional<int> selectedConversationId() const;
@@ -444,6 +444,7 @@ private:
     Emoji* m_emoji;
     QTimer* m_refresh;
     QTimer* m_gifRows;
+    QSet<qlonglong> m_pendingGifIds;
     handlers::ServerId m_server;
     handlers::MessageId m_threadRoot;
     QList<TextChannel> m_channels;

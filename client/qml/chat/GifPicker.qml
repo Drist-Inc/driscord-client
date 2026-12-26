@@ -137,9 +137,6 @@ FocusScope {
 
     Connections {
         target: root.messages.gifs
-        function onDataChanged() {
-            ++root.revision;
-        }
         function onRowsInserted() {
             ++root.revision;
         }
@@ -180,7 +177,18 @@ FocusScope {
             required property int index
             property bool pooled: false
 
-            readonly property var gifs: root.revision >= 0 ? root.slice(root.messages.gifs, root.count, line.index) : []
+            property int dataRevision: 0
+            readonly property var gifs: root.revision >= 0 && line.dataRevision >= 0
+                ? root.slice(root.messages.gifs, root.count, line.index) : []
+
+            Connections {
+                target: root.messages.gifs
+                function onDataChanged(topLeft, bottomRight) {
+                    const first = line.index * root.perRow;
+                    if (topLeft.row < first + root.perRow && bottomRight.row >= first)
+                        ++line.dataRevision;
+                }
+            }
             readonly property var fit: root.fit(line.gifs, grid.width - (gridBar.reservesSpace ? gridBar.width + Theme.space8 : 0))
 
             objectName: "gifRow"
@@ -265,7 +273,7 @@ FocusScope {
                         Loader {
                             id: stage
                             anchors.fill: parent
-                            active: !line.pooled && tile.ready
+                            active: grid.visible && !line.pooled && tile.ready
                             sourceComponent: tile.gif.kind === "gif" ? stillTile : movieTile
                         }
                         Component {
@@ -427,7 +435,7 @@ FocusScope {
                         Loader {
                             id: hitStage
                             anchors.fill: parent
-                            active: !foundLine.pooled && hit.gif.motion !== ""
+                            active: found.visible && !foundLine.pooled && hit.gif.motion !== ""
                             sourceComponent: Movie {
                                 source: hit.gif.motion
                             }

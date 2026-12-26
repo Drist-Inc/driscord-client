@@ -174,6 +174,7 @@ Rectangle {
             objectName: "tileVideo"
             anchors.fill: parent
             fillMode: App.FusedVideoOutput.PreserveAspectFit
+            softwareZoom: root.zoom
             visible: (root.isStream ? root.playing : root.cameraShown) && root.hasFrame
             transform: [
                 Scale {

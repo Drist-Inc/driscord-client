@@ -780,6 +780,8 @@ public slots:
                                                    "CaptureTargets",
                                                    QStringLiteral("Capture targets belong to App.Media"));
         qmlRegisterUncreatableType<MockAppearanceSettings>("driscord", 1, 0, "AppearanceSettings", "test application");
+        qmlRegisterUncreatableType<MockProxyVersions>("driscord", 1, 0, "ProxyVersions", "test application");
+        qmlRegisterUncreatableType<MockCallProxyCheck>("driscord", 1, 0, "CallProxyCheck", "test application");
         qmlRegisterUncreatableType<MockApplication>("driscord",
                                                     1,
                                                     0,

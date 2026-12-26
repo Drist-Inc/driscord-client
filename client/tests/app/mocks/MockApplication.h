@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QStringList>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -141,6 +142,138 @@ private:
     bool catalogLoading_ = false;
 };
 
+class MockCallProxyCheck final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(int elapsedMs READ elapsedMs NOTIFY changed)
+    Q_PROPERTY(int totalMs READ totalMs NOTIFY changed)
+    Q_PROPERTY(int timeoutSeconds READ timeoutSeconds WRITE setTimeoutSeconds NOTIFY timeoutSecondsChanged)
+
+public:
+    QString status() const { return status_; }
+    int elapsedMs() const { return elapsedMs_; }
+    int totalMs() const { return totalMs_; }
+    int timeoutSeconds() const { return timeoutSeconds_; }
+    void setTimeoutSeconds(int seconds) {
+        timeoutSeconds_ = qBound(1, seconds, 60);
+        emit timeoutSecondsChanged();
+    }
+    void check(bool viaLink) { finish("ok", 37, viaLink ? 146 : 37); }
+    Q_INVOKABLE void reset() { finish("idle", -1); }
+    Q_INVOKABLE void finish(const QString& status, int elapsed, int total = -1) {
+        totalMs_ = qMax(elapsed, total);
+        status_ = status;
+        elapsedMs_ = elapsed;
+        emit changed();
+    }
+
+signals:
+    void changed();
+    void timeoutSecondsChanged();
+
+private:
+    QString status_ = "idle";
+    int elapsedMs_ = -1;
+    int totalMs_ = -1;
+    int timeoutSeconds_ = 8;
+};
+
+class MockProxyVersions final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList versions READ versions NOTIFY changed)
+    Q_PROPERTY(QString current READ current NOTIFY changed)
+    Q_PROPERTY(QString downloading READ downloading NOTIFY changed)
+    Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(bool repairNeeded READ repairNeeded NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+
+public:
+    QVariantList versions() const {
+        QVariantList result;
+        for (const auto& version : QStringList{bundled_, "1.14.10", "1.14.9"})
+            result.append(QVariantMap{{"version", version},
+                                      {"bundled", version == bundled_},
+                                      {"unavailable", version == unavailable_},
+                                      {"installed", installed_.contains(version)}});
+        return result;
+    }
+    QString current() const { return current_; }
+    bool repairNeeded() const { return current_ == unavailable_; }
+    Q_INVOKABLE void refresh() { emit changed(); }
+    Q_INVOKABLE void markUnavailable() {
+        unavailable_ = current_;
+        emit changed();
+    }
+    QString downloading() const { return downloading_; }
+    int progress() const { return downloading_.isEmpty() ? -1 : progress_; }
+    QString error() const { return error_; }
+    Q_INVOKABLE void select(const QString& version) {
+        if (installed_.contains(version) && version != unavailable_)
+            current_ = version;
+        emit changed();
+    }
+    Q_INVOKABLE void download(const QString& version) {
+        if (version != current_ && version != bundled_)
+            start(version);
+    }
+    Q_INVOKABLE void repair() {
+        if (repairNeeded() && current_ != bundled_)
+            start(current_);
+    }
+    Q_INVOKABLE void installing() {
+        progress_ = 100;
+        emit progressChanged();
+    }
+    Q_INVOKABLE void finish(bool success) {
+        if (success) {
+            if (!installed_.contains(downloading_))
+                installed_.append(downloading_);
+            if (downloading_ == unavailable_)
+                unavailable_.clear();
+        } else {
+            error_ = "Download failed";
+        }
+        cancel();
+    }
+    Q_INVOKABLE void cancel() {
+        downloading_.clear();
+        emit progressChanged();
+        emit changed();
+    }
+    Q_INVOKABLE void remove(const QString& version) {
+        if (version != current_ && version != bundled_)
+            installed_.removeAll(version);
+        emit changed();
+    }
+    void reset() {
+        installed_ = {bundled_};
+        current_ = bundled_;
+        unavailable_.clear();
+        error_.clear();
+        cancel();
+    }
+
+signals:
+    void changed();
+    void progressChanged();
+
+private:
+    void start(const QString& version) {
+        error_.clear();
+        downloading_ = version;
+        progress_ = 42;
+        emit progressChanged();
+        emit changed();
+    }
+    QString unavailable_;
+    const QString bundled_ = "1.14.11";
+    QStringList installed_{bundled_};
+    QString current_ = bundled_;
+    QString downloading_;
+    int progress_ = -1;
+    QString error_;
+};
+
 class MockApplication final : public QObject {
     Q_OBJECT
     Q_PROPERTY(MockSession* session READ session NOTIFY sessionChanged)
@@ -149,6 +282,11 @@ class MockApplication final : public QObject {
     Q_PROPERTY(double membersWidth READ membersWidth WRITE setMembersWidth NOTIFY membersWidthChanged)
     Q_PROPERTY(double uiScale READ uiScale WRITE setUiScale NOTIFY uiScaleChanged)
     Q_PROPERTY(MockAppearanceSettings* appearance READ appearance CONSTANT)
+    Q_PROPERTY(MockCallProxyCheck* callProxyCheck READ callProxyCheck CONSTANT)
+    Q_PROPERTY(MockProxyVersions* proxyVersions READ proxyVersions CONSTANT)
+    Q_PROPERTY(QVariantMap callProxySettings READ callProxySettings NOTIFY callProxyChanged)
+    Q_PROPERTY(QVariantList savedProxies READ savedProxies NOTIFY callProxyChanged)
+    Q_PROPERTY(QString proxyStorageError READ proxyStorageError CONSTANT)
     Q_PROPERTY(bool softwareRendering READ softwareRendering WRITE setSoftwareRendering NOTIFY softwareRenderingChanged)
 
 public:
@@ -169,6 +307,52 @@ public:
     double membersWidth() const { return membersWidth_; }
     double uiScale() const { return uiScale_; }
     MockAppearanceSettings* appearance() { return &appearance_; }
+    MockCallProxyCheck* callProxyCheck() { return &callProxyCheck_; }
+    MockProxyVersions* proxyVersions() { return &proxyVersions_; }
+    QVariantMap callProxySettings() const { return callProxySettings_; }
+    QVariantList savedProxies() const { return proxies_; }
+    QString proxyStorageError() const { return {}; }
+    Q_INVOKABLE QString checkCallProxy(const QVariantMap& settings, const QString&, const QString&) {
+        callProxyCheck_.check(settings.value("type") == "link");
+        return {};
+    }
+    Q_INVOKABLE QString saveCallProxy(const QVariantMap& settings, const QString&, const QString&) {
+        callProxySettings_ = settings;
+        callProxySettings_.remove("link");
+        const auto type = settings.value("type").toString();
+        if (type == "link") {
+            const auto link = settings.value("link").toString();
+            if (!link.isEmpty())
+                callProxySettings_["protocol"] = link.startsWith("vless://") ? "VLESS + REALITY" : "Hysteria 2";
+        }
+        if (type == "default") {
+            callProxySettings_.clear();
+        } else if (type != "system") {
+            auto id = settings.value("id").toString();
+            if (id.isEmpty()) {
+                id = QString::number(++nextProxy_);
+                callProxySettings_["id"] = id;
+                proxies_.append(callProxySettings_);
+            } else {
+                for (auto& profile : proxies_) {
+                    if (profile.toMap().value("id") == id) {
+                        if (type == "link" && !callProxySettings_.contains("protocol"))
+                            callProxySettings_["protocol"] = profile.toMap().value("protocol");
+                        profile = callProxySettings_;
+                    }
+                }
+            }
+        }
+        emit callProxyChanged();
+        return {};
+    }
+    Q_INVOKABLE QString removeCallProxy(const QString& id) {
+        proxies_.removeIf([&](const QVariant& profile) { return profile.toMap().value("id") == id; });
+        if (callProxySettings_.value("id") == id)
+            callProxySettings_.clear();
+        emit callProxyChanged();
+        return {};
+    }
     bool softwareRendering() const { return softwareRendering_; }
     void setSoftwareRendering(bool value) {
         if (value == softwareRendering_)
@@ -229,6 +413,13 @@ public:
 
     void reset() {
         layouts_.clear();
+        callProxyCheck_.reset();
+        callProxyCheck_.setTimeoutSeconds(8);
+        proxyVersions_.reset();
+        callProxySettings_.clear();
+        proxies_.clear();
+        nextProxy_ = 0;
+        emit callProxyChanged();
         appearance_.reset();
         setMembersWidth(0);
         setUiScale(1);
@@ -240,6 +431,7 @@ public:
 
 signals:
     void sessionChanged();
+    void callProxyChanged();
     void screenChanged();
     void pendingInviteChanged();
     void membersWidthChanged();
@@ -264,6 +456,11 @@ private:
 
     MockSession* session_;
     MockAppearanceSettings appearance_;
+    MockCallProxyCheck callProxyCheck_;
+    MockProxyVersions proxyVersions_;
+    QVariantMap callProxySettings_;
+    QVariantList proxies_;
+    int nextProxy_ = 0;
     bool active_ = false;
     Screen screen_ = Screen::Restoring;
     QString pendingInvite_;
