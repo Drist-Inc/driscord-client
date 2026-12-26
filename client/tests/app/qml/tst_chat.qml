@@ -6317,6 +6317,60 @@ UiTestCase {
         return found.itemAtIndex(row).children.filter(item => item.objectName === "gifFoundTile");
     }
 
+    function test_searchPausesSavedGifsAndRestoresScrolledRow() {
+        channel();
+        const file = messages.writeFile("saved.gif", gifHex).toString();
+        const items = Array.from({length: 45}, (_, index) => ({
+            id: index + 1, kind: "gif", width: 100, height: 100, preview: file, source: file
+        }));
+        items[13].kind = "animation";
+        items[13].source = Qt.resolvedUrl("../fixtures/stream.mp4").toString();
+        messages.fillGifs(items);
+        const picker = make("GifPicker", {width: 364, height: 400}, testCase.Window.contentItem);
+        const grid = child(picker, "gifGrid");
+        const field = child(picker, "gifSearchField");
+        tryCompare(grid, "count", 15);
+        grid.positionViewAtIndex(4, ListView.Beginning);
+        settle();
+        const y = grid.contentY;
+        verify(y > grid.originY);
+        const animation = () => findChild(tilesOf(grid.itemAtIndex(4))[0], "gifAnimation");
+        const video = () => findChild(tilesOf(grid.itemAtIndex(4))[1], "gifPlayer");
+        tryVerify(() => animation()?.playing === true);
+        tryVerify(() => video()?.autoPlay === true);
+        field.text = "cats";
+        child(picker, "gifSearchButton").clicked();
+        compare(grid.visible, false);
+        settle();
+        verify(!animation()?.playing, "the covered grid must stop decoding");
+        tryVerify(() => video() === null || video().playbackState !== MediaPlayer.PlayingState);
+        field.text = "";
+        tryCompare(grid, "visible", true);
+        tryVerify(() => animation()?.playing === true);
+        tryVerify(() => video()?.autoPlay === true);
+        compare(grid.contentY, y);
+        compare(tilesOf(grid.itemAtIndex(4))[0].gifId, 13);
+    }
+
+    function test_gifDownloadOnlyRefreshesItsOwnRow() {
+        channel();
+        const items = Array.from({length: 9}, (_, index) => ({
+            id: index + 1, kind: "gif", width: 100, height: 100, progress: 0
+        }));
+        messages.fillGifs(items);
+        const picker = make("GifPicker", {width: 364, height: 420}, testCase.Window.contentItem);
+        const grid = child(picker, "gifGrid");
+        tryVerify(() => grid.itemAtIndex(1) !== null);
+        const tile = tilesOf(grid.itemAtIndex(1))[1];
+        spy.target = grid.itemAtIndex(0);
+        spy.signalName = "gifsChanged";
+        spy.clear();
+        items[4].progress = 0.5;
+        messages.fillGifs(items);
+        fuzzyCompare(child(tile, "gifTileProgress").width, tile.width / 2, 0.01);
+        compare(spy.count, 0, "progress for another row should not reload our three records");
+    }
+
     function test_typingInTheGifTabSearchesKlipyAndSendsTheGifAsALink() {
         channel();
         const picker = make("GifPicker", {

@@ -413,6 +413,7 @@ private:
     void showUploads();
     void showBlocks();
     void showGifs();
+    void updateGifRows();
     void syncForwardDestinations();
     void markUserDirty(handlers::UserId userId, bool timelineAffected);
     std::optional<int> selectedConversationId() const;
@@ -444,6 +445,7 @@ private:
     Emoji* m_emoji;
     QTimer* m_refresh;
     QTimer* m_gifRows;
+    QSet<qlonglong> m_pendingGifIds;
     handlers::ServerId m_server;
     handlers::MessageId m_threadRoot;
     QList<TextChannel> m_channels;

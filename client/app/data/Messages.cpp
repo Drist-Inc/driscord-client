@@ -173,7 +173,7 @@ Messages::Messages(ApiClient* api,
     });
     m_gifRows->setSingleShot(true);
     m_gifRows->setInterval(50);
-    connect(m_gifRows, &QTimer::timeout, this, &Messages::showGifs);
+    connect(m_gifRows, &QTimer::timeout, this, &Messages::updateGifRows);
     for (const auto& id : QSettings().value(mutedKey(m_self)).toList())
         m_core.mute(handlers::UserId{id.toLongLong()}, true);
     for (const auto& id : QSettings().value(mutedGroupsKey(m_self)).toList())
@@ -337,6 +337,7 @@ Messages::Core::Listener Messages::listener() {
             [this](handlers::GifId gif, bool preview) {
                 if (m_destroying)
                     return;
+                m_pendingGifIds.insert(gif.value);
                 if (!m_gifRows->isActive())
                     m_gifRows->start();
                 if (!m_core.gif_progress(gif, preview) && !m_core.gif_file(gif, preview).empty())
@@ -723,7 +724,29 @@ QString Messages::handOutGif(handlers::GifId gif, bool preview) {
     return m_cache->handOut(m_core.gif_file(gif, preview));
 }
 
+void Messages::updateGifRows() {
+    // Model notifications can synchronously queue more downloads or end the session.
+    const auto pending = std::exchange(m_pendingGifIds, {});
+    const QPointer<Messages> alive(this);
+    for (const auto id : pending) {
+        const auto index = m_gifs->indexOfId(id);
+        if (index < 0)
+            continue;
+        const handlers::GifId gif{id};
+        const auto progress = m_core.gif_progress(gif, false);
+        auto row = m_gifs->get(index);
+        row.insert(QStringLiteral("preview"), handOutGif(gif, true));
+        row.insert(QStringLiteral("source"), handOutGif(gif, false));
+        row.insert(QStringLiteral("progress"), progress.value_or(-1.0));
+        m_gifs->updateRow(id, row);
+        if (!alive || m_destroying)
+            return;
+    }
+}
+
 void Messages::showGifs() {
+    m_gifRows->stop();
+    m_pendingGifIds.clear();
     QVariantList rows;
     rows.reserve(static_cast<qsizetype>(m_core.gifs().size()));
     for (const auto& gif : m_core.gifs()) {
