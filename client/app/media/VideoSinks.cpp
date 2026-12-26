@@ -210,42 +210,7 @@ std::shared_ptr<const std::atomic<bool>> VideoSinks::selfCameraGuidedFlag() cons
 template<typename View>
 void VideoSinks::showView(const QString& id, const View& view) {
     if (QThread::currentThread() == thread()) {
-        std::optional<PendingFrame> discarded;
-        RegisteredSink singleTarget{};
-        QVarLengthArray<std::pair<QPointer<QObject>, RegisteredSink>, 4> multiTargets;
-        {
-            QMutexLocker lock(&m_mutex);
-            const auto stream = m_frames->streams.find(id);
-            if (stream == m_frames->streams.end() || m_frames->isHeld(id))
-                return;
-            discarded.swap(stream->pending);
-            if (stream->sinks.size() == 1) {
-                singleTarget = stream->sinks.first();
-            } else {
-                for (const auto& entry : stream->sinks) multiTargets.append({QPointer<QObject>(entry.object), entry});
-            }
-        }
-        const QVideoFrame wrapped = wrap(view);
-        if (singleTarget.object != nullptr) {
-            deliverToTarget(singleTarget, wrapped);
-            return;
-        }
-        for (const auto& [guard, target] : multiTargets) {
-            if (!guard)
-                continue;
-            {
-                QMutexLocker check(&m_mutex);
-                const auto current = m_frames->streams.constFind(id);
-                const bool stillRegistered =
-                    current != m_frames->streams.cend() &&
-                    std::ranges::any_of(current->sinks, [obj = guard.data()](const RegisteredSink& entry) {
-                        return entry.object == obj;
-                    });
-                if (!stillRegistered)
-                    continue;
-            }
-            deliverToTarget(target, wrapped);
-        }
+        deliver(id, [&view] { return wrap(view); }, false, true);
         return;
     }
 
@@ -274,35 +239,12 @@ void VideoSinks::show(const QString& id, const driscord::media::BgraVideoFrameVi
 void VideoSinks::show(const QString& id, const driscord::media::GpuVideoFrameView& f) { showView(id, f); }
 
 void VideoSinks::show(const QString& id, const driscord::media::VideoFrameView& frame) {
-    if (QThread::currentThread() == thread()) {
-        std::visit([this, &id](const auto& view) { showView(id, view); }, frame);
-        return;
-    }
-
-    const bool owned = std::visit(
-        [](const auto& view) {
-            if constexpr (requires { view.keep_alive; })
-                return static_cast<bool>(view.keep_alive);
-            else
-                return static_cast<bool>(view.frame);
-        },
-        frame);
-    if (owned) {
-        enqueue(id, frame);
-        return;
-    }
-
-    {
-        QMutexLocker lock(&m_mutex);
-        if (!m_frames->streams.contains(id) || m_frames->isHeld(id))
-            return;
-    }
-    enqueue(id, std::visit([](const auto& view) { return wrap(view); }, frame));
+    std::visit([this, &id](const auto& view) { showView(id, view); }, frame);
 }
 
 void VideoSinks::show(const QString& id, const QVideoFrame& frame) {
     if (QThread::currentThread() == thread())
-        deliver(id, frame, false, true);
+        deliver(id, [&frame] { return frame; }, false, true);
     else
         enqueue(id, frame);
 }
@@ -361,7 +303,6 @@ void VideoSinks::deliverPending() {
         }
     }
 
-    discarded.clear();
     if (directFirst) {
         if (const auto* guided = std::get_if<GuidedCameraFrame>(&directFirst->frame)) {
             if (!deliverGuidedToTarget(directFirst->target, *guided))
@@ -384,7 +325,7 @@ void VideoSinks::deliverPending() {
         if (const auto* guided = std::get_if<GuidedCameraFrame>(&*frame))
             deliverGuided(id, *guided, false);
         else
-            deliver(id, wrapPending(*frame), false, false);
+            deliver(id, [&frame] { return wrapPending(*frame); }, false, false);
     }
 }
 
@@ -429,7 +370,8 @@ void VideoSinks::deliverGuided(const QString& id, const GuidedCameraFrame& frame
     }
 }
 
-void VideoSinks::deliver(const QString& id, const QVideoFrame& frame, bool local, bool discardPending) {
+template<typename Prepare>
+void VideoSinks::deliver(const QString& id, Prepare prepare, bool local, bool discardPending) {
     Q_ASSERT(QThread::currentThread() == thread());
     std::optional<PendingFrame> discarded;
     RegisteredSink singleTarget{};
@@ -449,6 +391,8 @@ void VideoSinks::deliver(const QString& id, const QVideoFrame& frame, bool local
             for (const auto& entry : stream->sinks) multiTargets.append({QPointer<QObject>(entry.object), entry});
         }
     }
+    // A borrowed view can require a full copy. Prepare it once, after selecting recipients and unlocking.
+    const QVideoFrame frame = prepare();
     if (singleTarget.object != nullptr) {
         deliverToTarget(singleTarget, frame);
         return;
@@ -459,6 +403,9 @@ void VideoSinks::deliver(const QString& id, const QVideoFrame& frame, bool local
             continue;
         {
             QMutexLocker check(&m_mutex);
+            // An earlier recipient may have switched the stream to a retained local preview.
+            if (local ? m_frames->held.value(id) != frame : m_frames->isHeld(id))
+                return;
             const auto current = m_frames->streams.constFind(id);
             const bool stillRegistered =
                 current != m_frames->streams.cend() &&
@@ -479,7 +426,7 @@ void VideoSinks::hold(const QString& id, const driscord::media::BgraVideoFrameVi
     if (id == kSelfCamera)
         updateSelfCameraGuidedLocked();
     lock.unlock();
-    deliver(id, wrapped, true, true);
+    deliver(id, [&wrapped] { return wrapped; }, true, true);
 }
 void VideoSinks::forget(const QString& id) {
     QMutexLocker lock(&m_mutex);

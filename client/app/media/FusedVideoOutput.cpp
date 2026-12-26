@@ -2,6 +2,7 @@
 
 #include "media/FusedVideoMaterial.h"
 #include "third_party/libyuv/include/libyuv/convert_argb.h"
+#include "third_party/libyuv/include/libyuv/scale.h"
 #include <QImage>
 #include <QMetaObject>
 #include <QQuickWindow>
@@ -16,58 +17,113 @@
 #include <rhi/qrhi.h>
 
 namespace {
-    QImage softwareImage(QVideoFrame& frame) {
-        // Qt can run toImage() through llvmpipe even on a software scene graph.
+    const libyuv::YuvConstants* softwareMatrix(const QVideoFrame& frame) {
         const auto format = frame.surfaceFormat();
-        const bool nv12 = frame.pixelFormat() == QVideoFrameFormat::Format_NV12;
-        if ((!nv12 && frame.pixelFormat() != QVideoFrameFormat::Format_YUV420P) ||
+        if ((frame.pixelFormat() != QVideoFrameFormat::Format_NV12 &&
+             frame.pixelFormat() != QVideoFrameFormat::Format_YUV420P) ||
             frame.handleType() != QVideoFrame::NoHandle || format.isMirrored() ||
             format.rotation() != QtVideo::Rotation::None)
-            return frame.toImage();
+            return nullptr;
 
         const bool full = format.colorRange() == QVideoFrameFormat::ColorRange_Full;
-        const libyuv::YuvConstants* matrix = nullptr;
         switch (format.colorSpace()) {
             case QVideoFrameFormat::ColorSpace_BT709:
-                matrix = full ? &libyuv::kYuvF709Constants : &libyuv::kYuvH709Constants;
-                break;
+                return full ? &libyuv::kYuvF709Constants : &libyuv::kYuvH709Constants;
             case QVideoFrameFormat::ColorSpace_BT601:
-                matrix = full ? &libyuv::kYuvJPEGConstants : &libyuv::kYuvI601Constants;
-                break;
+                return full ? &libyuv::kYuvJPEGConstants : &libyuv::kYuvI601Constants;
             case QVideoFrameFormat::ColorSpace_BT2020:
-                matrix = full ? &libyuv::kYuvV2020Constants : &libyuv::kYuv2020Constants;
-                break;
+                return full ? &libyuv::kYuvV2020Constants : &libyuv::kYuv2020Constants;
             default:
-                return frame.toImage();
+                return nullptr;
         }
+    }
 
+    QSize softwareSize(const QSize& frame, QSizeF content) {
+        // Keep enough pixels for the full image, including the off-screen part of a cropped tile.
+        if (content.isEmpty() || content.width() > frame.width() / 2 || content.height() > frame.height() / 2)
+            return frame;
+        return {qCeil(content.width() / 2) * 2, qCeil(content.height() / 2) * 2};
+    }
+
+    QImage softwareImage(QVideoFrame& frame, QSize size, const libyuv::YuvConstants* matrix) {
+        // Qt can run toImage() through llvmpipe even on a software scene graph.
         if (!frame.map(QVideoFrame::ReadOnly))
             return {};
         const auto unmap = qScopeGuard([&frame] { frame.unmap(); });
-        QImage image(frame.size(), QImage::Format_RGB32);
+        const bool nv12 = frame.pixelFormat() == QVideoFrameFormat::Format_NV12;
+        const int width = size.width();
+        const int height = size.height();
+        auto* y = frame.bits(0);
+        auto* u = frame.bits(1);
+        auto* v = nv12 ? nullptr : frame.bits(2);
+        int yStride = frame.bytesPerLine(0);
+        int uStride = frame.bytesPerLine(1);
+        int vStride = nv12 ? 0 : frame.bytesPerLine(2);
+        QByteArray scaled;
+        if (size != frame.size()) {
+            // Filter before expanding to RGB32. The scene graph otherwise samples just a few
+            // source texels per tile pixel, losing narrow strokes in a shared document.
+            const qsizetype pixels = qsizetype(width) * height;
+            scaled.resizeForOverwrite(pixels + pixels / 2);
+            auto* dstY = reinterpret_cast<uint8_t*>(scaled.data());
+            auto* dstU = dstY + pixels;
+            auto* dstV = dstU + pixels / 4;
+            const int rc = nv12 ? libyuv::NV12Scale(y,
+                                                    yStride,
+                                                    u,
+                                                    uStride,
+                                                    frame.width(),
+                                                    frame.height(),
+                                                    dstY,
+                                                    width,
+                                                    dstU,
+                                                    width,
+                                                    width,
+                                                    height,
+                                                    libyuv::kFilterBox)
+                                : libyuv::I420Scale(y,
+                                                    yStride,
+                                                    u,
+                                                    uStride,
+                                                    v,
+                                                    vStride,
+                                                    frame.width(),
+                                                    frame.height(),
+                                                    dstY,
+                                                    width,
+                                                    dstU,
+                                                    width / 2,
+                                                    dstV,
+                                                    width / 2,
+                                                    width,
+                                                    height,
+                                                    libyuv::kFilterBox);
+            if (rc != 0)
+                return {};
+            y = dstY;
+            u = dstU;
+            v = dstV;
+            yStride = width;
+            uStride = nv12 ? width : width / 2;
+            vStride = width / 2;
+        }
+        QImage image(size, QImage::Format_RGB32);
         if (image.isNull())
             return {};
         const int stride = static_cast<int>(image.bytesPerLine());
-        const int rc = nv12 ? libyuv::NV12ToARGBMatrix(frame.bits(0),
-                                                       frame.bytesPerLine(0),
-                                                       frame.bits(1),
-                                                       frame.bytesPerLine(1),
-                                                       image.bits(),
-                                                       stride,
-                                                       matrix,
-                                                       frame.width(),
-                                                       frame.height())
-                            : libyuv::I420ToARGBMatrix(frame.bits(0),
-                                                       frame.bytesPerLine(0),
-                                                       frame.bits(1),
-                                                       frame.bytesPerLine(1),
-                                                       frame.bits(2),
-                                                       frame.bytesPerLine(2),
-                                                       image.bits(),
-                                                       stride,
-                                                       matrix,
-                                                       frame.width(),
-                                                       frame.height());
+        const int rc =
+            nv12 ? libyuv::NV12ToARGBMatrix(y, yStride, u, uStride, image.bits(), stride, matrix, width, height)
+                 : libyuv::I420ToARGBMatrix(y,
+                                            yStride,
+                                            u,
+                                            uStride,
+                                            v,
+                                            vStride,
+                                            image.bits(),
+                                            stride,
+                                            matrix,
+                                            width,
+                                            height);
         if (rc != 0)
             return {};
         return image;
@@ -349,9 +405,9 @@ QRectF FusedVideoOutput::computeSoftwareSourceRect(const QSize& imageSize) const
     if (!m_frame.isValid() || imageSize.isEmpty())
         return {};
 
-    const QVideoFrameFormat fmt = m_frame.surfaceFormat();
-    QRectF vp = fmt.viewport().isValid() && !fmt.viewport().isEmpty() ? QRectF(fmt.viewport())
-                                                                      : QRectF(QPointF(0.0, 0.0), QSizeF(imageSize));
+    QRectF vp = m_sourceRect;
+    if (imageSize != m_frame.size())
+        vp = QRectF(QPointF(), QSizeF(imageSize));
 
     if (m_fillMode == PreserveAspectCrop && width() > 0.0 && height() > 0.0 && vp.width() > 0.0 && vp.height() > 0.0) {
         const qreal itemAspect = width() / height();
@@ -380,8 +436,12 @@ QSGNode* FusedVideoOutput::updateSoftwarePaintNode(QSGNode* oldNode) {
     }
 
     auto* node = static_cast<QSGImageNode*>(oldNode);
-    if (!node || m_preparedSerial != m_frameSerial) {
-        const QImage image = window()->rhi() ? m_frame.toImage() : softwareImage(m_frame);
+    const auto* matrix = window()->rhi() ? nullptr : softwareMatrix(m_frame);
+    const auto target = matrix && m_sourceRect.size() == m_frame.size()
+                            ? softwareSize(m_frame.size(), m_contentRect.size() * window()->effectiveDevicePixelRatio())
+                            : m_frame.size();
+    if (!node || m_preparedSerial != m_frameSerial || (matrix && target != m_softwareImageSize)) {
+        const QImage image = matrix ? softwareImage(m_frame, target, matrix) : m_frame.toImage();
         if (image.isNull()) {
             delete node;
             m_paintNodeKind = PaintNodeKind::None;

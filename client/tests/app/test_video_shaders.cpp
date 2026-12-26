@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QMatrix4x4>
+#include <QPainter>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSet>
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <rhi/qshader.h>
 #include <vector>
 
@@ -766,8 +768,177 @@ private slots:
         QCOMPARE(hasFrameSpy.count(), 2);
     }
 
+    void sinkChangesDuringDelivery_data() {
+        QTest::addColumn<bool>("wrapped");
+        QTest::addColumn<QString>("action");
+        for (const auto* action : {"unsubscribe", "destroy", "hold"}) {
+            QTest::addRow("view-%s", action) << false << QString::fromLatin1(action);
+            QTest::addRow("frame-%s", action) << true << QString::fromLatin1(action);
+        }
+    }
+
+    void sinkChangesDuringDelivery() {
+        QFETCH(bool, wrapped);
+        QFETCH(QString, action);
+        const auto id = QStringLiteral("stream:shared");
+        VideoSinks sinks;
+        FusedVideoOutput first;
+        auto second = std::make_unique<QVideoSink>();
+        sinks.registerSink(id, &first);
+        sinks.registerSink(id, second.get());
+        QList<int> received;
+        connect(second.get(), &QVideoSink::videoFrameChanged, this, [&](const QVideoFrame& frame) {
+            if (frame.isValid())
+                received.append(frame.width());
+        });
+        QImage source(4, 2, QImage::Format_RGB32);
+        source.fill(Qt::blue);
+        const driscord::media::BgraVideoFrameView incoming{.data = source.constBits(),
+                                                           .stride = 16,
+                                                           .width = 4,
+                                                           .height = 2,
+                                                           .keep_alive = {}};
+        connect(
+            &first,
+            &FusedVideoOutput::videoFrameChanged,
+            this,
+            [&] {
+                if (action == "unsubscribe")
+                    sinks.unregisterSink(id, second.get());
+                else if (action == "destroy")
+                    second.reset();
+                else {
+                    auto held = incoming;
+                    held.width = 2;
+                    sinks.hold(id, held);
+                }
+            },
+            Qt::SingleShotConnection);
+        if (wrapped)
+            sinks.show(id, VideoSinks::wrap(incoming));
+        else
+            sinks.show(id, incoming);
+        QVERIFY(first.hasFrame());
+        if (action == "hold") {
+            QCOMPARE(first.videoSize(), QSize(2, 2));
+            QCOMPARE(received, QList<int>{2});
+        } else {
+            QVERIFY(received.isEmpty());
+            sinks.unregisterSink(id, &first);
+            QVERIFY(!sinks.hasSink(id));
+        }
+    }
+
+    void softwareTileFiltersFineDetail_data() {
+        QTest::addColumn<bool>("nv12");
+        QTest::newRow("NV12") << true;
+        QTest::newRow("I420") << false;
+    }
+
+    void softwareTileFiltersFineDetail() {
+        QFETCH(bool, nv12);
+        if (QQuickWindow::sceneGraphBackend() != QLatin1String("software"))
+            QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+        QQuickWindow window;
+        window.resize(160, 90);
+        FusedVideoOutput output(window.contentItem());
+        output.setSize(window.size());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto size = window.grabWindow().size() * 8;
+        const int w = size.width();
+        const int h = size.height();
+        QVERIFY(w > 0 && h > 0);
+        // Two bright columns per eight should average to Y=120, without flicker or colour shifts.
+        std::vector<uint8_t> y(w * h, 80);
+        for (int x = 3; x < w * h; x += 8) y[x] = y[x + 1] = 240;
+        std::vector<uint8_t> u(w * h / 2, 96);
+        std::vector<uint8_t> v(w * h / 4, 176);
+        if (nv12)
+            for (size_t x = 1; x < u.size(); x += 2) u[x] = 176;
+        output.setVideoFrame(VideoSinks::wrap(driscord::media::DecodedVideoFrameView{
+            .y = y.data(),
+            .u = u.data(),
+            .v = nv12 ? nullptr : v.data(),
+            .y_stride = w,
+            .u_stride = nv12 ? w : w / 2,
+            .v_stride = nv12 ? 0 : w / 2,
+            .width = w,
+            .height = h,
+            .color = driscord::media::VideoColor::Bt601Full,
+            .format = nv12 ? driscord::media::DecodedVideoFormat::Nv12 : driscord::media::DecodedVideoFormat::I420,
+            .keep_alive = {},
+        }));
+        const auto tile = window.grabWindow();
+        const auto center = tile.pixelColor(tile.width() / 2, tile.height() / 2);
+        // BT.601 full range conversion of YUV (120, 96, 176), allowing fixed-point rounding.
+        QVERIFY2(std::abs(center.red() - 187) <= 2 && std::abs(center.green() - 97) <= 2 &&
+                     std::abs(center.blue() - 63) <= 2,
+                 qPrintable(center.name()));
+        QCOMPARE(output.videoSize(), size);
+
+        // Growing a paused tile must restore source detail without receiving another frame.
+        output.setSize(QSizeF(window.size()) * 8);
+        const auto enlarged = window.grabWindow();
+        QVERIFY(enlarged.pixelColor(3, 10).green() > 200);
+        QVERIFY(enlarged.pixelColor(1, 10).green() < 70);
+    }
+
+    void smallScreenSharePreservesTextCoverage() {
+        if (QQuickWindow::sceneGraphBackend() != QLatin1String("software"))
+            QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+        QQuickWindow window;
+        window.resize(320, 180);
+        FusedVideoOutput output(window.contentItem());
+        output.setSize(window.size());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto tile = window.grabWindow().size();
+        QVERIFY(!tile.isEmpty());
+        QImage document(tile * 6, QImage::Format_Grayscale8);
+        document.fill(Qt::white);
+        QPainter painter(&document);
+        auto font = painter.font();
+        font.setPixelSize(42);
+        painter.setFont(font);
+        for (int line = 60; line < document.height(); line += 60)
+            painter.drawText(30, line, QStringLiteral("Driscord  Shared screen   1920 x 1080   60 fps"));
+        painter.end();
+
+        const std::vector<uint8_t> uv(document.width() * document.height() / 2, 128);
+        output.setVideoFrame(VideoSinks::wrap(driscord::media::DecodedVideoFrameView{
+            .y = document.constBits(),
+            .u = uv.data(),
+            .y_stride = int(document.bytesPerLine()),
+            .u_stride = document.width(),
+            .width = document.width(),
+            .height = document.height(),
+            .color = driscord::media::VideoColor::Bt709Full,
+            .format = driscord::media::DecodedVideoFormat::Nv12,
+            .keep_alive = {},
+        }));
+        const auto actual = window.grabWindow();
+        const auto reference = document.scaled(tile, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QCOMPARE(actual.size(), reference.size());
+        int error = 0, ink = 0;
+        for (int row = 0; row < tile.height(); ++row) {
+            for (int col = 0; col < tile.width(); ++col) {
+                const int expected = qRed(reference.pixel(col, row));
+                if (expected < 250) {
+                    ++ink;
+                    error += std::abs(qRed(actual.pixel(col, row)) - expected);
+                }
+            }
+        }
+        QVERIFY(ink > 0);
+        const double meanError = double(error) / ink;
+        qInfo() << "Shared text mean luma error" << meanError;
+        QVERIFY(meanError < 6);
+    }
+
     void fusedVideoOutputRendersInSoftwareBackend() {
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+        if (QQuickWindow::sceneGraphBackend() != QLatin1String("software"))
+            QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
 
         QQuickWindow window;
         window.setColor(Qt::black);
