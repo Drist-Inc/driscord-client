@@ -13,6 +13,31 @@ class TestServerRoute final : public QObject {
     Q_OBJECT
 
 private slots:
+    void callProxyIsAnIndependentSnapshotAndCanBeDisabled() {
+        using driscord::media::CallProxy;
+        ServerRoute route(QUrl(QStringLiteral("https://chat.example.org")));
+        QVERIFY(!route.callProxy());
+        route.setCallProxy(CallProxy{
+            .type = CallProxy::Type::Http,
+            .host = "proxy.example.org",
+            .port = 8080,
+            .username = "alice",
+            .password = "example",
+        });
+        const auto snapshot = route.callProxy();
+        QVERIFY(snapshot.has_value());
+        route.setAddress(QHostAddress(QStringLiteral("192.0.2.1")));
+        QCOMPARE(route.callProxy()->host, std::string("proxy.example.org"));
+        route.setCallProxy(CallProxy{});
+        QVERIFY(route.callProxy().has_value());
+        QCOMPARE(route.callProxy()->port, 0);
+        route.setCallProxy(std::nullopt);
+        QVERIFY(!route.callProxy());
+        QCOMPARE(snapshot->type, CallProxy::Type::Http);
+        QCOMPARE(snapshot->port, 8080);
+        QCOMPARE(route.address(), QHostAddress(QStringLiteral("192.0.2.1")));
+    }
+
     void webSocketProxyUsesTheRoutedUrlAndKeepsSystemPolicy() {
         class Factory final : public QNetworkProxyFactory {
         public:

@@ -1,3 +1,6 @@
+#include "api/CallProxyCheck.h"
+#include "api/ProxyManager.h"
+#include "api/ServerRoute.h"
 #include "calls/QtSignalingSocket.h"
 
 #include "signaling/signal_client.hpp"
@@ -8,9 +11,11 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSet>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStringList>
 #include <QTcpServer>
@@ -480,6 +485,144 @@ private slots:
         socket.reset();
         thread.stop();
         QCOMPARE(recorder.closed(), 0);
+    }
+
+    void callProxyUsesTheSelectedTunnelForTheWholeConnection() {
+        using driscord::media::CallProxy;
+        EchoServer server;
+        ConnectProxy proxy;
+        auto route = std::make_shared<ServerRoute>(QUrl(QStringLiteral("https://signaling.invalid")));
+        route->setCallProxy(CallProxy{.type = CallProxy::Type::Http,
+                                      .host = "127.0.0.1",
+                                      .port = proxy.port(),
+                                      .username = {},
+                                      .password = {}});
+        SignalingThread thread(route);
+        Recorder recorder;
+        QtSignalingSocket socket(thread);
+        route->setCallProxy(std::nullopt);
+        const auto target = QStringLiteral("signaling.invalid:%1").arg(server.port());
+        QVERIFY(socket.open("ws://" + target.toStdString() + "/", {}, recorder.handlers()).has_value());
+        QTRY_COMPARE_WITH_TIMEOUT(recorder.opened(), 1, kWaitMs);
+        QCOMPARE(proxy.targets(), QStringList{target});
+        QVERIFY(socket.callProxy());
+        QCOMPARE(socket.callProxy()->port, proxy.port());
+        QVERIFY(!QtSignalingSocket(thread).callProxy());
+    }
+
+    void proxyCheckMeasuresTunnelAndCancelsStaleResults() {
+        using driscord::media::CallProxy;
+        EchoServer server;
+        ConnectProxy proxy;
+        const auto target = QStringLiteral("signaling.invalid:%1").arg(server.port());
+        CallProxyCheck check(QUrl(QStringLiteral("https://") + target));
+        const CallProxy setting{.type = CallProxy::Type::Http,
+                                .host = "127.0.0.1",
+                                .port = proxy.port(),
+                                .username = {},
+                                .password = {}};
+        check.check(setting);
+        QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("ok"), kWaitMs);
+        QCOMPARE(proxy.targets(), QStringList{target});
+        QVERIFY(check.elapsedMs() >= 0);
+        check.check(setting);
+        check.reset();
+        QCoreApplication::processEvents();
+        QCOMPARE(check.status(), QStringLiteral("idle"));
+        QCOMPARE(check.elapsedMs(), -1);
+        check.check({});
+        QCOMPARE(check.status(), QStringLiteral("unavailable"));
+        QCOMPARE(check.elapsedMs(), -1);
+    }
+
+    void proxyTimeoutIsPersistedAndStopsAnUnresponsiveTunnel() {
+        QSettings settings;
+        constexpr auto key = "network/proxyCheckTimeoutSeconds";
+        const auto old = settings.value(key);
+        const auto reset = qScopeGuard([&] {
+            if (old.isValid())
+                settings.setValue(key, old);
+            else
+                settings.remove(key);
+        });
+        const QUrl origin(QStringLiteral("https://signaling.invalid"));
+        CallProxyCheck check(origin);
+        check.setTimeoutSeconds(70);
+        QCOMPARE(check.timeoutSeconds(), 60);
+        check.setTimeoutSeconds(0);
+        QCOMPARE(CallProxyCheck(origin).timeoutSeconds(), 1);
+        QTcpServer silent;
+        silent.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(silent.listen(QHostAddress::LocalHost));
+        check.check({.type = driscord::media::CallProxy::Type::Http,
+                     .host = "127.0.0.1",
+                     .port = silent.serverPort(),
+                     .username = {},
+                     .password = {}});
+        QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("timeout"), 3000);
+        QVERIFY(silent.hasPendingConnections());
+        QCOMPARE(check.elapsedMs(), -1);
+    }
+
+    void proxyScopeSeparatesCallsAndApplication() {
+        using driscord::media::CallProxy;
+        auto route = std::make_shared<ServerRoute>(QUrl(QStringLiteral("https://signaling.invalid")));
+        ProxyManager manager(route, nullptr);
+        QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+        CallProxy setting{.type = CallProxy::Type::Http,
+                          .host = "127.0.0.1",
+                          .port = 12345,
+                          .username = {},
+                          .password = {}};
+        QVERIFY(manager.apply(setting));
+        QCOMPARE(QNetworkProxy::applicationProxy().type(), QNetworkProxy::NoProxy);
+        QCOMPARE(route->callProxy()->port, setting.port);
+        setting.all_traffic = true;
+        QVERIFY(manager.apply(setting));
+        QCOMPARE(QNetworkProxy::applicationProxy().port(), setting.port);
+        QVERIFY(manager.apply(std::nullopt));
+        QVERIFY(!route->callProxy());
+        QVERIFY(QNetworkProxyFactory::usesSystemConfiguration());
+    }
+
+    void proxyLinkReachesOrigin() {
+        if (!qEnvironmentVariableIsSet("DRISCORD_TEST_ORIGIN"))
+            QSKIP("Needs a local proxy and a controlled HTTP origin");
+        using driscord::media::CallProxy;
+        CallProxyCheck check(QUrl(qEnvironmentVariable("DRISCORD_TEST_ORIGIN")));
+        CallProxy proxy;
+        proxy.type = CallProxy::Type::Link;
+        proxy.link = qgetenv("DRISCORD_TEST_LINK").toStdString();
+        check.check(proxy);
+        QTRY_VERIFY_WITH_TIMEOUT(check.status() != QStringLiteral("checking"), 10000);
+        QCOMPARE(check.status(), QStringLiteral("ok"));
+        QVERIFY(check.elapsedMs() >= 0);
+        qInfo() << "Tunnel check (ms)" << check.elapsedMs();
+    }
+
+    void proxyLinkRoutesApplication() {
+        if (!qEnvironmentVariableIsSet("DRISCORD_TEST_ORIGIN"))
+            QSKIP("Needs a local proxy and a controlled HTTP origin");
+        using driscord::media::CallProxy;
+        const QUrl origin(qEnvironmentVariable("DRISCORD_TEST_ORIGIN"));
+        auto route = std::make_shared<ServerRoute>(origin);
+        ProxyManager manager(route, nullptr);
+        CallProxy proxy;
+        proxy.type = CallProxy::Type::Link;
+        proxy.all_traffic = true;
+        proxy.link = qgetenv("DRISCORD_TEST_LINK").toStdString();
+        QSignalSpy ready(&manager, &ProxyManager::routeReady);
+        QVERIFY(manager.apply(proxy));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 6000);
+        QVERIFY(route->callProxy()->port != 0);
+        QCOMPARE(route->callProxy()->port, QNetworkProxy::applicationProxy().port());
+        RouteNetworkAccessManager network(route);
+        auto* reply = network.head(QNetworkRequest(origin));
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 8000);
+        QCOMPARE(reply->error(), QNetworkReply::NoError);
+        QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 204);
+        QVERIFY(manager.apply(std::nullopt));
+        QTest::qWait(50);
     }
 
     void tunnelsThroughTheApplicationProxy() {

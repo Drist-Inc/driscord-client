@@ -101,6 +101,18 @@ set(CLIENT_SOURCES
     app/api/JsonDecoder.cpp
     app/api/QtGatewaySocket.cpp
     app/api/ServerRoute.cpp
+    app/api/CallProxyRoute.cpp
+    app/storage/ProxyProfiles.cpp
+    app/api/ProxyVersions.cpp
+    app/api/ProxyVersions.h
+    app/api/ProxyArchive.cpp
+    app/api/ProxyLink.cpp
+    app/api/ProxyManager.cpp
+    app/api/ProxyManager.h
+    app/api/ProxyTunnel.cpp
+    app/api/ProxyTunnel.h
+    app/api/CallProxyCheck.cpp
+    app/api/CallProxyCheck.h
 
     app/activities/Activities.h
     app/activities/Activities.cpp
@@ -631,6 +643,9 @@ qt_add_qml_module(driscord_client
         qml/settings/AvatarCropDialog.qml
         qml/settings/CameraBackgroundControls.qml
     qml/settings/CameraBackgroundSearchDefinition.qml
+        qml/settings/CallProxyDialog.qml
+        qml/settings/ProxyRadio.qml
+        qml/settings/ProxyVersionsDialog.qml
         qml/settings/GeneralSettingsPage.qml
     qml/settings/GeneralSettingsSearchDefinition.qml
         qml/settings/InputSensitivityMeter.qml
@@ -1429,6 +1444,11 @@ set(DRISCORD_BUNDLE \"\${CMAKE_INSTALL_PREFIX}/${DRISCORD_CLIENT_MAC_BUNDLE}\")"
     unset(_driscord_app)
     unset(_driscord_qt_qml_dir)
     unset(_driscord_qt_lib_dir)
+endif()
+
+if(NOT ANDROID)
+    include("${CMAKE_SOURCE_DIR}/cmake/deps/ProxyEngine.cmake")
+    driscord_stage_proxy_engine(driscord_client)
 endif()
 
 if(BUILD_TESTS)

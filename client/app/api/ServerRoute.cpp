@@ -34,6 +34,8 @@ ServerRoute::ServerRoute(QUrl logicalOrigin)
     : m_origin(std::move(logicalOrigin))
     , m_authority(routingAuthority(m_origin)) {}
 
+const QUrl& ServerRoute::origin() const { return m_origin; }
+
 bool ServerRoute::available() const { return !m_authority.isEmpty(); }
 QHostAddress ServerRoute::address() const {
     std::scoped_lock lock(m_mutex);
@@ -43,6 +45,19 @@ ServerRoute::Endpoint ServerRoute::endpoint() const {
     std::scoped_lock lock(m_mutex);
     return m_endpoint;
 }
+std::optional<driscord::media::CallProxy> ServerRoute::callProxy(std::shared_ptr<ProxyTunnel>* tunnel) const {
+    std::scoped_lock lock(m_mutex);
+    if (tunnel)
+        *tunnel = m_tunnel;
+    return m_callProxy;
+}
+
+void ServerRoute::setCallProxy(std::optional<driscord::media::CallProxy> proxy, std::shared_ptr<ProxyTunnel> tunnel) {
+    std::scoped_lock lock(m_mutex);
+    m_callProxy = std::move(proxy);
+    m_tunnel = std::move(tunnel);
+}
+
 void ServerRoute::setAddress(const QHostAddress& address, QString label, QString region, int regionIndex) {
     std::scoped_lock lock(m_mutex);
     m_endpoint = {address, std::move(label), std::move(region), regionIndex};
@@ -76,9 +91,11 @@ QNetworkRequest ServerRoute::requestFor(QNetworkRequest logicalRequest, const QH
     return logicalRequest;
 }
 
-std::expected<QNetworkProxy, QString> ServerRoute::webSocketProxy(const QUrl& url) {
+std::expected<QNetworkProxy, QString> ServerRoute::webSocketProxy(const QUrl& url, bool system) {
     // Keep ws/wss: Qt's Linux resolver uses all_proxy for these schemes.
-    const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+    const QNetworkProxyQuery query(url);
+    const auto proxies =
+        system ? QNetworkProxyFactory::systemProxyForQuery(query) : QNetworkProxyFactory::proxyForQuery(query);
     if (!proxies.isEmpty() && proxies.front().type() == QNetworkProxy::NoProxy)
         return proxies.front();
 

@@ -42,6 +42,7 @@ set(DRISCORD_ENGINE_TEST_SOURCES
     calls/CallBackend.cpp
     calls/CallEngine.cpp
     calls/QtSignalingSocket.cpp
+    api/CallProxyRoute.cpp
     api/ServerRoute.cpp
     calls/VoiceMode.h
     calls/CoreVoiceMode.cpp
@@ -204,6 +205,7 @@ if(NOT ANDROID AND NOT IOS)
     add_executable(livekit_soak_tls
         livekit_soak_tls.cpp
         ../../app/calls/QtSignalingSocket.cpp
+        ../../app/api/CallProxyRoute.cpp
         ../../app/api/ServerRoute.cpp
         ../core/integration/soak_runner.cpp
         ../core/support/soak_metrics.cpp
@@ -243,6 +245,18 @@ endif()
 driscord_client_test(test_json_decoder
     SOURCES api/JsonDecoder.cpp
     LIBS driscord_shared)
+
+driscord_client_test(test_proxy_archive
+    SOURCES api/ProxyArchive.cpp
+    LIBS ${DRISCORD_LOG_ZLIB})
+
+driscord_client_test(test_proxy_versions
+    SOURCES api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp
+    LIBS Qt6::Network Qt6::Qml ${DRISCORD_LOG_ZLIB})
+
+driscord_client_test(test_proxy_link
+    SOURCES api/ProxyLink.cpp
+    LIBS Qt6::Network)
 
 driscord_client_test(test_server_route
     SOURCES api/ServerRoute.cpp
@@ -534,6 +548,18 @@ qt_add_resources(test_messages "test_emoji_list"
 set(DRISCORD_APPLICATION_TEST_SOURCES
     app/AppearanceSettings.cpp
     app/Application.cpp
+    storage/ProxyProfiles.cpp
+    api/ProxyVersions.cpp
+    api/ProxyVersions.h
+    api/ProxyArchive.cpp
+    api/ProxyLink.cpp
+    api/ProxyManager.cpp
+    api/ProxyManager.h
+    api/ProxyTunnel.cpp
+    api/ProxyTunnel.h
+    api/CallProxyCheck.cpp
+    api/CallProxyCheck.h
+    api/CallProxyRoute.cpp
     calls/MediaDiagnostics.cpp
     calls/MediaDiagnostics.h
     app/ServerSelection.cpp
@@ -702,8 +728,24 @@ if(WIN32)
 endif()
 
 driscord_client_test(test_qt_signaling_socket
-    SOURCES calls/QtSignalingSocket.cpp api/ServerRoute.cpp
-    LIBS Qt6::Network Qt6::WebSockets driscord_core)
+    SOURCES calls/QtSignalingSocket.cpp api/ServerRoute.cpp api/CallProxyRoute.cpp api/CallProxyCheck.cpp api/CallProxyCheck.h
+            api/ProxyLink.cpp api/ProxyTunnel.cpp api/ProxyTunnel.h api/ProxyManager.cpp api/ProxyManager.h
+            api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp
+    LIBS Qt6::Network Qt6::WebSockets Qt6::Qml driscord_core ${DRISCORD_LOG_ZLIB})
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_custom_command(TARGET test_qt_signaling_socket POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DRISCORD_PROXY_ENGINE_BINARY}"
+            "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box"
+        VERBATIM)
+    set_property(TEST test_proxy_link APPEND PROPERTY ENVIRONMENT "DRISCORD_SING_BOX=${DRISCORD_PROXY_ENGINE_BINARY}")
+    add_test(NAME test_proxy_integration
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/proxy_integration.py"
+            "${DRISCORD_PROXY_ENGINE_BINARY}" "$<TARGET_FILE:test_qt_signaling_socket>")
+    set_tests_properties(test_proxy_integration PROPERTIES TIMEOUT 120 LABELS "integration;client" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 driscord_client_test(test_qt_gateway_socket
     SOURCES api/QtGatewaySocket.cpp api/JsonDecoder.cpp api/ServerRoute.cpp

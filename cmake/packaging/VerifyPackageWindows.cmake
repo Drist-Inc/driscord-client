@@ -8,6 +8,8 @@ driscord_find_staged_file(_driscord_executable
 get_filename_component(_driscord_package_root "${_driscord_executable}" DIRECTORY)
 driscord_require_paths("${_driscord_package_root}" ""
     qt.conf
+    proxy/sing-box.exe
+    proxy/LICENSE
     driscord_client.dll
     driscord_cef_helper.exe
     driscord_cef_helper.dll

@@ -53,7 +53,8 @@ namespace driscord::media::detail {
         [[nodiscard]] bool open(webrtc::PeerConnectionFactoryInterface& factory,
                                 webrtc::Thread* signaling_thread,
                                 webrtc::PeerConnectionInterface::RTCConfiguration config,
-                                std::optional<int> start_bitrate_bps = std::nullopt);
+                                std::optional<int> start_bitrate_bps = std::nullopt,
+                                std::unique_ptr<webrtc::PortAllocator> allocator = nullptr);
         void negotiate(std::uint32_t id);
         void close() noexcept;
 

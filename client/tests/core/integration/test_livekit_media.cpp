@@ -29,6 +29,14 @@
 #include "media/engine/internal_encoder_factory.h"
 #include "media/engine/simulcast_encoder_adapter.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <arpa/inet.h>
+#include <charconv>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 #include <gtest/gtest.h>
@@ -530,6 +538,157 @@ namespace {
         ASSERT_TRUE(test_util::wait_until(
             [&] { return !publisher_runtime.sessions_open() && !receiver_runtime.sessions_open(); }));
     }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Signaling uses TestSignalingSocket directly. Only ICE-TCP can reach this listener.
+    class IceConnectRelay {
+    public:
+        std::atomic<size_t> uploaded{0};
+        std::atomic<size_t> downloaded{0};
+
+        ~IceConnectRelay() {
+            if (acceptor_.joinable()) {
+                acceptor_.request_stop();
+                acceptor_.join();
+            }
+            if (listener_ >= 0)
+                ::close(listener_);
+        }
+
+        uint16_t start() {
+            listener_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t size = sizeof(address);
+            if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&address), size) ||
+                ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &size) || ::listen(listener_, 8))
+                return 0;
+            acceptor_ = std::jthread([this](std::stop_token stop) {
+                std::vector<std::jthread> tunnels;
+                pollfd listener{listener_, POLLIN, 0};
+                while (!stop.stop_requested()) {
+                    if (::poll(&listener, 1, 50) <= 0)
+                        continue;
+                    const int client = ::accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC);
+                    if (client < 0)
+                        continue;
+                    tunnels.emplace_back([this, client](std::stop_token done) {
+                        const int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                        if (server >= 0) {
+                            relay(client, server, done);
+                            ::close(server);
+                        }
+                        ::close(client);
+                    });
+                }
+            });
+            return ntohs(address.sin_port);
+        }
+
+    private:
+        static bool write_all(int fd, std::string_view data) {
+            while (!data.empty()) {
+                const auto n = ::send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+                if (n <= 0)
+                    return false;
+                data.remove_prefix(static_cast<size_t>(n));
+            }
+            return true;
+        }
+
+        void relay(int client, int server, std::stop_token stop) {
+            const timeval timeout{2, 0};
+            for (const int fd : {client, server}) {
+                ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+                ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            }
+            std::string request;
+            while (!request.ends_with("\r\n\r\n")) {
+                char byte;
+                if (stop.stop_requested() || request.size() >= 4096 || ::recv(client, &byte, 1, 0) != 1)
+                    return;
+                request += byte;
+            }
+            constexpr std::string_view prefix = "CONNECT 127.0.0.1:";
+            if (!request.starts_with(prefix))
+                return;
+            uint16_t port = 0;
+            const auto [end, error] =
+                std::from_chars(request.data() + prefix.size(), request.data() + request.size(), port);
+            if (error != std::errc{} || port < 1024 || !std::string_view(end).starts_with(" HTTP/1.1\r\n"))
+                return;
+            sockaddr_in target{};
+            target.sin_family = AF_INET;
+            target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            target.sin_port = htons(port);
+            if (::connect(server, reinterpret_cast<sockaddr*>(&target), sizeof(target)) ||
+                !write_all(client, "HTTP/1.1 200 Connection established\r\n\r\n"))
+                return;
+
+            pollfd pair[] = {{client, POLLIN, 0}, {server, POLLIN, 0}};
+            std::array<char, 8192> data;
+            while (!stop.stop_requested()) {
+                if (::poll(pair, 2, 50) <= 0)
+                    continue;
+                for (int i = 0; i < 2; ++i) {
+                    if (!pair[i].revents)
+                        continue;
+                    const auto n = ::recv(pair[i].fd, data.data(), data.size(), 0);
+                    if (n <= 0 || !write_all(pair[1 - i].fd, {data.data(), static_cast<size_t>(n)}))
+                        return;
+                    (i == 0 ? uploaded : downloaded) += static_cast<size_t>(n);
+                }
+            }
+        }
+
+        int listener_ = -1;
+        std::jthread acceptor_;
+    };
+
+    TEST(LiveKitIntegration, HttpConnectCarriesIceAndMicrophoneAudio) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server v1.13.8";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+        IceConnectRelay relay;
+        const auto port = relay.start();
+        ASSERT_NE(port, 0);
+        const CallProxy proxy{.type = CallProxy::Type::Http,
+                              .host = "127.0.0.1",
+                              .port = port,
+                              .username = {},
+                              .password = {}};
+
+        Heard sent, received;
+        std::atomic<bool> ready{false};
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config()),
+            receiver_runtime(test_util::livekit_runtime_config());
+        auto callbacks = received.callbacks();
+        callbacks.on_ready = [&] { ready = true; };
+        LiveKitClient receiver(receiver_runtime,
+                               std::make_shared<TestSignalingSocket>(),
+                               std::move(callbacks),
+                               LiveKitClient::Mode::Call,
+                               proxy);
+        LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+        receiver.connect(server.url(), server.token("listener"));
+        ASSERT_TRUE(test_util::wait_until([&] { return ready.load(); }, 15s)) << received.errors() << server.log();
+        ASSERT_GT(relay.uploaded.load(), 0u);
+        const auto before = relay.downloaded.load();
+        publisher.connect(server.url(), server.token("speaker"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins == 1; })) << sent.errors();
+        publisher.set_audio_processing({false, NoiseSuppression::Off, false});
+        publisher.publish_microphone();
+        test_util::PacedFeed tones(10ms, [&](size_t i) {
+            (void) publisher_runtime.submit_recorded_audio_10ms(test_util::make_tone_frame(440, i));
+        });
+        ASSERT_TRUE(received.audio.wait_for_frames(75, 15s)) << sent.errors() << received.errors() << server.log();
+        EXPECT_NEAR(received.audio.total().estimated_frequency_hz(), 440, 35);
+        EXPECT_GT(relay.downloaded.load(), before + 1024);
+    }
+#endif
 
     TEST(LiveKitIntegration, SubscriberReadinessNeedsNeitherRemoteSpeechNorAPublisherConnection) {
         const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");

@@ -437,7 +437,8 @@ namespace driscord::media {
         Impl(std::shared_ptr<WebRtcRuntime::Impl> runtime,
              std::shared_ptr<SignalingSocket> socket,
              Callbacks callbacks,
-             Mode mode);
+             Mode mode,
+             std::optional<CallProxy> proxy);
         ~Impl();
 
         template<class Method, class... Args>
@@ -567,6 +568,7 @@ namespace driscord::media {
         bool logged_playback = false;
         const Callbacks callbacks;
         Mode mode;
+        const std::optional<CallProxy> proxy;
         bool auxiliary_video = false;
         Playback playback = Playback::Active;
         utils::DelayedWorker worker;

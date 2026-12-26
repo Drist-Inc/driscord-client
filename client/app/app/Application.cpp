@@ -1,6 +1,8 @@
 #include "app/Application.h"
 #include "activities/Activities.h"
 #include "api/ApiClient.h"
+#include "api/ProxyLink.h"
+#include "api/ProxyTunnel.h"
 #include "api/ServerRoute.h"
 #include "api/telemetry/uploader.hpp"
 #include "app/AndroidCallService.h"
@@ -49,6 +51,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHostAddress>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
@@ -71,6 +74,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <expected>
 #include <rhi/qrhi.h>
 #include <utility>
 
@@ -123,6 +127,114 @@ namespace {
         const auto origin = SecretStore::canonicalOrigin(apiBaseUrl).toUtf8();
         const auto digest = QCryptographicHash::hash(origin, QCryptographicHash::Sha256).toHex();
         return QStringLiteral("network/apiOrigins/") + QString::fromLatin1(digest);
+    }
+
+    using CallProxy = driscord::media::CallProxy;
+
+    QString proxyHost(QString host) {
+        host = host.trimmed();
+        if (host.startsWith(u'[') && host.endsWith(u']') && host.contains(u':'))
+            host = host.sliced(1, host.size() - 2);
+        if (host.contains(u'%'))
+            return {};
+
+        QHostAddress address;
+        if (address.setAddress(host))
+            return address.toString();
+
+        const auto ace = QString::fromLatin1(QUrl::toAce(host));
+        static const QRegularExpression label(QStringLiteral(R"(\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z)"));
+        if (ace.isEmpty() || ace.size() > 253)
+            return {};
+        for (const auto& part : ace.split(u'.')) {
+            if (!label.match(part).hasMatch())
+                return {};
+        }
+        return ace;
+    }
+
+    std::expected<CallProxy, QString> proxyEndpoint(const QVariantMap& settings) {
+        const auto type = settings.value("type").toString();
+        CallProxy proxy;
+        proxy.all_traffic = settings.value("allTraffic").toBool();
+        if (type == "link") {
+            proxy.type = CallProxy::Type::Link;
+            return proxy;
+        }
+        if (type == "system") {
+            proxy.type = CallProxy::Type::System;
+            return proxy;
+        }
+        if (type != "socks5" && type != "http")
+            return std::unexpected(Application::tr("Choose a proxy type."));
+        proxy.type = type == "http" ? CallProxy::Type::Http : CallProxy::Type::Socks5;
+        proxy.host = proxyHost(settings.value("host").toString()).toStdString();
+        if (proxy.host.empty())
+            return std::unexpected(Application::tr("Enter a host name or IP address without a scheme or port."));
+
+        const auto port = settings.value("port").toString().trimmed();
+        static const QRegularExpression digits(QStringLiteral(R"(\A[0-9]{1,5}\z)"));
+        proxy.port = port.toUShort();
+        if (!digits.match(port).hasMatch() || !proxy.port)
+            return std::unexpected(Application::tr("Enter a port from 1 to 65535."));
+        return proxy;
+    }
+
+    std::expected<CallProxy, QString> configuredProxy(const QVariantMap& settings,
+                                                      const QString& username,
+                                                      const QString& password,
+                                                      const std::optional<CallProxy>& current) {
+        auto proxy = proxyEndpoint(settings);
+        if (proxy && proxy->type == CallProxy::Type::Link) {
+            const auto input = settings.value("link").toString();
+            if (input.isEmpty() && current && current->type == proxy->type && !current->link.empty()) {
+                if (!proxy_link::valid(QString::fromStdString(current->link)))
+                    return std::unexpected(Application::tr("Enter a valid VLESS + REALITY or Hysteria 2 link."));
+                proxy->link = current->link;
+                return proxy;
+            }
+            const auto link = input.trimmed();
+            if (!proxy_link::valid(link))
+                return std::unexpected(Application::tr("Enter a valid VLESS + REALITY or Hysteria 2 link."));
+            proxy->link = link.toStdString();
+            return proxy;
+        }
+        if (!proxy || proxy->type == CallProxy::Type::System || !settings.value("authenticate").toBool())
+            return proxy;
+
+        if (username.isEmpty() && password.isEmpty() && current && !current->username.empty() &&
+            current->type == proxy->type && current->host == proxy->host && current->port == proxy->port) {
+            return configuredProxy(settings,
+                                   QString::fromStdString(current->username),
+                                   QString::fromStdString(current->password),
+                                   std::nullopt);
+        }
+
+        static const QRegularExpression control(QStringLiteral(R"([\x00-\x1f\x7f])"));
+        if (username.isEmpty() || control.match(username).hasMatch() || control.match(password).hasMatch())
+            return std::unexpected(
+                Application::tr("Enter a username and remove control characters from the credentials."));
+        proxy->username = username.toStdString();
+        proxy->password = password.toStdString();
+        if (proxy->type == CallProxy::Type::Socks5 &&
+            (proxy->username.size() > 255 || proxy->password.empty() || proxy->password.size() > 255))
+            return std::unexpected(Application::tr("SOCKS5 requires a username and password of 1 to 255 bytes each."));
+        if (proxy->type == CallProxy::Type::Http && username.contains(u':'))
+            return std::unexpected(Application::tr("An HTTP proxy username cannot contain a colon."));
+        return proxy;
+    }
+
+    QVariantMap proxySettings(const CallProxy& proxy) {
+        if (proxy.type == CallProxy::Type::Link)
+            return {{"type", "link"}, {"allTraffic", proxy.all_traffic}};
+        if (proxy.type == CallProxy::Type::System)
+            return {{"type", "system"}, {"allTraffic", proxy.all_traffic}};
+
+        return {{"type", proxy.type == CallProxy::Type::Http ? "http" : "socks5"},
+                {"allTraffic", proxy.all_traffic},
+                {"host", QString::fromStdString(proxy.host)},
+                {"port", QString::number(proxy.port)},
+                {"authenticate", !proxy.username.empty()}};
     }
 
     void retireLegacyAvatarCache() {
@@ -261,6 +373,10 @@ Application::Application(const AppConfig& config,
     , m_prepareUpdatesBeforeAuth(config.prepareUpdatesBeforeAuth)
     , m_serverRoute(std::make_shared<ServerRoute>(QUrl(apiBaseUrl)))
     , m_serverSettingsGroup(serverSettingsGroup(apiBaseUrl))
+    , m_proxyProfiles(m_serverSettingsGroup)
+    , m_proxyVersions(new ProxyVersions(this))
+    , m_proxyManager(new ProxyManager(m_serverRoute, this))
+    , m_callProxyCheck(new CallProxyCheck(QUrl(apiBaseUrl), this))
     , m_languageSettings(new LanguageSettings(this))
     , m_appearance(new AppearanceSettings(this))
     , m_network(new RouteNetworkAccessManager(m_serverRoute, this))
@@ -306,6 +422,26 @@ Application::Application(const AppConfig& config,
     , m_uiScale(loadUiScale())
     , m_renderRelay(std::make_shared<RenderAdapterRelay>())
     , m_qmlNetwork(m_serverRoute) {
+    connect(m_proxyManager, &ProxyManager::routeReady, this, [this] {
+        if (m_callProxySettings.value("allTraffic").toBool()) {
+            m_network->clearConnectionCache();
+            m_api->bulkNetwork()->clearConnectionCache();
+            serverAddressChanged();
+        }
+    });
+    connect(&m_proxyProfiles, &ProxyProfiles::storageStatusChanged, this, [this] {
+        if (m_proxyProfiles.writeFailed())
+            m_notices->inform(proxyStorageError());
+        emit callProxyChanged();
+    });
+    connect(m_proxyVersions, &ProxyVersions::selected, this, [this] {
+        m_callProxyCheck->reset();
+        if (m_callProxySettings.value("type") == "link") {
+            restoreCallProxy();
+            emit callProxyChanged();
+        }
+    });
+    restoreCallProxy();
     m_renderRelay->app = this;
     m_layoutSaveTimer.setSingleShot(true);
     m_layoutSaveTimer.setInterval(250);
@@ -954,6 +1090,122 @@ QString Application::serverSelection() const { return m_servers->selection(); }
 QVariantList Application::serverOptions() const { return m_servers->options(); }
 void Application::setServerSelection(const QString& id) { m_servers->select(id); }
 void Application::checkServerAvailability() { m_servers->checkAvailability(); }
+
+QVariantMap Application::callProxySettings() const { return m_callProxySettings; }
+
+CallProxyCheck* Application::callProxyCheck() const { return m_callProxyCheck; }
+
+void Application::restoreCallProxy() {
+    QSettings settings;
+    const auto key = m_serverSettingsGroup + QStringLiteral("/callProxy");
+    if (!settings.contains(key))
+        return;
+
+    // An enabled proxy with missing credentials or invalid data must never turn into a direct connection.
+    const auto stored = settings.value(key).toMap();
+    auto proxy = proxyEndpoint(stored);
+    const auto scope = stored.value("allTraffic");
+    const auto auth = stored.value("authenticate");
+    const bool manual = proxy && (proxy->type == CallProxy::Type::Socks5 || proxy->type == CallProxy::Type::Http);
+    if (!proxy || scope.typeId() != QMetaType::Bool || (manual && auth.typeId() != QMetaType::Bool)) {
+        CallProxy blocked;
+        blocked.all_traffic = scope.typeId() != QMetaType::Bool || scope.toBool();
+        m_callProxySettings = {{"type", "invalid"}, {"allTraffic", blocked.all_traffic}};
+        m_proxyManager->apply(std::move(blocked));
+        return;
+    }
+    m_callProxySettings = proxySettings(*proxy);
+    const auto id = stored.value("id").toString();
+    if (!id.isEmpty()) {
+        m_callProxySettings.insert("id", id);
+        m_callProxySettings.insert("name", stored.value("name").toString());
+        if (proxy->type == CallProxy::Type::Link)
+            m_callProxySettings.insert("protocol", stored.value("protocol").toString());
+        if (manual)
+            m_callProxySettings.insert("authenticate", auth.toBool());
+        auto restored = configuredProxy(m_callProxySettings, {}, {}, m_proxyProfiles.credentials(id));
+        if (m_proxyProfiles.contains(id) && restored && m_proxyManager->apply(*restored))
+            return;
+    }
+    if (!id.isEmpty() || proxy->type == CallProxy::Type::Link || (manual && auth.toBool())) {
+        if (manual)
+            m_callProxySettings.insert("authenticate", true);
+        m_callProxySettings.insert("needsCredentials", true);
+        CallProxy blocked;
+        blocked.all_traffic = proxy->all_traffic;
+        m_proxyManager->apply(std::move(blocked));
+        return;
+    }
+    m_proxyManager->apply(std::move(*proxy));
+}
+
+QVariantList Application::savedProxies() const { return m_proxyProfiles.entries(); }
+
+QString Application::proxyStorageError() const {
+    if (m_proxyProfiles.writeFailed())
+        return tr("Could not save proxy profiles.");
+    return m_proxyProfiles.readable() ? QString() : tr("Could not read proxy profiles.");
+}
+
+QString Application::removeCallProxy(const QString& id) {
+    if (!m_proxyProfiles.contains(id))
+        return tr("Select a saved proxy or add a new one.");
+    if (!m_proxyProfiles.remove(id))
+        return tr("Could not save proxy profiles.");
+    if (m_callProxySettings.value("id").toString() == id)
+        return saveCallProxy({{"type", "default"}}, {}, {});
+    emit callProxyChanged();
+    return {};
+}
+
+QString Application::checkCallProxy(const QVariantMap& settings, const QString& username, const QString& password) {
+    const auto id = settings.value("id").toString();
+    auto proxy = configuredProxy(settings, username, password, m_proxyProfiles.credentials(id));
+    if (!proxy)
+        return proxy.error();
+    m_callProxyCheck->check(*proxy);
+    return {};
+}
+
+QString Application::saveCallProxy(const QVariantMap& settings, const QString& username, const QString& password) {
+    const auto key = m_serverSettingsGroup + QStringLiteral("/callProxy");
+    const bool wasAllTraffic = m_callProxySettings.value("allTraffic").toBool();
+    if (settings.value("type").toString() == "default") {
+        QSettings().remove(key);
+        m_callProxySettings.clear();
+        m_proxyManager->apply(std::nullopt);
+    } else {
+        const auto id = settings.value("id").toString();
+        if (!id.isEmpty() && !m_proxyProfiles.contains(id))
+            return tr("Select a saved proxy or add a new one.");
+        auto proxy = configuredProxy(settings, username, password, m_proxyProfiles.credentials(id));
+        if (!proxy)
+            return proxy.error();
+
+        auto metadata = proxySettings(*proxy);
+        auto tunnel = proxy->type == CallProxy::Type::Link ? ProxyTunnel::start(*proxy) : nullptr;
+        if (proxy->type == CallProxy::Type::Link && !tunnel)
+            return QStringLiteral("engine");
+        if (proxy->type != CallProxy::Type::System) {
+            metadata.insert("id", id);
+            metadata.insert("name", settings.value("name").toString());
+            if (!m_proxyProfiles.save(metadata, *proxy))
+                return tr("Could not save proxy profiles.");
+        }
+        m_proxyManager->apply(std::move(*proxy), std::move(tunnel));
+        m_callProxySettings = std::move(metadata);
+        QSettings().setValue(key, m_callProxySettings);
+    }
+    emit callProxyChanged();
+    const bool nowAllTraffic = m_callProxySettings.value("allTraffic").toBool();
+    if (wasAllTraffic || nowAllTraffic) {
+        m_network->clearConnectionCache();
+        m_api->bulkNetwork()->clearConnectionCache();
+        if (!nowAllTraffic || m_callProxySettings.value("type") != "link")
+            serverAddressChanged();
+    }
+    return {};
+}
 
 void Application::serverAddressChanged() {
     m_refreshMinimum.clear();

@@ -1,0 +1,60 @@
+#include "api/ProxyManager.h"
+
+#include "api/CallProxyRoute.h"
+#include "api/ProxyTunnel.h"
+#include "api/ServerRoute.h"
+
+#include <QNetworkProxyFactory>
+
+ProxyManager::ProxyManager(std::shared_ptr<ServerRoute> route, QObject* parent)
+    : QObject(parent)
+    , m_route(std::move(route)) {}
+
+ProxyManager::~ProxyManager() { restoreSystem(); }
+
+void ProxyManager::restoreSystem() {
+    if (m_overridden) {
+        // main.cpp enables the system factory at desktop startup.
+        QNetworkProxyFactory::setUseSystemConfiguration(true);
+        m_overridden = false;
+    }
+}
+
+bool ProxyManager::apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTunnel> tunnel) {
+    auto effective = settings;
+    if (settings && settings->type == Proxy::Type::Link) {
+        if (!tunnel)
+            tunnel = ProxyTunnel::start(*settings);
+        if (!tunnel)
+            return false;
+        effective = tunnel->endpoint();
+    }
+    if (m_tunnel)
+        m_tunnel->disconnect(this);
+    m_configured = std::move(settings);
+    m_tunnel = std::move(tunnel);
+    if (m_tunnel) {
+        connect(m_tunnel.get(), &ProxyTunnel::ready, this, &ProxyManager::routeReady);
+        connect(m_tunnel.get(), &ProxyTunnel::failed, this, [this] {
+            Proxy blocked;
+            blocked.all_traffic = m_configured->all_traffic;
+            m_route->setCallProxy(blocked);
+            if (blocked.all_traffic)
+                QNetworkProxy::setApplicationProxy(
+                    QNetworkProxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 1));
+            emit routeReady();
+        });
+    }
+    if (effective && effective->all_traffic) {
+        *effective = call_proxy::resolve(m_route->origin(), std::move(*effective));
+        effective->all_traffic = true;
+        QNetworkProxy::setApplicationProxy(
+            call_proxy::valid(*effective) ? call_proxy::tunnel(*effective)
+                                          : QNetworkProxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 1));
+        m_overridden = true;
+    } else {
+        restoreSystem();
+    }
+    m_route->setCallProxy(std::move(effective), m_tunnel);
+    return true;
+}

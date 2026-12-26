@@ -524,6 +524,144 @@ private slots:
         QCOMPARE(std::ranges::count(api.http.requests(), QByteArray("/auth/refresh"), &HttpRequest::path), 1);
     }
 
+    void proxyProfilesSurviveRestartAndKeepCredentialsOutOfQml() {
+        const auto origin = QStringLiteral("https://proxy-settings.test");
+        const auto digest =
+            QCryptographicHash::hash(SecretStore::canonicalOrigin(origin).toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto key = QStringLiteral("network/apiOrigins/") + QString::fromLatin1(digest) + "/callProxy";
+        QSettings settings;
+        const auto before = settings.value(key);
+        const auto restore = qScopeGuard([&] {
+            if (before.isValid())
+                settings.setValue(key, before);
+            else
+                settings.remove(key);
+        });
+        settings.remove(key);
+        const auto path = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/proxies/" +
+                          QString::fromLatin1(digest) + ".json";
+        QFile::remove(path);
+        const auto cleanup = qScopeGuard([&] { QFile::remove(path); });
+        QVariantMap manual{{"type", "socks5"}, {"host", "bücher.example"}, {"port", "1080"}, {"authenticate", true}};
+        QVariantMap expected{{"type", "socks5"},
+                             {"allTraffic", false},
+                             {"host", "xn--bcher-kva.example"},
+                             {"port", "1080"},
+                             {"authenticate", true}};
+        {
+            Application app(AppConfig{}, origin, session_storage::port());
+            QVERIFY(app.callProxySettings().isEmpty());
+            QSignalSpy changed(&app, &Application::callProxyChanged);
+            QVERIFY(app.saveCallProxy(manual, "alice", "not-for-disk").isEmpty());
+            QCOMPARE(changed.count(), 1);
+            const auto id = app.callProxySettings().value("id").toString();
+            QVERIFY(!id.isEmpty());
+            manual["id"] = id;
+            expected["id"] = id;
+            expected["name"] = "xn--bcher-kva.example:1080";
+            QCOMPARE(app.callProxySettings(), expected);
+            QCOMPARE(app.savedProxies(), QVariantList{expected});
+            QCOMPARE(settings.value(key).toMap(), expected);
+            QTRY_VERIFY(QFile::exists(path));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(file.readAll().contains("not-for-disk"));
+#ifndef Q_OS_WIN
+            QVERIFY(!(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+#endif
+            QVERIFY(!app.saveCallProxy(manual, "alice", {}).isEmpty());
+            QVERIFY(!app.saveCallProxy(manual, QString(128, u'я'), "password").isEmpty());
+            const QVariantMap changes{{"host", "other.test"}, {"port", "8080"}, {"type", "http"}};
+            for (const auto& [field, value] : changes.asKeyValueRange()) {
+                auto otherEndpoint = manual;
+                otherEndpoint[field] = value;
+                QVERIFY(!app.saveCallProxy(otherEndpoint, {}, {}).isEmpty());
+            }
+            QCOMPARE(changed.count(), 1);
+            QCOMPARE(app.callProxySettings(), expected);
+
+            auto allTraffic = manual;
+            allTraffic["allTraffic"] = true;
+            QVERIFY(app.saveCallProxy(allTraffic, {}, {}).isEmpty());
+            auto expectedAll = expected;
+            expectedAll["allTraffic"] = true;
+            QCOMPARE(app.callProxySettings(), expectedAll);
+            QCOMPARE(settings.value(key).toMap(), expectedAll);
+        }
+        {
+            Application other(AppConfig{}, QStringLiteral("https://proxy-other.test"), session_storage::port());
+            QVERIFY(other.callProxySettings().isEmpty());
+        }
+        {
+            Application restarted(AppConfig{}, origin, session_storage::port());
+            QVERIFY(!restarted.callProxySettings().value("needsCredentials").toBool());
+            QVERIFY(restarted.callProxySettings().value("allTraffic").toBool());
+            QVERIFY(restarted.saveCallProxy(manual, {}, {}).isEmpty());
+            QCOMPARE(restarted.callProxySettings(), expected);
+            QVERIFY(restarted
+                        .saveCallProxy({{"name", "Second"}, {"type", "http"}, {"host", "proxy.test"}, {"port", "3128"}},
+                                       {},
+                                       {})
+                        .isEmpty());
+            QCOMPARE(restarted.savedProxies().size(), 2);
+            const auto second = restarted.callProxySettings().value("id").toString();
+            QVERIFY(restarted.saveCallProxy(restarted.savedProxies().first().toMap(), {}, {}).isEmpty());
+            QCOMPARE(restarted.callProxySettings(), expected);
+            QVERIFY(restarted.removeCallProxy(second).isEmpty());
+            QCOMPARE(restarted.savedProxies(), QVariantList{expected});
+            QVERIFY(restarted.removeCallProxy(expected.value("id").toString()).isEmpty());
+            QVERIFY(restarted.savedProxies().isEmpty());
+            QTRY_VERIFY(ProxyProfiles(key.chopped(10)).entries().isEmpty());
+            QVERIFY(restarted.callProxySettings().isEmpty());
+        }
+
+        settings.setValue(key, QVariantMap{{"type", "link"}, {"allTraffic", true}});
+        {
+            Application restarted(AppConfig{}, origin, session_storage::port());
+            const QVariantMap pending{{"type", "link"}, {"allTraffic", true}, {"needsCredentials", true}};
+            QCOMPARE(restarted.callProxySettings(), pending);
+            const QVariantMap invalid{{"type", "link"}, {"link", "hy2://missing-password.example"}};
+            QVERIFY(!restarted.saveCallProxy(invalid, {}, {}).isEmpty());
+            QVERIFY(!restarted.checkCallProxy(invalid, {}, {}).isEmpty());
+            QCOMPARE(restarted.callProxyCheck()->status(), QStringLiteral("idle"));
+            QCOMPARE(restarted.callProxySettings(), pending);
+            QCOMPARE(settings.value(key).toMap().size(), 2);
+        }
+
+        settings.setValue(key, QVariantMap{{"type", "socks5"}, {"host", "proxy.test"}, {"port", "0"}});
+        Application invalid(AppConfig{}, origin, session_storage::port());
+        QCOMPARE(invalid.callProxySettings().value("type").toString(), QStringLiteral("invalid"));
+        QVERIFY(invalid.callProxySettings().value("allTraffic").toBool());
+        QVERIFY(invalid.saveCallProxy({{"type", "default"}}, {}, {}).isEmpty());
+        QVERIFY(invalid.callProxySettings().isEmpty());
+        QVERIFY(!settings.contains(key));
+    }
+
+    void callProxyValidatesBeforeTestingOrReplacingTheActiveRoute() {
+        ScriptedApi api;
+        Application app(AppConfig{}, api.http.baseUrl(), session_storage::port());
+        const QVariantMap system{{"type", "system"}, {"allTraffic", false}};
+        QVERIFY(app.saveCallProxy(system, {}, {}).isEmpty());
+        QCOMPARE(app.callProxySettings(), system);
+        QVariantMap manual{{"type", "http"}, {"host", "[2001:db8::1]"}, {"port", "8080"}, {"authenticate", true}};
+        QVERIFY(!app.checkCallProxy(manual, "bad:name", "secret").isEmpty());
+        QCOMPARE(app.callProxyCheck()->status(), QStringLiteral("idle"));
+        for (const auto* host : {"", "http://proxy.test", "proxy.test:8080", "alice@proxy.test", "proxy.test/extra"}) {
+            auto invalid = manual;
+            invalid["host"] = host;
+            QVERIFY(!app.saveCallProxy(invalid, "alice", "password").isEmpty());
+        }
+        for (const auto* port : {"", "0", "65536", "1.5", "-1"}) {
+            auto invalid = manual;
+            invalid["port"] = port;
+            QVERIFY(!app.saveCallProxy(invalid, "alice", "password").isEmpty());
+        }
+        QCOMPARE(app.callProxySettings(), system);
+        QVERIFY(app.saveCallProxy(manual, "alice", {}).isEmpty());
+        QCOMPARE(app.callProxySettings().value("host").toString(), QStringLiteral("2001:db8::1"));
+        QVERIFY(app.saveCallProxy({{"type", "default"}}, {}, {}).isEmpty());
+    }
+
     void serverDirectoriesAndSelectionsBelongToTheirApiOrigin() {
         const auto multipleOrigin = QStringLiteral("https://directory-multiple.test");
         const auto singleOrigin = QStringLiteral("https://directory-single.test");

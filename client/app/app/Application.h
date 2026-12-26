@@ -1,7 +1,11 @@
 #pragma once
+#include "api/CallProxyCheck.h"
+#include "api/ProxyManager.h"
+#include "api/ProxyVersions.h"
 #include "api/account/session.hpp"
 #include "app/AppearanceSettings.h"
 #include "session/Session.h"
+#include "storage/ProxyProfiles.h"
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
@@ -75,6 +79,11 @@ class Application : public QObject {
     Q_PROPERTY(bool serverSelectionAvailable READ serverSelectionAvailable NOTIFY serverOptionsChanged)
     Q_PROPERTY(QString serverSelection READ serverSelection WRITE setServerSelection NOTIFY serverSelectionChanged)
     Q_PROPERTY(QVariantList serverOptions READ serverOptions NOTIFY serverOptionsChanged)
+    Q_PROPERTY(ProxyVersions* proxyVersions READ proxyVersions CONSTANT FINAL)
+    Q_PROPERTY(CallProxyCheck* callProxyCheck READ callProxyCheck CONSTANT FINAL)
+    Q_PROPERTY(QVariantList savedProxies READ savedProxies NOTIFY callProxyChanged)
+    Q_PROPERTY(QString proxyStorageError READ proxyStorageError NOTIFY callProxyChanged)
+    Q_PROPERTY(QVariantMap callProxySettings READ callProxySettings NOTIFY callProxyChanged)
     Q_PROPERTY(bool softwareRendering READ softwareRendering NOTIFY softwareRenderingChanged)
 public:
     enum class Screen
@@ -111,6 +120,14 @@ public:
     QString serverSelection() const;
     void setServerSelection(const QString& id);
     QVariantList serverOptions() const;
+    QVariantMap callProxySettings() const;
+    QVariantList savedProxies() const;
+    QString proxyStorageError() const;
+    Q_INVOKABLE QString removeCallProxy(const QString& id);
+    ProxyVersions* proxyVersions() const { return m_proxyVersions; }
+    CallProxyCheck* callProxyCheck() const;
+    Q_INVOKABLE QString checkCallProxy(const QVariantMap& settings, const QString& username, const QString& password);
+    Q_INVOKABLE QString saveCallProxy(const QVariantMap& settings, const QString& username, const QString& password);
     bool softwareRendering() const;
     void setSoftwareRendering(bool value);
     Q_INVOKABLE void checkServerAvailability();
@@ -135,6 +152,7 @@ signals:
     void uiScaleChanged();
     void serverSelectionChanged();
     void serverOptionsChanged();
+    void callProxyChanged();
     void softwareRenderingChanged();
     void showRequested();
     void callRequested();
@@ -153,6 +171,7 @@ private:
     void setScreen(Screen screen);
     void routeReady();
     void serverAddressChanged();
+    void restoreCallProxy();
     void resumeAuthAfterUpdate();
     void verifyStartupCompatibility();
     void
@@ -169,6 +188,11 @@ private:
     const bool m_prepareUpdatesBeforeAuth;
     const std::shared_ptr<ServerRoute> m_serverRoute;
     const QString m_serverSettingsGroup;
+    ProxyProfiles m_proxyProfiles;
+    QVariantMap m_callProxySettings;
+    ProxyVersions* m_proxyVersions;
+    ProxyManager* m_proxyManager;
+    CallProxyCheck* m_callProxyCheck;
     LanguageSettings* m_languageSettings;
     AppearanceSettings* m_appearance;
     QNetworkAccessManager* m_network;

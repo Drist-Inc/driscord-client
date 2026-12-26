@@ -1085,6 +1085,60 @@
         <source>User %1</source>
         <translation>Пользователь %1</translation>
     </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="169"/>
+        <source>Choose a proxy type.</source>
+        <translation>Выберите тип прокси.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="173"/>
+        <source>Enter a host name or IP address without a scheme or port.</source>
+        <translation>Введите имя хоста или IP-адрес без протокола и порта.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="179"/>
+        <source>Enter a port from 1 to 65535.</source>
+        <translation>Введите порт от 1 до 65535.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="216"/>
+        <source>Enter a username and remove control characters from the credentials.</source>
+        <translation>Укажите имя пользователя. Удалите управляющие символы из имени и пароля.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="221"/>
+        <source>SOCKS5 requires a username and password of 1 to 255 bytes each.</source>
+        <translation>Для SOCKS5 длина имени пользователя и пароля должна быть от 1 до 255 байт для каждого поля.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="223"/>
+        <source>An HTTP proxy username cannot contain a colon.</source>
+        <translation>Имя пользователя HTTP-прокси не должно содержать двоеточие.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="192"/>
+        <location filename="../app/app/Application.cpp" line="198"/>
+        <source>Enter a valid VLESS + REALITY or Hysteria 2 link.</source>
+        <translation>Введите корректную ссылку VLESS + REALITY или Hysteria 2.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="1147"/>
+        <source>Could not read proxy profiles.</source>
+        <translation>Не удалось прочитать профили прокси.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="1152"/>
+        <location filename="../app/app/Application.cpp" line="1180"/>
+        <source>Select a saved proxy or add a new one.</source>
+        <translation>Выберите сохранённый прокси или добавьте новый.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Application.cpp" line="1146"/>
+        <location filename="../app/app/Application.cpp" line="1154"/>
+        <location filename="../app/app/Application.cpp" line="1193"/>
+        <source>Could not save proxy profiles.</source>
+        <translation>Не удалось сохранить профили прокси.</translation>
+    </message>
 </context>
 <context>
     <name>AttachmentFrame</name>
@@ -1756,6 +1810,309 @@
         <location filename="../qml/calls/CallActionBar.qml" line="177"/>
         <source>Close</source>
         <translation>Закрыть</translation>
+    </message>
+</context>
+<context>
+    <name>CallProxyDialog</name>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="39"/>
+        <source>Save</source>
+        <translation>Сохранить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="40"/>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="246"/>
+        <source>Cancel</source>
+        <translation>Отмена</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="498"/>
+        <source>Connection method</source>
+        <translation>Способ подключения</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="287"/>
+        <source>Default</source>
+        <translation>По умолчанию</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="294"/>
+        <source>System proxy</source>
+        <translation>Системный прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="525"/>
+        <source>Signaling follows the system settings. Audio and video connect directly.</source>
+        <translation>Сигнальные сообщения идут по системным настройкам. Звук и видео передаются напрямую.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="531"/>
+        <source>A SOCKS5 proxy with UDP support is recommended. There is no direct fallback.</source>
+        <translation>Рекомендуется SOCKS5 с поддержкой UDP. Прямое подключение отключено.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="533"/>
+        <source>HTTP CONNECT uses TCP only. There is no direct fallback.</source>
+        <translation>HTTP CONNECT работает только по TCP. Прямое подключение отключено.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="547"/>
+        <source>Host name or IP address</source>
+        <translation>Имя хоста или IP-адрес</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="557"/>
+        <source>Port</source>
+        <translation>Порт</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="567"/>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="579"/>
+        <source>Authentication</source>
+        <translation>Авторизация на прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="593"/>
+        <source>Username</source>
+        <translation>Имя пользователя</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="603"/>
+        <source>Password</source>
+        <translation>Пароль</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="452"/>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="627"/>
+        <source>Check</source>
+        <translation>Проверить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="23"/>
+        <source>Tests the TCP tunnel to the server. UDP is not tested.</source>
+        <translation>Проверяется TCP-туннель до сервера. UDP не проверяется.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="130"/>
+        <source>Checking…</source>
+        <translation>Проверка…</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="131"/>
+        <source>Connection failed</source>
+        <translation>Не удалось подключиться</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="135"/>
+        <source>Connected</source>
+        <translation>Подключено</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="137"/>
+        <source>Timed out</source>
+        <translation>Время ожидания истекло</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="139"/>
+        <source>Check unavailable for this proxy or server</source>
+        <translation>Проверка недоступна для этого прокси или сервера</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="642"/>
+        <source>Changes apply to new call connections. Rejoin an active call to switch now.</source>
+        <translation>Изменения применятся при следующем подключении. Чтобы переключиться сейчас, перезайдите в звонок.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="36"/>
+        <source>Proxy settings</source>
+        <translation>Настройки прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="82"/>
+        <source>The saved proxy is invalid. Choose a connection method to reconnect.</source>
+        <translation>Сохранённые настройки прокси некорректны. Выберите способ подключения заново.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="84"/>
+        <source>Paste your proxy link again to reconnect.</source>
+        <translation>Для подключения повторно вставьте ссылку на прокси.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="85"/>
+        <source>Enter your proxy credentials to reconnect.</source>
+        <translation>Для подключения введите имя пользователя и пароль прокси.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="502"/>
+        <source>Proxy link (VLESS or Hysteria 2)</source>
+        <translation>Ссылка на прокси (VLESS или Hysteria 2)</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="322"/>
+        <source>Use proxy for</source>
+        <translation>Для каких подключений использовать прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="323"/>
+        <source>Calls only</source>
+        <translation>Только звонки</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="323"/>
+        <source>All of Driscord</source>
+        <translation>Весь Driscord</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="515"/>
+        <source>Paste a vless://, hysteria2:// or hy2:// link</source>
+        <translation>Вставьте ссылку vless://, hysteria2:// или hy2://</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="527"/>
+        <source>A compatible system proxy is required. There is no direct fallback.</source>
+        <translation>Нужен совместимый системный прокси. Прямое подключение отключено.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="514"/>
+        <source>Leave blank to reuse the current link</source>
+        <translation>Оставьте пустым для сохранения текущей ссылки</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="573"/>
+        <source>Leave both fields blank to reuse the current credentials.</source>
+        <translation>Оставьте оба поля пустыми, чтобы использовать текущие имя и пароль.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="641"/>
+        <source>Saving reconnects Driscord, including sign-in, chats and files. Active calls may briefly disconnect.</source>
+        <translation>После сохранения Driscord подключится заново. Изменения затронут вход, чаты и файлы. Активные звонки могут ненадолго прерваться.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="22"/>
+        <source>Cannot start sing-box. Check that it is installed and available to Driscord.</source>
+        <translation>Не удалось запустить sing-box. Проверьте, что он установлен и доступен Driscord.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="529"/>
+        <source>VLESS + REALITY and Hysteria 2 are detected automatically. There is no direct fallback.</source>
+        <translation>VLESS + REALITY и Hysteria 2 определяются автоматически. Прямое подключение отключено.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="574"/>
+        <source>Enter the username and password for this proxy.</source>
+        <translation>Введите имя пользователя и пароль для этого прокси.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="613"/>
+        <source>Proxy links and passwords are saved on this device without encryption.</source>
+        <translation>Ссылки на прокси и пароли сохраняются на этом устройстве без шифрования.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="39"/>
+        <source>Apply</source>
+        <translation>Применить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="147"/>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="400"/>
+        <source>Proxy link</source>
+        <translation>Ссылка на прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="148"/>
+        <source>%1:%2</source>
+        <translation>%1:%2</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="244"/>
+        <source>Delete proxy?</source>
+        <translation>Удалить прокси?</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="245"/>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="466"/>
+        <source>Delete</source>
+        <translation>Удалить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="251"/>
+        <source>This proxy is active. Deleting it restores the default connection and may connect directly.</source>
+        <translation>Этот прокси активен. После удаления Driscord вернётся к настройкам по умолчанию и сможет подключаться напрямую.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="252"/>
+        <source>The profile and its saved credentials will be removed from this device.</source>
+        <translation>Профиль и его данные для входа будут удалены с этого устройства.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="357"/>
+        <source>Saved proxies</source>
+        <translation>Сохранённые прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="356"/>
+        <source>Edit proxy</source>
+        <translation>Изменить прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="356"/>
+        <source>New proxy</source>
+        <translation>Новый прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="357"/>
+        <source>No saved proxies yet</source>
+        <translation>Сохранённых прокси пока нет</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="372"/>
+        <source>Add</source>
+        <translation>Добавить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="380"/>
+        <source>Back to list</source>
+        <translation>К списку</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="437"/>
+        <source>Active (%1)</source>
+        <translation>Активный (%1)</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="459"/>
+        <source>Edit</source>
+        <translation>Изменить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="487"/>
+        <source>Profile name (optional)</source>
+        <translation>Название профиля (необязательно)</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="210"/>
+        <source>%1 ms</source>
+        <translation>%1 мс</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="332"/>
+        <source>Check timeout</source>
+        <translation>Таймаут проверки</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="339"/>
+        <source>%1 s</source>
+        <translation>%1 с</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="304"/>
+        <source>Custom proxy</source>
+        <translation>Свой прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="366"/>
+        <source>sing-box %1</source>
+        <translation>sing-box %1</translation>
     </message>
 </context>
 <context>
@@ -4172,6 +4529,72 @@
         <location filename="../qml/settings/GeneralSettingsSearchDefinition.qml" line="153"/>
         <source>notification position corner</source>
         <translation>уведомления позиция положение угол</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="147"/>
+        <source>System proxy</source>
+        <translation>Системный прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="149"/>
+        <source>Configure</source>
+        <translation>Настроить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="150"/>
+        <source>Default</source>
+        <translation>По умолчанию</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="129"/>
+        <source>Check the saved proxy settings to reconnect.</source>
+        <translation>Проверьте сохранённые настройки прокси для подключения.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="131"/>
+        <source>Paste your proxy link again to reconnect.</source>
+        <translation>Для подключения повторно вставьте ссылку на прокси.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="132"/>
+        <source>Enter your proxy credentials to reconnect.</source>
+        <translation>Для подключения введите имя пользователя и пароль прокси.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="134"/>
+        <source>All of Driscord</source>
+        <translation>Весь Driscord</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="134"/>
+        <source>Calls only</source>
+        <translation>Только звонки</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsPage.qml" line="148"/>
+        <source>Proxy link</source>
+        <translation>Ссылка на прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsSearchDefinition.qml" line="64"/>
+        <source>Use a proxy for calls only or for all of Driscord.</source>
+        <translation>Используйте прокси только для звонков или для всего приложения.</translation>
+    </message>
+    <message>
+        <location filename="../qml/Main.qml" line="208"/>
+        <location filename="../qml/settings/GeneralSettingsSearchDefinition.qml" line="63"/>
+        <source>Proxy</source>
+        <translation>Прокси</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsSearchDefinition.qml" line="66"/>
+        <source>network voice audio video system SOCKS5 HTTP CONNECT UDP TCP saved profiles ping check latency timeout</source>
+        <translation>сеть голос аудио видео системный SOCKS5 HTTP CONNECT UDP TCP сохранённые профили пинг проверка задержка таймаут</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/GeneralSettingsSearchDefinition.qml" line="67"/>
+        <source>network voice audio video system SOCKS5 HTTP CONNECT UDP TCP VLESS REALITY Hysteria 2 hy2 saved profiles ping check latency timeout sing-box versions</source>
+        <translation>сеть голос аудио видео системный SOCKS5 HTTP CONNECT UDP TCP VLESS REALITY Hysteria 2 hy2 сохранённые профили пинг проверка задержка таймаут sing-box версии</translation>
     </message>
 </context>
 <context>
@@ -6943,6 +7366,113 @@
         <location filename="../qml/settings/ProfileAppearanceDialog.qml" line="397"/>
         <source>Name color</source>
         <translation>Цвет имени</translation>
+    </message>
+</context>
+<context>
+    <name>ProxyVersions</name>
+    <message>
+        <location filename="../app/api/ProxyVersions.cpp" line="93"/>
+        <source>Download this version before selecting it.</source>
+        <translation>Чтобы выбрать эту версию, сначала скачайте её.</translation>
+    </message>
+    <message>
+        <location filename="../app/api/ProxyVersions.cpp" line="106"/>
+        <source>Could not remove this version.</source>
+        <translation>Не удалось удалить эту версию.</translation>
+    </message>
+    <message>
+        <location filename="../app/api/ProxyVersions.cpp" line="168"/>
+        <source>Could not download sing-box.</source>
+        <translation>Не удалось скачать sing-box.</translation>
+    </message>
+    <message>
+        <location filename="../app/api/ProxyVersions.cpp" line="172"/>
+        <source>Could not verify or install sing-box.</source>
+        <translation>Не удалось проверить или установить sing-box.</translation>
+    </message>
+</context>
+<context>
+    <name>ProxyVersionsDialog</name>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="14"/>
+        <source>sing-box versions</source>
+        <translation>Версии sing-box</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="17"/>
+        <source>Close</source>
+        <translation>Закрыть</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="24"/>
+        <source>Delete sing-box %1?</source>
+        <translation>Удалить sing-box %1?</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="25"/>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="115"/>
+        <source>Delete</source>
+        <translation>Удалить</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="26"/>
+        <source>Cancel</source>
+        <translation>Отмена</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="34"/>
+        <source>You can download this version again later.</source>
+        <translation>Эту версию можно будет скачать заново.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="55"/>
+        <source>Choose a version for new proxy connections. Switching versions keeps your previous downloads.</source>
+        <translation>Выберите версию для новых подключений через прокси. При переключении ранее скачанные версии сохраняются.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="94"/>
+        <source>Installing…</source>
+        <translation>Установка…</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="96"/>
+        <source>Downloading…</source>
+        <translation>Загрузка…</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="96"/>
+        <source>%1%</source>
+        <translation>%1%</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="98"/>
+        <source>Bundled</source>
+        <translation>Встроенная</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="100"/>
+        <source>Selected</source>
+        <translation>Выбрана</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="101"/>
+        <source>Installed</source>
+        <translation>Установлена</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="101"/>
+        <source>Not installed</source>
+        <translation>Не установлена</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="114"/>
+        <source>Cancel download</source>
+        <translation>Отменить загрузку</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/ProxyVersionsDialog.qml" line="115"/>
+        <source>Download</source>
+        <translation>Скачать</translation>
     </message>
 </context>
 <context>

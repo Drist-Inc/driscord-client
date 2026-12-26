@@ -293,6 +293,48 @@ UiTestCase {
         }
     }
 
+    function test_proxyAvailableWhileRestoringAndBeforeSignIn() {
+        if (Platform.isWeb || Platform.isAndroid)
+            skip("Desktop proxy links");
+        const window = load("Main", {}, null);
+        try {
+            const button = child(window, "loginProxyButton");
+            const dialog = child(window, "callProxyDialog");
+            compare(application.screen, App.Application.Restoring);
+            verify(button.visible);
+            button.clicked();
+            tryCompare(dialog, "opened", true);
+            child(dialog, "callProxyCustom").clicked();
+            const mode = child(dialog, "callProxyType");
+            mode.currentIndex = mode.indexOfValue("link");
+            mode.activated(mode.currentIndex);
+            const scope = child(dialog, "callProxyScope");
+            const link = child(dialog, "callProxyLink");
+            verify(link.visible && scope.visible);
+            compare(link.echoMode, TextInput.Password);
+            compare(scope.currentIndex, 0);
+            scope.currentIndex = 1;
+            scope.activated(scope.currentIndex);
+            link.text = "hy2://example@proxy.test";
+            child(dialog, "callProxyCheck").clicked();
+            compare(application.callProxyCheck.status, "ok");
+            application.failRestore();
+            tryCompare(application, "screen", App.Application.Login);
+            verify(button.visible && dialog.opened);
+            dialog.acceptAction();
+            tryCompare(dialog, "visible", false);
+            tryCompare(link, "text", "");
+            compare(application.callProxySettings.type, "link");
+            verify(application.callProxySettings.allTraffic);
+            verify(!application.callProxySettings.link);
+            application.startSession();
+            tryCompare(button, "visible", false);
+        } finally {
+            window.close();
+            window.destroy();
+        }
+    }
+
     function test_mainWindowRestoreFailureAndNotices() {
         const window = load("Main", {}, null);
         const loader = child(window, "screenLoader");

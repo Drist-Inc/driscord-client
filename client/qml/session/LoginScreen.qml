@@ -209,7 +209,7 @@ Item {
             id: cardContainer
             x: (loginScroll.width - width) / 2
             y: Platform.isMobile
-                ? Math.max(serverSelector.visible || updateButton.visible
+                ? Math.max(!Platform.isWeb || serverSelector.visible || updateButton.visible
                     ? serverSelector.y + serverSelector.height + Theme.space8 : Theme.space16,
                     (Math.max(loginScroll.height, root.unoccludedHeight) - height) / 2)
                 : Math.max(Theme.space16, (loginScroll.height - height) / 2)
@@ -738,7 +738,7 @@ Item {
         visible: root.updateGateActive
         anchors {
             fill: parent
-            topMargin: width < Theme.dp(720) && (serverSelector.visible || updateButton.visible)
+            topMargin: width < Theme.dp(720) && (!Platform.isWeb || serverSelector.visible || updateButton.visible)
                 ? serverSelector.y + serverSelector.height + Theme.space8 : 0
             bottomMargin: root.SafeArea.margins.bottom
         }

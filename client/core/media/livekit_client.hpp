@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api/gen/schemas.hpp"
+#include "media/call_proxy.hpp"
 #include "media/enums.hpp"
 #include "media/runtime.hpp"
 #include "media/stats.hpp"
@@ -12,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -135,7 +137,8 @@ namespace driscord::media {
         LiveKitClient(WebRtcRuntime& runtime,
                       std::shared_ptr<SignalingSocket> socket,
                       Callbacks callbacks,
-                      Mode mode = Mode::Call);
+                      Mode mode = Mode::Call,
+                      std::optional<CallProxy> proxy = std::nullopt);
         ~LiveKitClient() override;
         LiveKitClient(const LiveKitClient&) = delete;
         LiveKitClient& operator=(const LiveKitClient&) = delete;

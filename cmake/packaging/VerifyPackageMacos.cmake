@@ -16,6 +16,8 @@ get_filename_component(_driscord_app_name "${_driscord_bundle}" NAME_WE)
 driscord_require_paths("${_driscord_contents}" "${_driscord_bundle_name}/Contents/"
     "Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
     "Frameworks/Chromium Embedded Framework.framework/Resources/icudtl.dat"
+    MacOS/proxy/sing-box
+    MacOS/proxy/LICENSE
     Resources/CEF-LICENSE.txt)
 foreach(_driscord_suffix IN ITEMS "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)")
     driscord_require_paths("${_driscord_contents}" "${_driscord_bundle_name}/Contents/"
@@ -125,7 +127,7 @@ list(FILTER _driscord_macho EXCLUDE REGEX "/Versions/A/(Headers|Resources|_CodeS
 file(GLOB_RECURSE _driscord_cef_helpers LIST_DIRECTORIES FALSE
     "${_driscord_contents}/Frameworks/Driscord Helper*.app/Contents/MacOS/*")
 list(APPEND _driscord_macho ${_driscord_cef_helpers})
-list(APPEND _driscord_macho "${_driscord_executable}")
+list(APPEND _driscord_macho "${_driscord_executable}" "${_driscord_contents}/MacOS/proxy/sing-box")
 list(APPEND _driscord_macho
     "${_driscord_contents}/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework")
 foreach(_driscord_suffix IN ITEMS "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)")

@@ -13,6 +13,23 @@ Cross-platform voice, screen-sharing, camera, and chat client built with C++23, 
 - `docs/api/` and `docs/definitions/`: API and client data schemas (`scripts/gen_api.py` generates C++ wire types at build time).
 - `cmake/` and `third_party/`: Build presets, packaging verifiers, and pinned SDK manifests (`webrtc.json`, `qt.json`, `cef.json`).
 
+## Proxy settings
+
+Open **Settings → General → Connection** or use **Proxy settings** on the sign-in screen. Choose **Add** to paste a link or enter a SOCKS5 or HTTP CONNECT endpoint. Give the profile a name if you use several servers. The signal icon checks a saved profile without selecting it. Choose a row and press **Apply** to switch profiles.
+
+- **Calls only** covers LiveKit signaling and WebRTC media. Rejoin an existing call to switch its route.
+- **All of Driscord** also routes Qt network requests, including sign-in, chat, the gateway and files. Changing this setting reconnects the client. The proxy does not change OS routing or other applications. Local loopback destinations are excluded by Qt.
+- **Default** restores system settings for Qt requests and signaling, with ordinary WebRTC media routing. **System proxy** explicitly requires a compatible HTTP or SOCKS5 system proxy. An unavailable explicit proxy does not trigger a retry over a direct connection.
+- SOCKS5 supports TCP and UDP ASSOCIATE. HTTP CONNECT carries TCP only. For desktop links, use VLESS + REALITY over TCP/raw (with optional Vision) or single-stream gRPC, or Hysteria 2 with a single port (`hysteria2://` or `hy2://`). Unsupported parameters and disabled certificate verification are rejected.
+- The check measures elapsed time to establish a tunnel to the configured Driscord server. For links it includes helper startup and the origin TLS handshake (HTTP HEAD for a plain HTTP origin). It does not test UDP. Set the timeout from 1 to 60 seconds. Time is green through 100 ms, yellow through 250 ms, then red.
+- Proxy links and credentials are stored **in plaintext** in `proxies/<origin-id>.json` under the profile's Qt application configuration directory. The file is local to the device. Protect it when sharing configuration files. Deleting a profile removes its connection data.
+
+Open the **sing-box** version list to install a previous release with the download icon. Selecting a version applies to new connections. The bundled copy stays available offline. Installed copies remain under the local application data directory in `proxy-engines/<version>/` until removed with the trash icon. The selected and bundled versions cannot be removed. The catalog pins official archives and executable hashes for each platform. New versions require a catalog update.
+
+Desktop builds stage [sing-box 1.14.11](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11) and its license in `proxy/` beside the executable. CMake verifies the platform archive hash. Use `-DDRISCORD_PROXY_ENGINE_OFFLINE=ON` with the archive cached in `.cache/sing-box/` or the corresponding dependency cache. Driscord sends the configuration over stdin and uses a private, authenticated SOCKS listener on loopback. No VPN device or system service is required.
+
+The native Linux client test preset runs `test_proxy_integration` with temporary Hysteria 2 and VLESS + REALITY servers. It requires the OpenSSL CLI and a non-loopback local IPv4 interface. No external proxy or account is required. The core suite exercises the packet transports and a LiveKit call through HTTP CONNECT.
+
 ## Prerequisites
 
 - CMake 3.25+, Ninja, Clang (`clang` / `clang++`, `clang-cl` on Windows), `lld` (Linux), optional `ccache`

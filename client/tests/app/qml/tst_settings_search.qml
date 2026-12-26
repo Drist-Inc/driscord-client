@@ -953,7 +953,7 @@ UiTestCase {
             "user.audio.auto-gain-control", "user.video.camera-background-mode", "user.video.bitrate-mode",
             "user.advanced.client-logs"];
         if (!Platform.isWeb)
-            keys.push("user.general.keep-awake");
+            keys.push("user.general.keep-awake", "user.general.call-proxy");
         if (Platform.supportsSeparateWindows)
             keys = keys.concat(["user.general.overlay-enabled", "user.general.overlay-move",
                 "user.general.overlay-corner", "user.general.overlay-only-speakers",
@@ -1114,7 +1114,7 @@ UiTestCase {
             ["user.profile-appearance.customize", "profileAppearanceButton"],
             ["user.appearance.theme", "appearanceCatalogButton"],
             ["user.general.scale", "interfaceScaleBox"], ["user.general.language", "languageBox"],
-            ["user.general.autoplay", "autoPlayMediaSwitch"],
+            ["user.general.autoplay", "autoPlayMediaSwitch"], ["user.general.call-proxy", "callProxyButton"],
             ["user.general.overlay-enabled", "voiceOverlaySwitch"], ["user.general.overlay-move", "voiceOverlayEditButton"],
             ["user.general.overlay-corner", "overlayCornerBox"], ["user.general.overlay-only-speakers", "overlayOnlySpeakingSwitch"],
             ["user.general.notification-mode", "messageNotificationModeBox"], ["user.general.notification-corner", "notificationCornerBox"], ["user.general.keep-awake", "keepSystemAwakeCheckBox"],
@@ -2675,6 +2675,235 @@ UiTestCase {
         verify(dialog.searchModel !== undefined, "The user dialog exposes its local settings search model");
         verify(dialog.searchSession !== undefined, "The user dialog owns its navigation session");
         return dialog;
+    }
+
+    function test_proxyVersionsDownloadSelectAndRemove() {
+        if (Platform.isWeb || Platform.isAndroid)
+            skip("Desktop proxy versions");
+        failOnWarning(/Binding loop detected|TypeError|ReferenceError/);
+        const dialog = load("CallProxyDialog", { application: application });
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        const button = child(dialog, "proxyVersionsButton");
+        verify(button.text.includes("1.14.11"));
+        button.clicked();
+        const versions = child(dialog, "proxyVersionsDialog");
+        tryCompare(versions, "opened", true);
+        const manager = application.proxyVersions;
+        const select = version => child(versions, "proxyVersionSelect-" + version);
+        const action = version => child(versions, "proxyVersionAction-" + version);
+
+        verify(select("1.14.11").checked && !action("1.14.11").visible);
+        verify(!select("1.14.10").enabled);
+        action("1.14.10").clicked();
+        compare(manager.downloading, "1.14.10");
+        compare(child(versions, "proxyVersionState-1.14.10").text, "42%");
+        verify(!action("1.14.9").enabled);
+        action("1.14.10").clicked();
+        compare(manager.downloading, "");
+        verify(!select("1.14.10").enabled);
+        action("1.14.10").clicked();
+        manager.finish(false);
+        verify(child(versions, "proxyVersionsError").visible);
+        action("1.14.10").clicked();
+        manager.installing();
+        verify(!action("1.14.10").visible);
+        manager.finish(true);
+        verify(!child(versions, "proxyVersionsError").visible);
+        verify(select("1.14.10").enabled);
+        select("1.14.10").clicked();
+        compare(manager.current, "1.14.10");
+        verify(!action("1.14.10").visible);
+        verify(!action("1.14.11").visible);
+        verify(button.text.includes("1.14.10"));
+
+        select("1.14.11").clicked();
+        verify(select("1.14.10").enabled && action("1.14.10").visible);
+        action("1.14.10").clicked();
+        const confirmation = child(versions, "removeProxyVersionDialog");
+        tryCompare(confirmation, "opened", true);
+        confirmation.reject();
+        tryCompare(confirmation, "visible", false);
+        verify(select("1.14.10").enabled);
+        action("1.14.10").clicked();
+        tryCompare(confirmation, "opened", true);
+        confirmation.accept();
+        tryCompare(confirmation, "visible", false);
+        verify(!select("1.14.10").enabled);
+        versions.close();
+        dialog.close();
+    }
+
+    function test_proxyProfiles_data() {
+        return [
+            { tag: "en", language: "en", title: "Proxy settings", add: "Add", check: "Connected", latency: "37 ms", timeout: "Check timeout",
+                warning: "Proxy links and passwords are saved on this device without encryption." },
+            { tag: "ru", language: "ru", title: "Настройки прокси", add: "Добавить", check: "Подключено", latency: "37 мс", timeout: "Таймаут проверки",
+                warning: "Ссылки на прокси и пароли сохраняются на этом устройстве без шифрования." }
+        ];
+    }
+
+    function test_proxyProfiles(data) {
+        if (Platform.isWeb || Platform.isAndroid)
+            skip("Desktop proxy profiles");
+        failOnWarning(/Binding loop detected|TypeError|ReferenceError/);
+        const oldLanguage = languageSettings.language;
+        languageSettings.language = data.language;
+        const dialog = load("CallProxyDialog", { application: application });
+        try {
+            application.saveCallProxy({ type: "socks5", name: "Office", host: "proxy.test", port: "1080",
+                id: "", authenticate: false, allTraffic: false }, "", "");
+            application.saveCallProxy({ type: "link", name: "Home", link: "hy2://example@proxy.test",
+                id: "", allTraffic: true }, "", "");
+            compare(application.savedProxies.length, 2);
+            const first = application.savedProxies[0].id;
+            const second = application.savedProxies[1].id;
+            verify(!application.savedProxies[1].link);
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            compare(dialog.title, data.title);
+            compare(child(dialog, "callProxyAdd").text, data.add);
+            compare(child(dialog, "callProxyScope").currentIndex, 1);
+            child(dialog, "proxyCheck-" + first).clicked();
+            child(dialog, "proxyCheck-" + second).clicked();
+            for (const id of [first, second]) {
+                const status = child(dialog, "proxyResult-" + id);
+                const latency = child(dialog, "proxyLatency-" + id);
+                compare(status.text, data.check);
+                compare(latency.text, data.latency);
+                compare(String(status.color), String(Theme.withContrast(Theme.green, status.parent.surface)));
+                compare(String(latency.color), String(Theme.withContrast(Theme.green, latency.parent.surface)));
+            }
+            compare(application.savedProxies[1].protocol, "Hysteria 2");
+            const timeout = child(dialog, "callProxyTimeout");
+            compare(timeout.Accessible.name, data.timeout);
+            compare(timeout.currentIndex, 7);
+            compare(timeout.count, 60);
+            timeout.activated(59);
+            compare(application.callProxyCheck.timeoutSeconds, 60);
+            compare(application.callProxySettings.id, second);
+            const system = child(dialog, "callProxySystem");
+            const custom = child(dialog, "callProxyCustom");
+            const firstRow = child(dialog, "proxySelect-" + first);
+            const secondRow = child(dialog, "proxySelect-" + second);
+            verify(custom.checked && secondRow.checked);
+            system.clicked();
+            verify(system.checked && !custom.checked);
+            verify(firstRow.visible && !firstRow.checked);
+            verify(secondRow.visible && !secondRow.checked);
+            firstRow.clicked();
+            verify(custom.checked && firstRow.checked && !system.checked);
+            child(dialog, "callProxyDefault").clicked();
+            verify(!firstRow.checked && !custom.checked);
+            custom.clicked();
+            verify(firstRow.checked && custom.checked);
+            compare(child(dialog, "callProxyScope").currentIndex, 0);
+            compare(application.callProxySettings.id, second);
+            dialog.acceptAction();
+            tryCompare(dialog, "visible", false);
+            compare(application.callProxySettings.id, first);
+            compare(application.savedProxies.length, 2);
+
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            child(dialog, "proxyEdit-" + second).clicked();
+            compare(child(dialog, "callProxyTimeout").currentIndex, 59);
+            child(dialog, "callProxyTimeout").activated(0);
+            compare(application.callProxyCheck.timeoutSeconds, 1);
+            compare(child(dialog, "callProxyLink").text, "");
+            compare(child(dialog, "proxyStorageNotice").text, data.warning);
+            compare(child(dialog, "callProxyName").text, "Home");
+            child(dialog, "callProxyName").text = "Home 2";
+            dialog.acceptAction();
+            tryCompare(dialog, "visible", false);
+            compare(application.savedProxies.length, 2);
+            compare(application.callProxySettings.name, "Home 2");
+            compare(application.callProxySettings.id, second);
+
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            child(dialog, "proxyDelete-" + second).clicked();
+            const confirmation = child(dialog, "removeProxyDialog");
+            tryCompare(confirmation, "opened", true);
+            compare(application.savedProxies.length, 2);
+            confirmation.accept();
+            tryCompare(confirmation, "visible", false);
+            compare(application.savedProxies.length, 1);
+            verify(!application.callProxySettings.id);
+            child(dialog, "callProxyAdd").clicked();
+            compare(child(dialog, "callProxyName").text, "");
+            verify(!dialog.canReuse);
+            child(dialog, "callProxyBack").clicked();
+            verify(child(dialog, "proxySelect-" + first).visible);
+        } finally {
+            dialog.close();
+            languageSettings.language = oldLanguage;
+        }
+    }
+
+    function test_callProxyTestsDraftAndClearsCredentialsAndResultsOnClose() {
+        if (Platform.isWeb)
+            skip("Native call proxy settings");
+        failOnWarning(/Binding loop detected|TypeError|ReferenceError/);
+        const dialog = load("CallProxyDialog", { application: application });
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        const type = child(dialog, "callProxyType");
+        const check = child(dialog, "callProxyCheck");
+        const result = child(dialog, "callProxyCheckResult");
+        const host = child(dialog, "callProxyHost");
+        const port = child(dialog, "callProxyPort");
+        const password = child(dialog, "callProxyPassword");
+
+        verify(child(dialog, "callProxyDefault").checked);
+        verify(!check.visible && !type.visible);
+        compare(type.indexOfValue("system"), -1);
+        compare(type.indexOfValue("default"), -1);
+        child(dialog, "callProxySystem").clicked();
+        verify(check.visible && !host.visible && !type.visible);
+        child(dialog, "callProxyCustom").clicked();
+        verify(type.visible && child(dialog, "callProxyCustom").checked);
+        type.currentIndex = type.indexOfValue("socks5");
+        type.activated(type.currentIndex);
+        verify(host.visible && port.visible);
+        host.text = "127.0.0.1";
+        port.text = "1080";
+        child(dialog, "callProxyAuth").checked = true;
+        child(dialog, "callProxyUsername").text = "alice";
+        password.text = "example";
+        compare(password.echoMode, TextInput.Password);
+        check.clicked();
+        const latency = child(dialog, "callProxyCheckLatency");
+        verify(latency.text.includes("37"));
+        for (const [ms, tint] of [[100, Theme.green], [101, Theme.yellow], [250, Theme.yellow], [251, Theme.dangerText]]) {
+            application.callProxyCheck.finish("ok", ms);
+            verify(latency.text.includes(String(ms)));
+            verify(Qt.colorEqual(latency.color, Theme.withContrast(tint, dialog.surfaceColor)));
+            verify(Qt.colorEqual(result.color, Theme.withContrast(Theme.green, dialog.surfaceColor)));
+        }
+        for (const status of ["failed", "timeout", "unavailable", "engine"]) {
+            application.callProxyCheck.finish(status, -1);
+            verify(Qt.colorEqual(result.color, Theme.withContrast(Theme.dangerText, dialog.surfaceColor)));
+            verify(!latency.visible);
+        }
+        verify(!application.callProxySettings.type);
+        port.text = "1081";
+        port.textEdited();
+        compare(application.callProxyCheck.status, "idle");
+        check.clicked();
+        dialog.acceptAction();
+        tryCompare(dialog, "visible", false);
+        compare(application.callProxySettings.type, "socks5");
+        compare(application.callProxySettings.port, "1081");
+        compare(application.callProxyCheck.status, "idle");
+        compare(password.text, "");
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        compare(type.currentValue, "socks5");
+        compare(host.text, "127.0.0.1");
+        compare(port.text, "1081");
+        compare(password.text, "");
+        dialog.reject();
     }
 
     function test_autoplayHintFormatsDisplayLimit_data() {

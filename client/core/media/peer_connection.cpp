@@ -142,7 +142,8 @@ namespace driscord::media::detail {
     bool PeerConnectionCore::open(webrtc::PeerConnectionFactoryInterface& factory,
                                   webrtc::Thread* signaling_thread,
                                   webrtc::PeerConnectionInterface::RTCConfiguration config,
-                                  std::optional<int> start_bitrate_bps) {
+                                  std::optional<int> start_bitrate_bps,
+                                  std::unique_ptr<webrtc::PortAllocator> allocator) {
         if (started()) {
             return false;
         }
@@ -153,6 +154,7 @@ namespace driscord::media::detail {
         config.media_config.video.periodic_alr_bandwidth_probing = true;
 
         webrtc::PeerConnectionDependencies dependencies(this);
+        dependencies.allocator = std::move(allocator);
         auto result = factory.CreatePeerConnectionOrError(config, std::move(dependencies));
         if (!result.ok()) {
             report_error(rtc_error_message(label_ + " PeerConnection creation failed", result.error()));

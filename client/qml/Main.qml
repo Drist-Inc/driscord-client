@@ -163,6 +163,11 @@ ApplicationWindow {
         }
     }
 
+    CallProxyDialog {
+        id: startupProxyDialog
+        application: root.application
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -194,6 +199,23 @@ ApplicationWindow {
                            : null
             Layout.fillWidth: true
             Layout.fillHeight: true
+
+            DiscordButton {
+                objectName: "loginProxyButton"
+                z: 1
+                visible: !Platform.isWeb && root.application.screen !== App.Application.Main
+                touch: Platform.isMobile
+                text: qsTranslate("GeneralSettingsPage", "Proxy")
+                variant: root.application.callProxySettings.needsCredentials
+                    || root.application.callProxySettings.type === "invalid" ? "primary" : "neutral"
+                anchors {
+                    left: parent.left
+                    top: parent.top
+                    topMargin: Theme.space16 + root.SafeArea.margins.top
+                    leftMargin: Theme.space16 + root.SafeArea.margins.left
+                }
+                onClicked: startupProxyDialog.open()
+            }
         }
 
         Item {
