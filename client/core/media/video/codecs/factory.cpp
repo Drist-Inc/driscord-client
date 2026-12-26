@@ -1,6 +1,7 @@
 #include "media/video/codecs/factory.hpp"
 #include "media/video/codecs/h264_bitstream.hpp"
 #include "media/video/codecs/hardware_encoding.hpp"
+#include "media/video/codecs/hybrid_rtp.hpp"
 #if !defined(__ANDROID__)
 #include "media/video/codecs/nvenc_api.hpp"
 #include "media/video/codecs/nvenc_encoder.hpp"
@@ -12,9 +13,11 @@
 #endif
 #endif
 
+#include "absl/strings/match.h"
 #include "api/video_codecs/av1_profile.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
 #include "api/video_codecs/h264_profile_level_id.h"
+#include "api/video_codecs/video_encoder_software_fallback_wrapper.h"
 #include "media/engine/internal_encoder_factory.h"
 #include "media/engine/simulcast_encoder_adapter.h"
 #include "rtc_base/logging.h"
@@ -54,6 +57,24 @@ namespace driscord::media::detail {
 
 #if !defined(__ANDROID__)
     namespace {
+        bool is_hybrid_tile_format(const webrtc::SdpVideoFormat& format) {
+            return absl::EqualsIgnoreCase(format.name, rdp::kHybridTileCodecName);
+        }
+
+        std::optional<webrtc::SdpVideoFormat>
+        pick_base_h264_format(const std::vector<webrtc::SdpVideoFormat>& formats) {
+            std::optional<webrtc::SdpVideoFormat> fallback;
+            for (const auto& format : formats) {
+                if (webrtc::PayloadStringToCodecType(format.name) != webrtc::kVideoCodecH264)
+                    continue;
+                if (h264_hardware_format(format))
+                    return format;
+                if (!fallback)
+                    fallback = format;
+            }
+            return fallback;
+        }
+
         bool hardware_encodes(const HardwareDevice& found, const webrtc::SdpVideoFormat& format) {
             switch (found.backend) {
                 case HardwareBackend::Nvenc:
@@ -128,12 +149,37 @@ namespace driscord::media::detail {
 
         std::vector<webrtc::SdpVideoFormat> SwitchableFactory::GetSupportedFormats() const {
             // Hardware accelerates formats already advertised by the software factory.
-            return software_.GetSupportedFormats();
+            auto formats = software_.GetSupportedFormats();
+            if (pick_base_h264_format(formats))
+                formats.emplace_back(rdp::kHybridTileCodecName);
+            return formats;
         }
 
         std::unique_ptr<webrtc::VideoEncoder> SwitchableFactory::Create(const webrtc::Environment& env,
                                                                         const webrtc::SdpVideoFormat& format) {
-            if (!format.IsCodecInList(GetSupportedFormats()))
+            if (is_hybrid_tile_format(format)) {
+                const auto base_format = pick_base_h264_format(software_.GetSupportedFormats());
+                if (!base_format)
+                    return nullptr;
+                auto sw_h264 = software_.Create(env, *base_format);
+                if (!sw_h264)
+                    return nullptr;
+                const auto found = hardware_->device();
+                std::unique_ptr<webrtc::VideoEncoder> base_h264;
+                if (found && hardware_encodes(*found, *base_format)) {
+                    if (auto hw_h264 = hardware_factory_.Create(env, *base_format)) {
+                        base_h264 =
+                            webrtc::CreateVideoEncoderSoftwareFallbackWrapper(env,
+                                                                              std::move(sw_h264),
+                                                                              std::move(hw_h264),
+                                                                              /*prefer_temporal_support=*/false);
+                    }
+                }
+                if (!base_h264)
+                    base_h264 = std::move(sw_h264);
+                return rdp::createHybridRtpEncoder(std::move(base_h264));
+            }
+            if (!format.IsCodecInList(software_.GetSupportedFormats()))
                 return nullptr;
             const auto found = hardware_->device();
             if (found && hardware_encodes(*found, format))
@@ -145,6 +191,11 @@ namespace driscord::media::detail {
         SwitchableFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format,
                                              std::optional<std::string> scalability_mode,
                                              std::optional<webrtc::Resolution> resolution) const {
+            if (is_hybrid_tile_format(format)) {
+                const bool has_h264 = pick_base_h264_format(software_.GetSupportedFormats()).has_value();
+                const bool mode_ok = !scalability_mode || *scalability_mode == "L1T1";
+                return {.is_supported = has_h264 && mode_ok, .is_power_efficient = false};
+            }
             auto support = software_.QueryCodecSupport(format, scalability_mode, resolution);
             const auto found = hardware_->device();
             if (!found || !support.is_supported || !hardware_encodes(*found, format) ||

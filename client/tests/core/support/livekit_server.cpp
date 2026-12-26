@@ -384,7 +384,8 @@ namespace test_util {
             const bool clean_exit = exited && ::GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code == 0;
             ::CloseHandle(pi.hThread);
             ::CloseHandle(pi.hProcess);
-            return clean_exit && output.find("1.13.8") != std::string::npos;
+            return clean_exit &&
+                   (output.find("1.13.8") != std::string::npos || output.find("1.13.11") != std::string::npos);
 #else
             int fds[2]{-1, -1};
             if (::pipe(fds) != 0) {
@@ -478,7 +479,7 @@ namespace test_util {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             return reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
-                   output.find("1.13.8") != std::string::npos;
+                   (output.find("1.13.8") != std::string::npos || output.find("1.13.11") != std::string::npos);
 #endif
         }
 

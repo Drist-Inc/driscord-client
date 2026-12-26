@@ -1,5 +1,6 @@
 #include "media/video/screen/video_source.hpp"
 #include "media/media_config.hpp"
+#include "media/video/codecs/hybrid_rtp.hpp"
 #include "media/video/gpu/frame_geometry.hpp"
 #include "media/video/screen/capture_preview.hpp"
 #include "media/video/screen/dcapture_bridge.hpp"
@@ -223,6 +224,36 @@ namespace driscord::media::detail {
         }
     }
 
+    void DesktopVideoSource::set_prefer_bgra(bool prefer, const void* owner) {
+        std::scoped_lock lock(mutex_);
+        publisher_prefer_bgra_[owner] = prefer;
+        const bool any = std::ranges::any_of(publisher_prefer_bgra_, [](const auto& entry) { return entry.second; });
+        prefer_bgra_.store(any, std::memory_order_release);
+    }
+
+    void DesktopVideoSource::clear_prefer_bgra(const void* owner) {
+        std::scoped_lock lock(mutex_);
+        if (publisher_prefer_bgra_.erase(owner) == 0)
+            return;
+        const bool any = std::ranges::any_of(publisher_prefer_bgra_, [](const auto& entry) { return entry.second; });
+        prefer_bgra_.store(any, std::memory_order_release);
+    }
+
+    DesktopVideoSource::PreviewPixels DesktopVideoSource::acquire_bgra_pixels(size_t size) {
+        std::scoped_lock lock(mutex_);
+        for (auto& slot : bgra_pool_) {
+            if (slot && slot.use_count() == 1 && slot->size() == size)
+                return slot;
+        }
+        for (auto& slot : bgra_pool_) {
+            if (!slot || slot.use_count() == 1) {
+                slot = std::make_shared<std::vector<uint8_t>>(size);
+                return slot;
+            }
+        }
+        return std::make_shared<std::vector<uint8_t>>(size);
+    }
+
     DesktopVideoSource::PreviewBufferMetrics DesktopVideoSource::preview_buffer_metrics() {
         std::scoped_lock lock(mutex_, preview_accounting_->mutex);
         auto result = preview_accounting_->metrics;
@@ -394,20 +425,41 @@ namespace driscord::media::detail {
             return false;
         }
         const bool scaled = fitted.width != width || fitted.height != height;
-        const uint8_t* source = bgra.data();
-        int source_stride = stride;
-        if (scaled) {
-            const size_t scaled_stride = static_cast<size_t>(fitted.width) * 4;
-            scaled_bgra_.resize(scaled_stride * static_cast<size_t>(fitted.height));
-            if (libyuv::ARGBScale(bgra.data(),
-                                  stride,
-                                  width,
-                                  height,
-                                  scaled_bgra_.data(),
-                                  static_cast<int>(scaled_stride),
-                                  fitted.width,
-                                  fitted.height,
-                                  libyuv::kFilterBox) != 0) {
+        webrtc::scoped_refptr<webrtc::VideoFrameBuffer> input;
+        if (prefer_bgra_.load(std::memory_order_acquire)) {
+            const size_t tight_stride = static_cast<size_t>(fitted.width) * 4;
+            auto pixels = acquire_bgra_pixels(tight_stride * static_cast<size_t>(fitted.height));
+            if (scaled) {
+                if (libyuv::ARGBScale(bgra.data(),
+                                      stride,
+                                      width,
+                                      height,
+                                      pixels->data(),
+                                      static_cast<int>(tight_stride),
+                                      fitted.width,
+                                      fitted.height,
+                                      libyuv::kFilterBox) != 0) {
+                    {
+                        std::scoped_lock lock(mutex_);
+                        frame_.held_frame_stale = true;
+                    }
+                    record_capture_drop(CaptureDrop::Conversion);
+                    return false;
+                }
+            } else if (static_cast<size_t>(stride) == tight_stride) {
+                std::memcpy(pixels->data(), bgra.data(), pixels->size());
+            } else {
+                for (int y = 0; y < fitted.height; ++y) {
+                    std::memcpy(pixels->data() + static_cast<size_t>(y) * tight_stride,
+                                bgra.data() + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                                tight_stride);
+                }
+            }
+            input = rdp::makeBgraFrameBuffer(std::move(pixels),
+                                             static_cast<uint32_t>(fitted.width),
+                                             static_cast<uint32_t>(fitted.height),
+                                             static_cast<uint32_t>(tight_stride));
+            if (!input) {
                 {
                     std::scoped_lock lock(mutex_);
                     frame_.held_frame_stale = true;
@@ -415,27 +467,51 @@ namespace driscord::media::detail {
                 record_capture_drop(CaptureDrop::Conversion);
                 return false;
             }
-            source = scaled_bgra_.data();
-            source_stride = static_cast<int>(scaled_stride);
-        }
-        FrameFailure failure = FrameFailure::Conversion;
-        auto input = convert_frame(
-            CameraFrameView{
-                .format = CameraPixelFormat::Bgra,
-                .width = fitted.width,
-                .height = fitted.height,
-                .planes = {source},
-                .strides = {source_stride},
-                .plane_sizes = {static_cast<size_t>(source_stride) * static_cast<size_t>(fitted.height)},
-            },
-            &failure);
-        if (!input) {
-            {
-                std::scoped_lock lock(mutex_);
-                frame_.held_frame_stale = true;
+        } else {
+            const uint8_t* source = bgra.data();
+            int source_stride = stride;
+            if (scaled) {
+                const size_t scaled_stride = static_cast<size_t>(fitted.width) * 4;
+                scaled_bgra_.resize(scaled_stride * static_cast<size_t>(fitted.height));
+                if (libyuv::ARGBScale(bgra.data(),
+                                      stride,
+                                      width,
+                                      height,
+                                      scaled_bgra_.data(),
+                                      static_cast<int>(scaled_stride),
+                                      fitted.width,
+                                      fitted.height,
+                                      libyuv::kFilterBox) != 0) {
+                    {
+                        std::scoped_lock lock(mutex_);
+                        frame_.held_frame_stale = true;
+                    }
+                    record_capture_drop(CaptureDrop::Conversion);
+                    return false;
+                }
+                source = scaled_bgra_.data();
+                source_stride = static_cast<int>(scaled_stride);
             }
-            record_capture_drop(failure == FrameFailure::NoBuffer ? CaptureDrop::NoBuffer : CaptureDrop::Conversion);
-            return false;
+            FrameFailure failure = FrameFailure::Conversion;
+            input = convert_frame(
+                CameraFrameView{
+                    .format = CameraPixelFormat::Bgra,
+                    .width = fitted.width,
+                    .height = fitted.height,
+                    .planes = {source},
+                    .strides = {source_stride},
+                    .plane_sizes = {static_cast<size_t>(source_stride) * static_cast<size_t>(fitted.height)},
+                },
+                &failure);
+            if (!input) {
+                {
+                    std::scoped_lock lock(mutex_);
+                    frame_.held_frame_stale = true;
+                }
+                record_capture_drop(failure == FrameFailure::NoBuffer ? CaptureDrop::NoBuffer
+                                                                      : CaptureDrop::Conversion);
+                return false;
+            }
         }
         {
             std::scoped_lock lock(mutex_);

@@ -33,7 +33,8 @@ namespace driscord::media {
     enum class VideoCodec
     {
         Av1,
-        H264
+        H264,
+        HybridTile
     };
 
     inline constexpr std::string_view kDefaultAudioDeviceId = "default";

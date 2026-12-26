@@ -1556,7 +1556,7 @@ namespace {
                 EXPECT_EQ(encodings[0].max_bitrate_bps, 4'000'000);
                 EXPECT_FALSE(detail::apply_video_bitrate(policy, 3840, 2160, encodings, mode, name, capped));
                 const detail::ScreenEncodings group = codec == VideoCodec::Av1
-                                                          ? detail::ScreenEncodings{.av1 = &encodings[0]}
+                                                          ? detail::ScreenEncodings{.primary = &encodings[0]}
                                                           : detail::ScreenEncodings{.h264 = &encodings[0]};
                 EXPECT_FALSE(detail::limit_screen_bitrate(group, mode));
                 EXPECT_EQ(encodings[0].max_bitrate_bps, 4'000'000);
@@ -2939,7 +2939,7 @@ namespace {
                                                             channel);
                 const detail::ScreenEncodings encodings{&main.front(), &backup.front()};
                 EXPECT_TRUE(detail::limit_screen_bitrate(encodings, mode, channel));
-                for (const auto* encoding : {encodings.av1, encodings.h264}) {
+                for (const auto* encoding : {encodings.primary, encodings.h264}) {
                     EXPECT_EQ(encoding->max_bitrate_bps, kbps * 1000 / 2);
                     EXPECT_EQ(encoding->min_bitrate_bps,
                               mode == VideoBitrateMode::Static ? encoding->max_bitrate_bps : std::nullopt);
@@ -3037,7 +3037,7 @@ namespace {
                             EXPECT_EQ(main.front().max_bitrate_bps, main_desired);
                             EXPECT_EQ(backup.front().max_bitrate_bps, backup_desired);
                         }
-                        for (const auto* encoding : {encodings.av1, encodings.h264}) {
+                        for (const auto* encoding : {encodings.primary, encodings.h264}) {
                             EXPECT_GT(encoding->max_bitrate_bps.value_or(0), 0);
                             EXPECT_EQ(encoding->max_framerate, fps);
                             EXPECT_EQ(encoding->min_bitrate_bps,

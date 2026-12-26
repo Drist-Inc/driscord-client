@@ -18,6 +18,7 @@ namespace driscord::media::detail {
     bool h264_hardware_format(const webrtc::SdpVideoFormat& format);
     bool nvenc_encodes(const NvencDevice& device, const webrtc::SdpVideoFormat& format);
     bool builtin_offers_h264();
+    bool builtin_decodes_h264();
     [[nodiscard]] bool prefers_h264_receive(bool hardware_av1, bool hardware_h264);
     [[nodiscard]] bool prefers_h264_receive(HardwareEncoding& hardware);
     std::unique_ptr<webrtc::VideoEncoderFactory>

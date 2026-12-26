@@ -166,6 +166,8 @@ namespace driscord::media::detail {
                     return webrtc::kVideoCodecAV1;
                 case VideoCodec::H264:
                     return webrtc::kVideoCodecH264;
+                case VideoCodec::HybridTile:
+                    return webrtc::kVideoCodecGeneric;
             }
             LOG_ERROR() << "webrtc_codec: no codec " << static_cast<int>(codec);
             return webrtc::kVideoCodecGeneric;
@@ -799,6 +801,9 @@ namespace driscord::media::detail {
                 case VideoCodec::H264:
                     h264_set_qp(parser_, image);
                     return h264_codec_info(h264_mode_, key);
+                case VideoCodec::HybridTile:
+                    LOG_ERROR() << "codec_info: HybridTile must not use HardwareEncoder";
+                    return std::nullopt;
             }
             LOG_ERROR() << "codec_info: no codec " << static_cast<int>(codec_type_);
             return std::nullopt;

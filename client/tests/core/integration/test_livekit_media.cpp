@@ -3677,4 +3677,545 @@ namespace {
             alice_b.disconnect();
         }
     }
+
+    bool server_advertises_hybrid_tile(const Heard& heard) {
+        if (heard.joins.empty())
+            return false;
+        const auto& codecs = heard.joins.back().enabled_publish_codecs();
+        return std::ranges::any_of(codecs, [](const auto& codec) {
+            return std::ranges::equal(codec.mime(),
+                                      std::string_view("video/hybridtile1"),
+                                      [](unsigned char a, unsigned char b) { return std::tolower(a) == b; });
+        });
+    }
+
+    std::vector<uint8_t> make_static_ui_bgra(int width, int height) {
+        std::vector<uint8_t> bgra(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 255u);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                uint8_t* px =
+                    bgra.data() + (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
+                // Crisp high-contrast UI panel in top-left quadrant (128x128) with 1px lines and solid blocks
+                if (x < 256 && y < 256) {
+                    const bool border = (x % 32 == 0) || (y % 16 == 0);
+                    const bool glyph = ((x / 4 + y / 4) % 2 == 0) && (x >= 32 && x < 160 && y >= 32 && y < 160);
+                    px[0] = border ? 0x18u : (glyph ? 0xE8u : 0x20u); // B
+                    px[1] = border ? 0xC0u : (glyph ? 0xF0u : 0x24u); // G
+                    px[2] = border ? 0x40u : (glyph ? 0xF8u : 0x28u); // R
+                    px[3] = 0xFFu;                                    // A
+                } else {
+                    px[0] = 0x30u;
+                    px[1] = 0x28u;
+                    px[2] = 0x20u;
+                    px[3] = 0xFFu;
+                }
+            }
+        }
+        return bgra;
+    }
+
+    bool bgra_region_byte_exact(const std::vector<uint8_t>& expected,
+                                int expected_stride,
+                                const std::vector<uint8_t>& actual,
+                                int actual_stride,
+                                int rx,
+                                int ry,
+                                int rw,
+                                int rh) {
+        if (actual.empty() || actual_stride < (rx + rw) * 4)
+            return false;
+        for (int y = ry; y < ry + rh; ++y) {
+            const uint8_t* e = expected.data() + static_cast<size_t>(y) * static_cast<size_t>(expected_stride) +
+                               static_cast<size_t>(rx) * 4u;
+            const uint8_t* a = actual.data() + static_cast<size_t>(y) * static_cast<size_t>(actual_stride) +
+                               static_cast<size_t>(rx) * 4u;
+            for (int x = 0; x < rw; ++x) {
+                if (e[x * 4 + 0] != a[x * 4 + 0] || e[x * 4 + 1] != a[x * 4 + 1] || e[x * 4 + 2] != a[x * 4 + 2])
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    class StripHybridTileJoinSocket final : public SignalingSocket {
+    public:
+        std::expected<void, std::string>
+        open(const std::string& url, const std::string& token, Handlers handlers) override {
+            auto wrapped = std::move(handlers);
+            auto inner_message = std::move(wrapped.on_binary);
+            wrapped.on_binary = [inner = std::move(inner_message)](std::string bytes) {
+                livekit::SignalResponse response;
+                if (response.ParseFromString(bytes) && response.has_join()) {
+                    auto* join = response.mutable_join();
+                    google::protobuf::RepeatedPtrField<livekit::Codec> filtered;
+                    for (const auto& codec : join->enabled_publish_codecs()) {
+                        const bool is_hybrid =
+                            std::ranges::equal(codec.mime(),
+                                               std::string_view("video/hybridtile1"),
+                                               [](unsigned char a, unsigned char b) { return std::tolower(a) == b; });
+                        if (!is_hybrid)
+                            *filtered.Add() = codec;
+                    }
+                    join->mutable_enabled_publish_codecs()->Swap(&filtered);
+                    bytes = response.SerializeAsString();
+                }
+                if (inner)
+                    inner(std::move(bytes));
+            };
+            return socket_.open(url, token, std::move(wrapped));
+        }
+
+        bool send(const std::string& bytes) override {
+            livekit::SignalRequest request;
+            if (request.ParseFromString(bytes) && request.has_add_track()) {
+                for (const auto& codec : request.add_track().simulcast_codecs()) {
+                    if (std::ranges::equal(codec.codec(),
+                                           std::string_view("hybridtile1"),
+                                           [](unsigned char a, unsigned char b) { return std::tolower(a) == b; })) {
+                        saw_hybrid_add_track = true;
+                    }
+                }
+            }
+            return socket_.send(bytes);
+        }
+
+        void close() override { socket_.close(); }
+
+        std::atomic<bool> saw_hybrid_add_track{false};
+
+    private:
+        TestSignalingSocket socket_;
+    };
+
+    TEST(LiveKitIntegration, HybridTileNativeViewerNegotiatesAndMatchesStaticUiByteExact) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent, viewer_heard;
+        std::mutex bgra_mutex;
+        std::vector<uint8_t> latest_bgra;
+        int latest_stride = 0;
+        size_t bgra_frames = 0;
+
+        auto viewer_cb = viewer_heard.callbacks();
+        auto base_video = viewer_cb.on_video;
+        viewer_cb.on_video = [&](const LiveKitTrack& track, const VideoFrameView& frame) {
+            if (base_video)
+                base_video(track, frame);
+            if (track.info.source() == livekit::SCREEN_SHARE) {
+                if (const auto* bgra = std::get_if<BgraVideoFrameView>(&frame)) {
+                    std::scoped_lock lock(bgra_mutex);
+                    latest_stride = bgra->stride;
+                    latest_bgra.assign(bgra->data,
+                                       bgra->data +
+                                           static_cast<size_t>(bgra->stride) * static_cast<size_t>(bgra->height));
+                    ++bgra_frames;
+                }
+            }
+        };
+
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime viewer_runtime(test_util::livekit_runtime_config());
+        LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+        LiveKitClient viewer(viewer_runtime, std::make_shared<TestSignalingSocket>(), std::move(viewer_cb));
+        publisher.connect(server.url(), server.token("alice"));
+        viewer.connect(server.url(), server.token("bob"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins && viewer_heard.counts().joins; }))
+            << server.log();
+        if (!server_advertises_hybrid_tile(sent)) {
+            publisher.disconnect();
+            viewer.disconnect();
+            GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+        }
+
+        constexpr int width = 640, height = 360, fps = 15;
+        const auto ui_frame = make_static_ui_bgra(width, height);
+        ScreenCapture capture(publisher_runtime, {}, fps);
+        publisher.publish_screen(capture, VideoCodec::HybridTile);
+        std::jthread frames([&](std::stop_token stop) {
+            const auto start = std::chrono::steady_clock::now();
+            for (size_t i = 0; !stop.stop_requested(); ++i) {
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+                (void) capture.submit_bgra_frame(ui_frame, width, height, width * 4, us);
+                std::this_thread::sleep_until(start + (i + 1) * 66'667us);
+            }
+        });
+
+        ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); })) << server.log();
+        const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        viewer.watch("alice", true);
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(bgra_mutex);
+                return bgra_frames >= 3 && decoded_screen(stats(viewer), sid, "video/HYBRIDTILE1") &&
+                       bgra_region_byte_exact(ui_frame, width * 4, latest_bgra, latest_stride, 0, 0, 256, 256);
+            },
+            30s))
+            << sent.errors() << viewer_heard.errors() << server.log();
+        EXPECT_TRUE(encoded_screen_frames(stats(publisher), "video/H264").empty())
+            << "H.264 backup must remain off when only native HYBRIDTILE1 viewers watch";
+
+        frames.request_stop();
+        frames.join();
+        publisher.disconnect();
+        viewer.disconnect();
+        ASSERT_TRUE(test_util::wait_until(
+            [&] { return !publisher_runtime.sessions_open() && !viewer_runtime.sessions_open(); }));
+    }
+
+    TEST(LiveKitIntegration, HybridTileH264OnlyViewerTriggersBackup) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent, h264_heard;
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+        auto h264_config = test_util::livekit_runtime_config();
+        h264_config.preferred_receive_codec = VideoCodec::H264;
+        WebRtcRuntime h264_runtime(std::move(h264_config));
+        LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+        LiveKitClient h264_viewer(h264_runtime, std::make_shared<TestSignalingSocket>(), h264_heard.callbacks());
+        publisher.connect(server.url(), server.token("alice"));
+        h264_viewer.connect(server.url(), server.token("carol"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins && h264_heard.counts().joins; }))
+            << server.log();
+        if (!server_advertises_hybrid_tile(sent)) {
+            publisher.disconnect();
+            h264_viewer.disconnect();
+            GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+        }
+
+        constexpr int width = 640, height = 360, fps = 15;
+        ScreenCapture capture(publisher_runtime, {}, fps);
+        publisher.publish_screen(capture, VideoCodec::HybridTile);
+        std::jthread frames([&](std::stop_token stop) {
+            const auto start = std::chrono::steady_clock::now();
+            for (size_t i = 0; !stop.stop_requested(); ++i) {
+                const auto frame = test_util::make_bgra_frame(width, height, 70, i);
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+                (void) capture.submit_bgra_frame(frame, width, height, width * 4, us);
+                std::this_thread::sleep_until(start + (i + 1) * 66'667us);
+            }
+        });
+
+        ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); })) << server.log();
+        const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        h264_viewer.watch("alice", true);
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                return h264_heard.frame_count(livekit::SCREEN_SHARE) >= 5 &&
+                       decoded_screen(stats(h264_viewer), sid, "video/H264");
+            },
+            30s))
+            << sent.errors() << h264_heard.errors() << server.log();
+
+        frames.request_stop();
+        frames.join();
+        publisher.disconnect();
+        h264_viewer.disconnect();
+        ASSERT_TRUE(
+            test_util::wait_until([&] { return !publisher_runtime.sessions_open() && !h264_runtime.sessions_open(); }));
+    }
+
+    TEST(LiveKitIntegration, HybridTileSimultaneousNativeAndH264ViewersBothOrders) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+
+        for (const bool native_first : {true, false}) {
+            SCOPED_TRACE(native_first ? "native_first" : "h264_first");
+            LiveKitServer server;
+            ASSERT_TRUE(server.start(binary)) << server.log();
+
+            Heard sent, native_heard, h264_heard;
+            WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+            WebRtcRuntime native_runtime(test_util::livekit_runtime_config());
+            auto h264_config = test_util::livekit_runtime_config();
+            h264_config.preferred_receive_codec = VideoCodec::H264;
+            WebRtcRuntime h264_runtime(std::move(h264_config));
+            LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+            LiveKitClient native_viewer(native_runtime,
+                                        std::make_shared<TestSignalingSocket>(),
+                                        native_heard.callbacks());
+            LiveKitClient h264_viewer(h264_runtime, std::make_shared<TestSignalingSocket>(), h264_heard.callbacks());
+            publisher.connect(server.url(), server.token("alice"));
+            native_viewer.connect(server.url(), server.token("bob"));
+            h264_viewer.connect(server.url(), server.token("carol"));
+            ASSERT_TRUE(test_util::wait_until([&] {
+                return sent.counts().joins && native_heard.counts().joins && h264_heard.counts().joins;
+            })) << server.log();
+            if (!server_advertises_hybrid_tile(sent)) {
+                publisher.disconnect();
+                native_viewer.disconnect();
+                h264_viewer.disconnect();
+                GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+            }
+
+            constexpr int width = 640, height = 360, fps = 15;
+            ScreenCapture capture(publisher_runtime, {}, fps);
+            publisher.publish_screen(capture, VideoCodec::HybridTile);
+            std::jthread frames([&](std::stop_token stop) {
+                const auto start = std::chrono::steady_clock::now();
+                for (size_t i = 0; !stop.stop_requested(); ++i) {
+                    const auto frame = test_util::make_bgra_frame(width, height, 70, i);
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+                    (void) capture.submit_bgra_frame(frame, width, height, width * 4, us);
+                    std::this_thread::sleep_until(start + (i + 1) * 66'667us);
+                }
+            });
+
+            ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); }))
+                << server.log();
+            const auto sid = sent.sid(livekit::SCREEN_SHARE);
+
+            if (native_first) {
+                native_viewer.watch("alice", true);
+                ASSERT_TRUE(test_util::wait_until(
+                    [&] {
+                        return native_heard.frame_count(livekit::SCREEN_SHARE) >= 5 &&
+                               decoded_screen(stats(native_viewer), sid, "video/HYBRIDTILE1");
+                    },
+                    30s))
+                    << sent.errors() << native_heard.errors() << server.log();
+                h264_viewer.watch("alice", true);
+            } else {
+                h264_viewer.watch("alice", true);
+                ASSERT_TRUE(test_util::wait_until(
+                    [&] {
+                        return h264_heard.frame_count(livekit::SCREEN_SHARE) >= 5 &&
+                               decoded_screen(stats(h264_viewer), sid, "video/H264");
+                    },
+                    30s))
+                    << sent.errors() << h264_heard.errors() << server.log();
+                native_viewer.watch("alice", true);
+            }
+
+            const auto native_before = native_heard.frame_count(livekit::SCREEN_SHARE);
+            const auto h264_before = h264_heard.frame_count(livekit::SCREEN_SHARE);
+            ASSERT_TRUE(test_util::wait_until(
+                [&] {
+                    return native_heard.frame_count(livekit::SCREEN_SHARE) >= native_before + 5 &&
+                           h264_heard.frame_count(livekit::SCREEN_SHARE) >= h264_before + 5 &&
+                           decoded_screen(stats(native_viewer), sid, "video/HYBRIDTILE1") &&
+                           decoded_screen(stats(h264_viewer), sid, "video/H264");
+                },
+                30s))
+                << sent.errors() << native_heard.errors() << h264_heard.errors() << server.log();
+
+            {
+                std::scoped_lock lock(sent.mutex);
+                std::set<std::string> published_sids;
+                for (const auto& track : sent.published)
+                    if (track.source() == livekit::SCREEN_SHARE)
+                        published_sids.insert(track.sid());
+                EXPECT_EQ(published_sids, std::set<std::string>{sid});
+            }
+
+            const auto removed_before = h264_heard.counts().removed;
+            h264_viewer.watch("alice", false);
+            ASSERT_TRUE(test_util::wait_until([&] { return h264_heard.counts().removed > removed_before; }, 20s))
+                << server.log();
+
+            auto previous = stats(publisher);
+            auto unchanged_since = std::chrono::steady_clock::now();
+            ASSERT_TRUE(test_util::wait_until(
+                [&] {
+                    const auto current = stats(publisher);
+                    const auto backup_before = encoded_screen_frames(previous, "video/H264");
+                    const auto backup_now = encoded_screen_frames(current, "video/H264");
+                    if (backup_now.empty() || backup_now != backup_before)
+                        unchanged_since = std::chrono::steady_clock::now();
+                    const bool primary_advances = encoded_screen_frames(current, "video/HYBRIDTILE1") !=
+                                                  encoded_screen_frames(previous, "video/HYBRIDTILE1");
+                    previous = current;
+                    return primary_advances && std::chrono::steady_clock::now() - unchanged_since >= 1500ms;
+                },
+                25s,
+                250ms))
+                << "H.264 backup did not stop after H.264 viewer left\n"
+                << server.log();
+
+            frames.request_stop();
+            frames.join();
+            publisher.disconnect();
+            native_viewer.disconnect();
+            h264_viewer.disconnect();
+            ASSERT_TRUE(test_util::wait_until([&] {
+                return !publisher_runtime.sessions_open() && !native_runtime.sessions_open() &&
+                       !h264_runtime.sessions_open();
+            }));
+        }
+    }
+
+    TEST(LiveKitIntegration, HybridTileLateJoinStaticDesktopRecoversCrispUi) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent, early_heard, late_heard;
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime early_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime late_runtime(test_util::livekit_runtime_config());
+        LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+        LiveKitClient early_viewer(early_runtime, std::make_shared<TestSignalingSocket>(), early_heard.callbacks());
+        publisher.connect(server.url(), server.token("alice"));
+        early_viewer.connect(server.url(), server.token("bob"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins && early_heard.counts().joins; }))
+            << server.log();
+        if (!server_advertises_hybrid_tile(sent)) {
+            publisher.disconnect();
+            early_viewer.disconnect();
+            GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+        }
+
+        constexpr int width = 640, height = 360, fps = 15;
+        const auto ui_frame = make_static_ui_bgra(width, height);
+        ScreenCapture capture(publisher_runtime, {}, fps);
+        publisher.publish_screen(capture, VideoCodec::HybridTile);
+        std::jthread frames([&](std::stop_token stop) {
+            const auto start = std::chrono::steady_clock::now();
+            for (size_t i = 0; !stop.stop_requested(); ++i) {
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+                (void) capture.submit_bgra_frame(ui_frame, width, height, width * 4, us);
+                std::this_thread::sleep_until(start + (i + 1) * 66'667us);
+            }
+        });
+
+        ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); })) << server.log();
+        const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        early_viewer.watch("alice", true);
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                return early_heard.frame_count(livekit::SCREEN_SHARE) >= 5 &&
+                       decoded_screen(stats(early_viewer), sid, "video/HYBRIDTILE1");
+            },
+            30s))
+            << sent.errors() << early_heard.errors() << server.log();
+
+        std::mutex bgra_mutex;
+        std::vector<uint8_t> late_bgra;
+        int late_stride = 0;
+        size_t late_frames = 0;
+        auto late_cb = late_heard.callbacks();
+        auto base_video = late_cb.on_video;
+        late_cb.on_video = [&](const LiveKitTrack& track, const VideoFrameView& frame) {
+            if (base_video)
+                base_video(track, frame);
+            if (track.info.source() == livekit::SCREEN_SHARE) {
+                if (const auto* bgra = std::get_if<BgraVideoFrameView>(&frame)) {
+                    std::scoped_lock lock(bgra_mutex);
+                    late_stride = bgra->stride;
+                    late_bgra.assign(bgra->data,
+                                     bgra->data +
+                                         static_cast<size_t>(bgra->stride) * static_cast<size_t>(bgra->height));
+                    ++late_frames;
+                }
+            }
+        };
+
+        LiveKitClient late_viewer(late_runtime, std::make_shared<TestSignalingSocket>(), std::move(late_cb));
+        late_viewer.watch("alice", true);
+        late_viewer.connect(server.url(), server.token("dave"));
+        ASSERT_TRUE(test_util::wait_until([&] { return late_heard.counts().joins > 0; }, 20s)) << server.log();
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(bgra_mutex);
+                return late_frames >= 2 && decoded_screen(stats(late_viewer), sid, "video/HYBRIDTILE1") &&
+                       bgra_region_byte_exact(ui_frame, width * 4, late_bgra, late_stride, 0, 0, 256, 256);
+            },
+            30s))
+            << sent.errors() << late_heard.errors() << server.log();
+
+        frames.request_stop();
+        frames.join();
+        publisher.disconnect();
+        early_viewer.disconnect();
+        late_viewer.disconnect();
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return !publisher_runtime.sessions_open() && !early_runtime.sessions_open() &&
+                   !late_runtime.sessions_open();
+        }));
+    }
+
+    TEST(LiveKitIntegration, HybridTileFallsBackOnOldServerWithoutEnabledPublishCodec) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent, viewer_heard;
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime viewer_runtime(test_util::livekit_runtime_config());
+        auto stripped_socket = std::make_shared<StripHybridTileJoinSocket>();
+        LiveKitClient publisher(publisher_runtime, stripped_socket, sent.callbacks());
+        LiveKitClient viewer(viewer_runtime, std::make_shared<TestSignalingSocket>(), viewer_heard.callbacks());
+        publisher.connect(server.url(), server.token("alice"));
+        viewer.connect(server.url(), server.token("bob"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins && viewer_heard.counts().joins; }))
+            << server.log();
+
+        constexpr int width = 640, height = 360, fps = 15;
+        ScreenCapture capture(publisher_runtime, {}, fps);
+        publisher.publish_screen(capture, VideoCodec::HybridTile);
+        std::jthread frames([&](std::stop_token stop) {
+            const auto start = std::chrono::steady_clock::now();
+            for (size_t i = 0; !stop.stop_requested(); ++i) {
+                const auto frame = test_util::make_bgra_frame(width, height, 70, i);
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+                (void) capture.submit_bgra_frame(frame, width, height, width * 4, us);
+                std::this_thread::sleep_until(start + (i + 1) * 66'667us);
+            }
+        });
+
+        ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); })) << server.log();
+        const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        viewer.watch("alice", true);
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                const auto s = stats(viewer);
+                return viewer_heard.frame_count(livekit::SCREEN_SHARE) >= 5 &&
+                       (decoded_screen(s, sid, "video/AV1") || decoded_screen(s, sid, "video/H264"));
+            },
+            30s))
+            << sent.errors() << viewer_heard.errors() << server.log();
+        EXPECT_FALSE(stripped_socket->saw_hybrid_add_track.load())
+            << "Must fall back before AddTrackRequest when server omits video/HYBRIDTILE1";
+
+        frames.request_stop();
+        frames.join();
+        publisher.disconnect();
+        viewer.disconnect();
+        ASSERT_TRUE(test_util::wait_until(
+            [&] { return !publisher_runtime.sessions_open() && !viewer_runtime.sessions_open(); }));
+    }
 } // namespace

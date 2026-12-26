@@ -59,7 +59,10 @@ namespace driscord::media::detail {
                              const handlers::ChannelMedia& media) {
         if (codec.empty())
             codec = policy.codec;
-        const auto screen_codec = normalized_codec(codec) == "H264" ? VideoCodec::H264 : VideoCodec::Av1;
+        const auto normalized = normalized_codec(codec);
+        const auto screen_codec = normalized == "H264"          ? VideoCodec::H264
+                                  : normalized == "HYBRIDTILE1" ? VideoCodec::HybridTile
+                                                                : VideoCodec::Av1;
         const auto& profile = policy;
         bool capped = false;
         bool changed = false;
@@ -170,13 +173,13 @@ namespace driscord::media::detail {
 
     bool limit_screen_bitrate(ScreenEncodings encodings, VideoBitrateMode mode, const handlers::ChannelMedia& media) {
         // apply_video_bitrate already caps each codec individually, including the channel limit.
-        const auto [av1, h264] = encodings;
-        if (!av1 || !h264 || !av1->active || !h264->active)
+        const auto [primary, h264] = encodings;
+        if (!primary || !h264 || !primary->active || !h264->active)
             return false;
-        const int av1_bps = av1->max_bitrate_bps.value_or(0);
+        const int primary_bps = primary->max_bitrate_bps.value_or(0);
         const int h264_bps = h264->max_bitrate_bps.value_or(0);
         const int ceiling = std::min(screen_ceiling_bps(media), stream_defaults::kMaxDualCodecScreenBitrateBps);
-        const int64_t total = int64_t(av1_bps) + h264_bps;
+        const int64_t total = int64_t(primary_bps) + h264_bps;
         if (total <= ceiling)
             return false;
 
@@ -189,7 +192,7 @@ namespace driscord::media::detail {
             encoding.max_bitrate_bps = budget;
             encoding.min_bitrate_bps = mode == VideoBitrateMode::Static ? std::optional<int>{budget} : std::nullopt;
         };
-        apply(*av1, ceiling - h264_budget);
+        apply(*primary, ceiling - h264_budget);
         apply(*h264, h264_budget);
         return true;
     }
@@ -268,8 +271,15 @@ namespace driscord::media::detail {
         if (!policy) {
             return {};
         }
-        if (source == livekit::SCREEN_SHARE && screen_codec == VideoCodec::H264) {
-            return "H264";
+        if (source == livekit::SCREEN_SHARE) {
+            switch (screen_codec) {
+                case VideoCodec::Av1:
+                    return "AV1";
+                case VideoCodec::H264:
+                    return "H264";
+                case VideoCodec::HybridTile:
+                    return "HYBRIDTILE1";
+            }
         }
         return policy->codec;
     }
@@ -315,7 +325,8 @@ namespace driscord::media::detail {
                 wire->set_height(layer_height);
                 *codec->add_layers() = *wire;
             }
-            if (source == livekit::SCREEN_SHARE && screen_codec == VideoCodec::Av1 && h264_backup) {
+            if (source == livekit::SCREEN_SHARE &&
+                (screen_codec == VideoCodec::Av1 || screen_codec == VideoCodec::HybridTile) && h264_backup) {
                 request.set_backup_codec_policy(livekit::BackupCodecPolicy::SIMULCAST);
                 auto* backup = request.add_simulcast_codecs();
                 backup->set_codec("H264");

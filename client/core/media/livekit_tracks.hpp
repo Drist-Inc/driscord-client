@@ -157,7 +157,7 @@ namespace driscord::media { namespace detail {
                              std::string_view codec = {},
                              const handlers::ChannelMedia& media = {});
     struct ScreenEncodings {
-        webrtc::RtpEncodingParameters* av1 = nullptr;
+        webrtc::RtpEncodingParameters* primary = nullptr;
         webrtc::RtpEncodingParameters* h264 = nullptr;
     };
     bool

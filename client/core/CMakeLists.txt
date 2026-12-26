@@ -116,6 +116,7 @@ add_library(driscord_webrtc_backend STATIC
     media/stats_parse.cpp
     media/video/sinks.cpp
     media/video/codecs/h264_bitstream.cpp
+    media/video/codecs/hybrid_rtp.cpp
     media/video/codecs/hardware_encoding.cpp
     media/video/codecs/device_discovery.cpp
     ${HARDWARE_ENCODER_SOURCES}
@@ -149,6 +150,7 @@ target_link_libraries(driscord_webrtc_backend PRIVATE
     driscord::google_webrtc
     driscord_denoisers
     driscord_nv_codec_headers
+    hwvideo::tilecodec
 )
 if(MSVC)
     target_compile_options(driscord_webrtc_backend PRIVATE /W4 /GR-)

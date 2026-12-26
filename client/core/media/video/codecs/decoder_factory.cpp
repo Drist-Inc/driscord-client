@@ -3,17 +3,44 @@
 #include "media/video/codecs/ffmpeg_decoder.hpp"
 #endif
 #include "media/video/codecs/hardware_encoding.hpp"
+#include "media/video/codecs/hybrid_rtp.hpp"
 #include "utils/log.hpp"
 
 #include "absl/strings/match.h"
 #include "api/video_codecs/builtin_video_decoder_factory.h"
 #include "api/video_codecs/video_decoder_software_fallback_wrapper.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
 namespace driscord::media::detail {
+    bool builtin_decodes_h264() {
+        const auto formats = webrtc::CreateBuiltinVideoDecoderFactory()->GetSupportedFormats();
+        return std::ranges::any_of(formats, [](const webrtc::SdpVideoFormat& format) {
+            return absl::EqualsIgnoreCase(format.name, "H264");
+        });
+    }
+
     namespace {
+        bool is_hybrid_tile_format(const webrtc::SdpVideoFormat& format) {
+            return absl::EqualsIgnoreCase(format.name, rdp::kHybridTileCodecName);
+        }
+
+        std::optional<webrtc::SdpVideoFormat>
+        pick_base_h264_format(const std::vector<webrtc::SdpVideoFormat>& formats) {
+            std::optional<webrtc::SdpVideoFormat> fallback;
+            for (const auto& format : formats) {
+                if (!absl::EqualsIgnoreCase(format.name, "H264"))
+                    continue;
+                if (h264_hardware_format(format))
+                    return format;
+                if (!fallback)
+                    fallback = format;
+            }
+            return fallback;
+        }
+
         std::optional<VideoCodec> decoded_codec(const webrtc::SdpVideoFormat& format) {
             if (absl::EqualsIgnoreCase(format.name, "H264"))
                 return VideoCodec::H264;
@@ -31,6 +58,8 @@ namespace driscord::media::detail {
                     return support.av1;
                 case VideoCodec::H264:
                     return support.h264;
+                case VideoCodec::HybridTile:
+                    return false;
             }
             LOG_ERROR() << "Hardware video decoding: no codec " << static_cast<int>(codec);
             return false;
@@ -56,13 +85,20 @@ namespace driscord::media::detail {
             , software_(webrtc::CreateBuiltinVideoDecoderFactory()) {}
 
         std::vector<webrtc::SdpVideoFormat> DecoderFactory::GetSupportedFormats() const {
-            return software_->GetSupportedFormats();
+            auto formats = software_->GetSupportedFormats();
+            if (pick_base_h264_format(formats))
+                formats.emplace_back(rdp::kHybridTileCodecName);
+            return formats;
         }
 
         webrtc::VideoDecoderFactory::CodecSupport
         DecoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format,
                                           bool reference_scaling,
                                           std::optional<webrtc::Resolution> resolution) const {
+            if (is_hybrid_tile_format(format)) {
+                const bool has_h264 = pick_base_h264_format(software_->GetSupportedFormats()).has_value();
+                return {.is_supported = has_h264 && !reference_scaling, .is_power_efficient = false};
+            }
             auto support = software_->QueryCodecSupport(format, reference_scaling, resolution);
             if (!support.is_supported || reference_scaling)
                 return support;
@@ -73,6 +109,15 @@ namespace driscord::media::detail {
 
         std::unique_ptr<webrtc::VideoDecoder> DecoderFactory::Create(const webrtc::Environment& env,
                                                                      const webrtc::SdpVideoFormat& format) {
+            if (is_hybrid_tile_format(format)) {
+                const auto base_format = pick_base_h264_format(software_->GetSupportedFormats());
+                if (!base_format)
+                    return nullptr;
+                auto base_h264 = Create(env, *base_format);
+                if (!base_h264)
+                    return nullptr;
+                return rdp::createHybridRtpDecoder(std::move(base_h264));
+            }
             auto software = software_->Create(env, format);
             if (!software)
                 return nullptr;

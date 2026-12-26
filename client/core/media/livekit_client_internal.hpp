@@ -240,6 +240,7 @@ namespace driscord::media {
 
             struct StopResult {
                 bool negotiate = false;
+                bool send_more = false;
                 bool update_readiness = false;
                 std::optional<std::string> rejoin_reason;
             };
@@ -271,15 +272,18 @@ namespace driscord::media {
             [[nodiscard]] bool
             refresh_screen_dimensions(const std::string& cid, uint64_t request, webrtc::PeerConnectionInterface* pc);
             void reissue_unacknowledged(WebRtcRuntime::Impl& runtime);
-            [[nodiscard]] std::vector<PendingRequest> take_pending_requests();
+            [[nodiscard]] std::vector<PendingRequest> take_pending_requests(WebRtcRuntime::Impl& runtime,
+                                                                            bool server_supports_hybrid_tile);
             [[nodiscard]] bool is_awaiting_ack(const std::string& cid) const;
             [[nodiscard]] bool is_requested(const std::string& cid) const;
             void expire_cancelled_unacked(const std::string& cid);
             [[nodiscard]] PublishedResult on_published(const livekit::TrackPublishedResponse& response,
                                                        WebRtcRuntime::Impl& runtime,
                                                        webrtc::PeerConnectionInterface* pc);
-            [[nodiscard]] StopResult
-            fail(const std::string& cid, std::string reason, webrtc::PeerConnectionInterface* pc);
+            [[nodiscard]] StopResult fail(const std::string& cid,
+                                          std::string reason,
+                                          WebRtcRuntime::Impl& runtime,
+                                          webrtc::PeerConnectionInterface* pc);
             [[nodiscard]] StopResult unpublish(livekit::TrackSource source, webrtc::PeerConnectionInterface* pc);
             [[nodiscard]] StopResult on_unpublished(std::string_view track_sid, webrtc::PeerConnectionInterface* pc);
             void on_muted_by_server(const livekit::MuteTrackRequest& request, WebRtcRuntime::Impl& runtime);
@@ -305,7 +309,12 @@ namespace driscord::media {
             [[nodiscard]] std::optional<unsigned> accept_answer(unsigned wire_serial, std::string_view sdp);
             [[nodiscard]] bool expects_local_description(unsigned serial) const;
             [[nodiscard]] detail::PublisherNegotiation::AnswerResult accept_applied_answer(unsigned serial);
-            [[nodiscard]] bool finish_answer(webrtc::PeerConnectionInterface* pc);
+            struct AnswerFinishResult {
+                bool negotiate = false;
+                bool send_more = false;
+            };
+            [[nodiscard]] AnswerFinishResult finish_answer(WebRtcRuntime::Impl& runtime,
+                                                           webrtc::PeerConnectionInterface* pc);
             [[nodiscard]] bool offer_pending(unsigned serial) const;
             [[nodiscard]] bool negotiation_started() const;
 
@@ -352,6 +361,7 @@ namespace driscord::media {
                 uint64_t dimensions_request = 0;
                 bool ack_pending = false;
                 bool server_muted = false;
+                bool fallback_attempted = false;
 
                 [[nodiscard]] bool live() const;
             };
@@ -370,7 +380,13 @@ namespace driscord::media {
             void stop_publication(Publication& publication,
                                   webrtc::PeerConnectionInterface* pc,
                                   bool& needs_negotiate,
-                                  bool& needs_readiness);
+                                  bool& needs_readiness,
+                                  bool notify_stopped = true);
+            [[nodiscard]] bool retry_hybrid_tile_fallback(Publication& publication,
+                                                          WebRtcRuntime::Impl& runtime,
+                                                          webrtc::PeerConnectionInterface* pc,
+                                                          bool& needs_negotiate,
+                                                          bool& needs_readiness);
             [[nodiscard]] bool microphone_muted() const;
             [[nodiscard]] VideoBitrateMode publication_video_bitrate_mode(livekit::TrackSource source) const;
             void apply_publication_quality(const Publication& publication,
@@ -577,8 +593,10 @@ namespace driscord::media {
         State state = State::Idle;
         std::uint64_t signal_attempt = 0;
         bool loopback = false;
+        bool server_supports_publish_codec(std::string_view mime) const;
         std::string participant_sid;
         std::string voice_server_region;
+        std::set<std::string> enabled_publish_codecs;
 
         std::array<Peer, 2> peers;
         std::uint64_t subscriber_generation = 0;

@@ -107,6 +107,8 @@ namespace driscord::media::detail {
         void set_diagnostic_context(std::string context);
         void set_diagnostic_dynacast(bool active, const void* owner = nullptr);
         void clear_diagnostic_dynacast(const void* owner);
+        void set_prefer_bgra(bool prefer, const void* owner);
+        void clear_prefer_bgra(const void* owner);
         [[nodiscard]] bool demand_active() const;
         [[nodiscard]] bool refresh_pending() const;
 
@@ -197,12 +199,16 @@ namespace driscord::media::detail {
 
         using PreviewPixels = std::shared_ptr<std::vector<uint8_t>>;
         PreviewPixels acquire_preview_pixels(size_t size);
+        PreviewPixels acquire_bgra_pixels(size_t size);
         struct PreviewAccounting;
         std::shared_ptr<PreviewAccounting> preview_accounting_;
         const uint64_t diagnostic_id_;
         std::string diagnostic_context_;
         std::optional<bool> diagnostic_dynacast_;
         std::map<const void*, bool> publisher_dynacast_;
+        std::map<const void*, bool> publisher_prefer_bgra_;
+        std::atomic<bool> prefer_bgra_{false};
+        std::array<PreviewPixels, 4> bgra_pool_;
         ::dcapture::DemandGate demand_gate_;
         bool bootstrap_frame_pending_ = true;
         struct CaptureDiagnostics {

@@ -1,4 +1,5 @@
 #include "media/video/sinks.hpp"
+#include "media/video/codecs/hybrid_rtp.hpp"
 #include "media/video/screen/playout.hpp"
 
 #include "api/video/i420_buffer.h"
@@ -194,6 +195,18 @@ namespace driscord::media::detail {
                     .encoded_height = gpu->height(),
                     .timestamp_us = frame.timestamp_us(),
                     .color = to_video_color(frame.color_space()),
+                });
+                return;
+            }
+            rdp::BgraFrameView bgra;
+            if (rdp::getBgraFrameView(*buffer, bgra)) {
+                callback_(BgraVideoFrameView{
+                    .data = bgra.data,
+                    .stride = static_cast<int>(bgra.stride),
+                    .width = static_cast<int>(bgra.width),
+                    .height = static_cast<int>(bgra.height),
+                    .timestamp_us = frame.timestamp_us(),
+                    .keep_alive = retain_buffer(std::move(buffer)),
                 });
                 return;
             }

@@ -626,10 +626,13 @@ namespace {
         EXPECT_EQ(missing.error(), "NVENC library unavailable");
         const auto env = webrtc::CreateEnvironment();
         auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
+        auto expected_formats = builtin->GetSupportedFormats();
+        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
+            expected_formats.emplace_back("HYBRIDTILE1");
         av1_device = -1;
         for (const auto& driver : {std::shared_ptr<NvencApi>{}, api}) {
             auto factory = create_video_encoder_factory(driver);
-            EXPECT_EQ(factory->GetSupportedFormats(), builtin->GetSupportedFormats());
+            EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
             auto encoder = factory->Create(env, av1_format);
             ASSERT_NE(encoder, nullptr);
             const auto config = codec();
@@ -659,7 +662,10 @@ namespace {
 
         hardware->set_mode(driscord::media::VideoEncodingMode::Nvenc);
         auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
-        EXPECT_EQ(factory->GetSupportedFormats(), builtin->GetSupportedFormats());
+        auto expected_formats = builtin->GetSupportedFormats();
+        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
+            expected_formats.emplace_back("HYBRIDTILE1");
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
         EXPECT_EQ(*loads, 0);
         EXPECT_TRUE(factory->QueryCodecSupport(av1_format, "L1T1", std::nullopt).is_power_efficient);
         auto hardware_encoder = factory->Create(env, av1_format);
@@ -758,7 +764,10 @@ namespace {
         EXPECT_FALSE(device->h264.supported);
         auto factory = create_video_encoder_factory(api);
         auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
-        EXPECT_EQ(factory->GetSupportedFormats(), builtin->GetSupportedFormats());
+        auto expected_formats = builtin->GetSupportedFormats();
+        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
+            expected_formats.emplace_back("HYBRIDTILE1");
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
         EXPECT_TRUE(factory->QueryCodecSupport(av1_format, "L1T1", std::nullopt).is_power_efficient);
         EXPECT_FALSE(factory->QueryCodecSupport(av1_format, "L1T2", std::nullopt).is_power_efficient);
         EXPECT_FALSE(

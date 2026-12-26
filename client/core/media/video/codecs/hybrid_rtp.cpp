@@ -1,0 +1,1161 @@
+#include "hybrid_rtp.hpp"
+
+#include <hwvideo/tilecodec.h>
+
+#include "libyuv/convert.h"
+#include "libyuv/convert_argb.h"
+#include "libyuv/convert_from_argb.h"
+#include "libyuv/scale_argb.h"
+#include <algorithm>
+#include <api/make_ref_counted.h>
+#include <api/video/i420_buffer.h>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <modules/video_coding/include/video_codec_interface.h>
+#include <modules/video_coding/include/video_error_codes.h>
+#include <modules/video_coding/svc/scalable_video_controller_no_layering.h>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace rdp {
+    namespace {
+
+        using namespace webrtc;
+
+        /* HTC2 unified RTP access unit header (36 bytes, little-endian, fixed layout) */
+        static constexpr uint32_t kHtcMagic = 0x32435448u; /* "HTC2" */
+        static constexpr uint8_t kHtcVersion = 1u;
+        static constexpr size_t kHtcHeaderSize = 36u;
+        static constexpr uint8_t kHtcFlagReset = 1u << 0;
+        static constexpr uint8_t kHtcFlagBase = 1u << 1;
+        static constexpr uint8_t kHtcFlagBaseKey = 1u << 2;
+        static constexpr uint8_t kHtcValidFlags = kHtcFlagReset | kHtcFlagBase | kHtcFlagBaseKey;
+        static constexpr uint8_t kHtcBaseNone = 0u;
+        static constexpr uint8_t kHtcBaseH264 = 1u;
+
+        /* Hard cap well below WebRTC PacketBuffer 2048-packet (~2.25 MiB) ceiling */
+        static constexpr uint32_t kMaxRtpAccessUnitBytes = 900u * 1024u;
+        static constexpr uint32_t kMinRtpAccessUnitBytes = 4u * 1024u;
+        static constexpr size_t kMaxPendingFrames = 4u;
+
+        inline void put_u16(uint8_t* p, uint16_t v) {
+            p[0] = (uint8_t) (v & 0xFFu);
+            p[1] = (uint8_t) ((v >> 8) & 0xFFu);
+        }
+        inline uint16_t get_u16(const uint8_t* p) { return (uint16_t) p[0] | ((uint16_t) p[1] << 8); }
+        inline void put_u32(uint8_t* p, uint32_t v) {
+            p[0] = (uint8_t) (v & 0xFFu);
+            p[1] = (uint8_t) ((v >> 8) & 0xFFu);
+            p[2] = (uint8_t) ((v >> 16) & 0xFFu);
+            p[3] = (uint8_t) ((v >> 24) & 0xFFu);
+        }
+        inline uint32_t get_u32(const uint8_t* p) {
+            return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+        }
+
+        class BgraBuffer : public VideoFrameBuffer {
+        public:
+            std::shared_ptr<const std::vector<uint8_t>> pixels;
+            uint32_t w = 0, h = 0, stride = 0;
+            std::once_flag i420_once;
+            scoped_refptr<I420BufferInterface> cached_i420;
+
+            BgraBuffer(std::shared_ptr<const std::vector<uint8_t>> p, uint32_t width, uint32_t height, uint32_t st)
+                : pixels(std::move(p))
+                , w(width)
+                , h(height)
+                , stride(st) {}
+
+            Type type() const override { return Type::kNative; }
+            std::string storage_representation() const override { return "screen-bgra"; }
+            int width() const override { return static_cast<int>(w); }
+            int height() const override { return static_cast<int>(h); }
+
+            scoped_refptr<VideoFrameBuffer> CropAndScale(int offset_x,
+                                                         int offset_y,
+                                                         int crop_width,
+                                                         int crop_height,
+                                                         int scaled_width,
+                                                         int scaled_height) override {
+                if (offset_x < 0 || offset_y < 0 || crop_width <= 0 || crop_height <= 0 || scaled_width <= 0 ||
+                    scaled_height <= 0 || static_cast<uint32_t>(offset_x + crop_width) > w ||
+                    static_cast<uint32_t>(offset_y + crop_height) > h) {
+                    return nullptr;
+                }
+                if (offset_x == 0 && offset_y == 0 && static_cast<uint32_t>(crop_width) == w &&
+                    static_cast<uint32_t>(crop_height) == h && static_cast<uint32_t>(scaled_width) == w &&
+                    static_cast<uint32_t>(scaled_height) == h) {
+                    return scoped_refptr<VideoFrameBuffer>(this);
+                }
+                const uint32_t dst_stride = static_cast<uint32_t>(scaled_width) * 4u;
+                auto dst = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(dst_stride) * scaled_height);
+                const uint8_t* src =
+                    pixels->data() + static_cast<size_t>(offset_y) * stride + static_cast<size_t>(offset_x) * 4u;
+                if (libyuv::ARGBScale(src,
+                                      static_cast<int>(stride),
+                                      crop_width,
+                                      crop_height,
+                                      dst->data(),
+                                      static_cast<int>(dst_stride),
+                                      scaled_width,
+                                      scaled_height,
+                                      libyuv::kFilterBox) != 0) {
+                    return nullptr;
+                }
+                return makeBgraFrameBuffer(std::move(dst),
+                                           static_cast<uint32_t>(scaled_width),
+                                           static_cast<uint32_t>(scaled_height),
+                                           dst_stride);
+            }
+
+            scoped_refptr<I420BufferInterface> ToI420() override {
+                std::call_once(i420_once, [this] {
+                    auto out = I420Buffer::Create(static_cast<int>(w), static_cast<int>(h));
+                    if (out && libyuv::ARGBToI420Matrix(pixels->data(),
+                                                        static_cast<int>(stride),
+                                                        out->MutableDataY(),
+                                                        out->StrideY(),
+                                                        out->MutableDataU(),
+                                                        out->StrideU(),
+                                                        out->MutableDataV(),
+                                                        out->StrideV(),
+                                                        &libyuv::kArgbH709Constants,
+                                                        static_cast<int>(w),
+                                                        static_cast<int>(h)) == 0) {
+                        cached_i420 = std::move(out);
+                    }
+                });
+                return cached_i420;
+            }
+        };
+
+        class AuBuffer : public EncodedImageBufferInterface {
+            std::vector<uint8_t> bytes;
+
+        public:
+            explicit AuBuffer(std::vector<uint8_t>&& b)
+                : bytes(std::move(b)) {}
+            const uint8_t* data() const override { return bytes.data(); }
+            size_t size() const override { return bytes.size(); }
+        };
+
+        class HybridRtpEncoder final
+            : public VideoEncoder
+            , private EncodedImageCallback {
+            struct PendingFrame {
+                uint64_t generation = 0;
+                uint32_t rtp_timestamp = 0;
+                uint32_t w = 0;
+                uint32_t h = 0;
+                bool is_reset = false;
+                bool needs_base = false;
+                bool base_ready = false;
+                bool base_key = false;
+                bool include_tiles = false;
+                bool deferred_submit_pending = false;
+                uint32_t max_au_budget = 0;
+                std::shared_ptr<const std::vector<uint8_t>> bgra_pixels;
+                uint32_t bgra_stride = 0;
+                std::vector<uint8_t> base_data;
+                std::vector<uint8_t> pre_encoded_tiles;
+                uint32_t pre_encoded_records = 0;
+            };
+
+            std::unique_ptr<VideoEncoder> base_enc;
+            /* Strictly acyclic lock graph:
+       - Callbacks (OnEncodedImage / OnFrameDropped) ONLY acquire state_mtx (NEVER base_enc_mtx!).
+       - InitEncode / Encode / SetRates / Release / deferred_worker acquire base_enc_mtx -> state_mtx.
+       - Therefore wait_idle() inside RegisterEncodeCompleteCallback(nullptr) or SetRates(NeedsReopen)
+         can NEVER deadlock with any callback! */
+            std::mutex base_enc_mtx;
+            std::mutex state_mtx;
+            std::condition_variable deferred_cv;
+            std::thread deferred_worker;
+            bool worker_stop = false;
+            bool deferred_needed = false;
+            EncodedImageCallback* sink = nullptr;
+            ScalableVideoControllerNoLayering layers;
+
+            tc_encoder_t* tc_enc = nullptr;
+            uint32_t tc_w = 0, tc_h = 0;
+            uint32_t last_w = 0, last_h = 0;
+            bool last_was_bgra = false;
+            bool have_encoded_any = false;
+            bool force_reset_next = true;
+            uint32_t epoch = 0;
+            uint32_t frame_id = 0;
+            uint64_t queue_generation = 0;
+            uint32_t frame_budget = 256u * 1024u;
+            uint32_t ema_base_bytes = 0;
+            double nominal_fps = 30.0;
+            bool base_initialized = false;
+            bool base_needs_idr = true;
+            bool releasing = false;
+            std::atomic<bool> base_hw_accelerated{false};
+            std::vector<uint8_t> tc_scratch;
+            std::deque<PendingFrame> pending_frames;
+
+            /* P1: Cleanly flush stale queued frames, notify sink->OnFrameDropped() once per frame, and advance generation */
+            void flushPendingFramesLocked() {
+                ++queue_generation;
+                while (!pending_frames.empty()) {
+                    const uint32_t ts = pending_frames.front().rtp_timestamp;
+                    pending_frames.pop_front();
+                    if (sink)
+                        sink->OnFrameDropped(ts, 0, true);
+                }
+                if (tc_enc)
+                    tc_encoder_reset(tc_enc);
+            }
+
+            /* Reserve base-encoder headroom so MIXED frames fit within frame_budget without cyclic RESETs (P1-1) */
+            uint32_t computeDeltaTileBudgetLocked() const {
+                const uint32_t cap = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                if (cap <= kHtcHeaderSize + 1024u)
+                    return 1024u;
+                const uint32_t default_base = (cap * 6u) / 10u;
+                const uint32_t est_base = (ema_base_bytes > 0) ? ema_base_bytes : default_base;
+                const uint32_t reserved_base =
+                    std::min<uint32_t>((cap * 75u) / 100u, std::max<uint32_t>(cap / 2u, est_base));
+                const uint32_t rem = (cap > kHtcHeaderSize + reserved_base)
+                                         ? (cap - static_cast<uint32_t>(kHtcHeaderSize) - reserved_base)
+                                         : 1024u;
+                return std::max<uint32_t>(1024u, std::min<uint32_t>(rem, cap - static_cast<uint32_t>(kHtcHeaderSize)));
+            }
+
+            bool ensureTileEncoderLocked(uint32_t w, uint32_t h, uint32_t max_bytes) {
+                if (tc_enc && tc_w == w && tc_h == h) {
+                    tc_encoder_set_max_frame_bytes(tc_enc, max_bytes);
+                    return true;
+                }
+                tc_encoder_destroy(tc_enc);
+                tc_config_t cfg{};
+                cfg.width = w;
+                cfg.height = h;
+                cfg.max_frame_bytes = max_bytes;
+                cfg.near_lossless_shift = 0;
+                cfg.entropy_mode = TC_ENTROPY_AUTO;
+                cfg.enable_scroll = 1;
+                cfg.enable_hybrid_video_routing = 1;
+                cfg.video_bypass_threshold_pct = 65;
+                cfg.num_threads = 1;
+                tc_enc = tc_encoder_create(&cfg);
+                if (!tc_enc)
+                    return false;
+                tc_w = w;
+                tc_h = h;
+                const size_t cap = tc_max_encoded_size(w, h);
+                if (tc_scratch.size() < cap)
+                    tc_scratch.resize(cap);
+                return true;
+            }
+
+            void emitAccessUnitLocked(uint32_t rtp_ts,
+                                      uint32_t w,
+                                      uint32_t h,
+                                      uint8_t flags,
+                                      uint8_t base_codec,
+                                      const uint8_t* base_ptr,
+                                      uint32_t base_bytes,
+                                      const uint8_t* tile_ptr,
+                                      uint32_t tile_bytes,
+                                      uint32_t record_count) {
+                if (!sink)
+                    return;
+
+                /* P0-3 & P0: Hard invariants — NEVER emit an empty AU or an AU exceeding WebRTC PacketBuffer ceiling! */
+                if ((base_bytes == 0 && tile_bytes == 0) ||
+                    kHtcHeaderSize + static_cast<size_t>(base_bytes) + static_cast<size_t>(tile_bytes) >
+                        kMaxRtpAccessUnitBytes) {
+                    force_reset_next = true;
+                    base_needs_idr = true;
+                    sink->OnFrameDropped(rtp_ts, 0, true);
+                    return;
+                }
+
+                if (flags & kHtcFlagReset) {
+                    ++epoch;
+                    frame_id = 0;
+                }
+                const uint32_t ref_id = (flags & kHtcFlagReset) ? 0u : frame_id;
+                const uint32_t cur_fid = ++frame_id;
+
+                std::vector<uint8_t> au(kHtcHeaderSize + base_bytes + tile_bytes);
+                put_u32(au.data() + 0, kHtcMagic);
+                au[4] = kHtcVersion;
+                au[5] = flags;
+                au[6] = base_codec;
+                au[7] = 6u; /* tile_log2 = 6 -> 64x64 */
+                put_u16(au.data() + 8, static_cast<uint16_t>(w));
+                put_u16(au.data() + 10, static_cast<uint16_t>(h));
+                put_u32(au.data() + 12, epoch);
+                put_u32(au.data() + 16, cur_fid);
+                put_u32(au.data() + 20, ref_id);
+                put_u32(au.data() + 24, base_bytes);
+                put_u32(au.data() + 28, tile_bytes);
+                put_u32(au.data() + 32, record_count);
+
+                if (base_bytes > 0)
+                    std::memcpy(au.data() + kHtcHeaderSize, base_ptr, base_bytes);
+                if (tile_bytes > 0)
+                    std::memcpy(au.data() + kHtcHeaderSize + base_bytes, tile_ptr, tile_bytes);
+
+                EncodedImage image;
+                image.SetEncodedData(make_ref_counted<AuBuffer>(std::move(au)));
+                image.SetRtpTimestamp(rtp_ts);
+                image.SetSimulcastIndex(0);
+                image._encodedWidth = w;
+                image._encodedHeight = h;
+                image._frameType =
+                    (flags & kHtcFlagReset) ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
+
+                CodecSpecificInfo info;
+                info.codecType = kVideoCodecGeneric;
+                info.scalability_mode = ScalabilityMode::kL1T1;
+                ScalableVideoController::LayerFrameConfig layer;
+                if (flags & kHtcFlagReset) {
+                    layer.Keyframe().Update(0);
+                    info.template_structure = layers.DependencyStructure();
+                } else {
+                    layer.ReferenceAndUpdate(0);
+                }
+                info.generic_frame_info = layers.OnEncodeDone(layer);
+
+                /* P1: Check sink->OnEncodedImage() result; on rejection invalidate reference chain and require RESET */
+                const auto res = sink->OnEncodedImage(image, &info);
+                if (res.error != Result::OK) {
+                    force_reset_next = true;
+                    base_needs_idr = true;
+                }
+            }
+
+            /* P0: Strictly drain ready frames from the head of pending_frames in submission order!
+       Called ONLY under state_mtx. NEVER acquires base_enc_mtx and NEVER calls base_enc->Encode()!
+       If a deferred BGRA frame turns out to need H.264 base, hands it off to deferred_worker via deferred_cv. */
+            void drainReadyFramesLocked() {
+                while (!releasing && !pending_frames.empty() && pending_frames.front().base_ready) {
+                    PendingFrame& head = pending_frames.front();
+
+                    /* Deferred BGRA frame (queued behind an earlier async H.264 frame):
+               classify/encode tiles now that tc_enc reflects the previous frame. */
+                    if (!head.needs_base && head.include_tiles && head.bgra_pixels) {
+                        const uint32_t tile_budget = computeDeltaTileBudgetLocked();
+                        size_t tc_written = 0;
+                        tc_frame_stats_t fstats{};
+                        int rc = TC_ERR_BUFFER_SMALL;
+                        if (ensureTileEncoderLocked(head.w, head.h, tile_budget)) {
+                            rc = tc_encode_frame(tc_enc,
+                                                 head.bgra_pixels->data(),
+                                                 head.bgra_stride,
+                                                 tc_scratch.data(),
+                                                 std::min<size_t>(tc_scratch.size(), tile_budget),
+                                                 &tc_written,
+                                                 &fstats,
+                                                 nullptr);
+                        }
+
+                        if (rc == TC_OK && !fstats.bypass_video && fstats.video_rect_tiles == 0 && tc_written > 0 &&
+                            kHtcHeaderSize + tc_written <= kMaxRtpAccessUnitBytes) {
+                            /* Confirmed UI_ONLY: pop and emit in strict FIFO order! */
+                            PendingFrame pf = std::move(head);
+                            pending_frames.pop_front();
+                            emitAccessUnitLocked(pf.rtp_timestamp,
+                                                 pf.w,
+                                                 pf.h,
+                                                 0u,
+                                                 kHtcBaseNone,
+                                                 nullptr,
+                                                 0u,
+                                                 tc_scratch.data(),
+                                                 static_cast<uint32_t>(tc_written),
+                                                 fstats.ui_444_tiles + fstats.copy_rect_tiles);
+                            continue;
+                        }
+
+                        /* Deferred frame requires H.264 base (MIXED / VIDEO_RECT / bypass / TC_ERR_BUFFER_SMALL):
+                   mark for deferred_worker and return immediately without touching base_enc_mtx! */
+                        head.needs_base = true;
+                        head.base_ready = false;
+                        head.include_tiles = false;
+                        head.deferred_submit_pending = true;
+                        if (rc == TC_OK && tc_written > 0) {
+                            head.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
+                            head.pre_encoded_records =
+                                fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                        }
+                        deferred_needed = true;
+                        deferred_cv.notify_one();
+                        break;
+                    }
+
+                    PendingFrame pf = std::move(head);
+                    pending_frames.pop_front();
+
+                    const uint32_t base_bytes = static_cast<uint32_t>(pf.base_data.size());
+                    if (pf.needs_base) {
+                        if (base_bytes == 0 ||
+                            kHtcHeaderSize + static_cast<size_t>(base_bytes) > kMaxRtpAccessUnitBytes) {
+                            force_reset_next = true;
+                            base_needs_idr = true;
+                            if (sink)
+                                sink->OnFrameDropped(pf.rtp_timestamp, 0, true);
+                            continue;
+                        }
+                        if (!pf.is_reset) {
+                            ema_base_bytes =
+                                (ema_base_bytes == 0) ? base_bytes : ((ema_base_bytes * 3u + base_bytes) / 4u);
+                        }
+                    }
+
+                    uint8_t flags = 0u;
+                    uint8_t base_codec = kHtcBaseNone;
+                    if (pf.needs_base) {
+                        flags |= kHtcFlagBase;
+                        if (pf.base_key)
+                            flags |= kHtcFlagBaseKey;
+                        base_codec = kHtcBaseH264;
+                    }
+                    if (pf.is_reset)
+                        flags |= kHtcFlagReset;
+
+                    const uint8_t* tile_ptr = nullptr;
+                    uint32_t tile_bytes = 0;
+                    uint32_t record_count = 0;
+
+                    const uint32_t hard_rem =
+                        (kMaxRtpAccessUnitBytes > kHtcHeaderSize + base_bytes)
+                            ? (kMaxRtpAccessUnitBytes - static_cast<uint32_t>(kHtcHeaderSize) - base_bytes)
+                            : 0u;
+                    const uint32_t effective_cap = std::min<uint32_t>(pf.max_au_budget, kMaxRtpAccessUnitBytes);
+                    const uint32_t target_rem =
+                        (effective_cap > kHtcHeaderSize + base_bytes)
+                            ? (effective_cap - static_cast<uint32_t>(kHtcHeaderSize) - base_bytes)
+                            : 0u;
+
+                    if (!pf.pre_encoded_tiles.empty()) {
+                        if (pf.pre_encoded_tiles.size() <= hard_rem) {
+                            tile_ptr = pf.pre_encoded_tiles.data();
+                            tile_bytes = static_cast<uint32_t>(pf.pre_encoded_tiles.size());
+                            record_count = pf.pre_encoded_records;
+                        } else {
+                            if (tc_enc)
+                                tc_encoder_reset(tc_enc);
+                            force_reset_next = true;
+                        }
+                    } else if (pf.include_tiles && pf.bgra_pixels) {
+                        if (pf.is_reset && tc_enc)
+                            tc_encoder_reset(tc_enc);
+                        const uint32_t enc_budget =
+                            pf.needs_base ? target_rem : std::min<uint32_t>(pf.max_au_budget, hard_rem);
+                        if (enc_budget >= 256u && ensureTileEncoderLocked(pf.w, pf.h, enc_budget)) {
+                            if (pf.is_reset)
+                                tc_encoder_reset(tc_enc);
+                            size_t tc_written = 0;
+                            tc_frame_stats_t fstats{};
+                            if (tc_encode_frame(tc_enc,
+                                                pf.bgra_pixels->data(),
+                                                pf.bgra_stride,
+                                                tc_scratch.data(),
+                                                std::min<size_t>(tc_scratch.size(), enc_budget),
+                                                &tc_written,
+                                                &fstats,
+                                                nullptr) == TC_OK &&
+                                tc_written <= hard_rem) {
+                                tile_ptr = tc_scratch.data();
+                                tile_bytes = static_cast<uint32_t>(tc_written);
+                                record_count = fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                            }
+                        }
+                    }
+
+                    emitAccessUnitLocked(pf.rtp_timestamp,
+                                         pf.w,
+                                         pf.h,
+                                         flags,
+                                         base_codec,
+                                         base_bytes > 0 ? pf.base_data.data() : nullptr,
+                                         base_bytes,
+                                         tile_ptr,
+                                         tile_bytes,
+                                         record_count);
+                }
+            }
+
+            /* Dedicated worker for submitting deferred MIXED frames to base_enc->Encode() under base_enc_mtx,
+       completely breaking any possible callback -> base_enc_mtx deadlock cycle (even on SetRates NeedsReopen!). */
+            void deferredWorkerLoop() {
+                for (;;) {
+                    {
+                        std::unique_lock lock(state_mtx);
+                        deferred_cv.wait(lock, [&] { return worker_stop || deferred_needed; });
+                        if (worker_stop)
+                            return;
+                        deferred_needed = false;
+                    }
+                    for (;;) {
+                        std::lock_guard base_lock(base_enc_mtx);
+                        std::optional<VideoFrame> vf_to_encode;
+                        uint64_t gen = 0;
+                        uint32_t ts = 0;
+                        bool need_idr = false;
+                        {
+                            std::lock_guard lock(state_mtx);
+                            if (releasing || worker_stop || !base_enc || !base_initialized || pending_frames.empty())
+                                break;
+                            PendingFrame& head = pending_frames.front();
+                            if (!head.deferred_submit_pending)
+                                break;
+                            head.deferred_submit_pending = false;
+                            gen = head.generation;
+                            ts = head.rtp_timestamp;
+                            need_idr = base_needs_idr;
+                            base_needs_idr = false;
+                            vf_to_encode =
+                                VideoFrame::Builder()
+                                    .set_video_frame_buffer(
+                                        makeBgraFrameBuffer(head.bgra_pixels, head.w, head.h, head.bgra_stride))
+                                    .set_rtp_timestamp(ts)
+                                    .build();
+                        }
+                        std::vector<VideoFrameType> base_types = {need_idr ? VideoFrameType::kVideoFrameKey
+                                                                           : VideoFrameType::kVideoFrameDelta};
+                        const int32_t enc_rc = base_enc->Encode(*vf_to_encode, &base_types);
+                        if (enc_rc != WEBRTC_VIDEO_CODEC_OK) {
+                            std::lock_guard lock(state_mtx);
+                            auto it =
+                                std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
+                                    return f.generation == gen && f.rtp_timestamp == ts;
+                                });
+                            if (it != pending_frames.end()) {
+                                pending_frames.erase(it);
+                                force_reset_next = true;
+                                base_needs_idr = true;
+                                if (sink)
+                                    sink->OnFrameDropped(ts, 0, true);
+                            }
+                            drainReadyFramesLocked();
+                        }
+                    }
+                }
+            }
+
+            /* Callbacks ONLY acquire state_mtx — NEVER base_enc_mtx! */
+            Result OnEncodedImage(const EncodedImage& img, const CodecSpecificInfo*) override {
+                std::lock_guard lock(state_mtx);
+                if (releasing)
+                    return Result(Result::OK);
+                auto it = std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
+                    return f.generation == queue_generation && f.needs_base && !f.base_ready &&
+                           f.rtp_timestamp == img.RtpTimestamp();
+                });
+                if (it == pending_frames.end())
+                    return Result(Result::OK);
+
+                it->base_data.assign(img.data(), img.data() + img.size());
+                it->base_key = (img._frameType == VideoFrameType::kVideoFrameKey);
+                it->base_ready = true;
+                drainReadyFramesLocked();
+                return Result(Result::OK);
+            }
+
+            void OnFrameDropped(uint32_t rtp_timestamp, int, bool) override {
+                std::lock_guard lock(state_mtx);
+                if (releasing)
+                    return;
+                auto it = std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
+                    return f.generation == queue_generation && f.rtp_timestamp == rtp_timestamp;
+                });
+                if (it == pending_frames.end())
+                    return;
+                pending_frames.erase(it);
+                force_reset_next = true;
+                base_needs_idr = true;
+                if (sink)
+                    sink->OnFrameDropped(rtp_timestamp, 0, true);
+                drainReadyFramesLocked();
+            }
+
+        public:
+            explicit HybridRtpEncoder(std::unique_ptr<VideoEncoder> h264)
+                : base_enc(std::move(h264))
+                , base_hw_accelerated(base_enc ? base_enc->GetEncoderInfo().is_hardware_accelerated : false) {}
+
+            ~HybridRtpEncoder() override { Release(); }
+
+            int InitEncode(const VideoCodec* config, const Settings& settings) override {
+                if (!config || config->width == 0 || config->height == 0 || !base_enc)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (deferred_worker.joinable())
+                    Release();
+
+                {
+                    std::lock_guard base_lock(base_enc_mtx);
+                    std::lock_guard lock(state_mtx);
+                    nominal_fps =
+                        std::max(1.0, static_cast<double>(config->maxFramerate > 0 ? config->maxFramerate : 30));
+                    const uint64_t bps =
+                        static_cast<uint64_t>(config->startBitrate > 0 ? config->startBitrate : 8000u) * 1000ull;
+                    frame_budget =
+                        static_cast<uint32_t>(std::clamp<uint64_t>(bps / static_cast<uint64_t>(8.0 * nominal_fps),
+                                                                   kMinRtpAccessUnitBytes,
+                                                                   kMaxRtpAccessUnitBytes));
+
+                    VideoCodec h264_cfg = *config;
+                    h264_cfg.codecType = kVideoCodecH264;
+                    h264_cfg.SetScalabilityMode(ScalabilityMode::kL1T1);
+                    if (base_enc->InitEncode(&h264_cfg, settings) != WEBRTC_VIDEO_CODEC_OK)
+                        return WEBRTC_VIDEO_CODEC_ERROR;
+                    base_enc->RegisterEncodeCompleteCallback(this);
+                    base_hw_accelerated.store(base_enc->GetEncoderInfo().is_hardware_accelerated,
+                                              std::memory_order_release);
+                    base_initialized = true;
+                    releasing = false;
+                    worker_stop = false;
+                    deferred_needed = false;
+
+                    ++queue_generation;
+                    pending_frames.clear();
+                    ema_base_bytes = 0;
+                    ++epoch;
+                    frame_id = 0;
+                    last_w = last_h = 0;
+                    last_was_bgra = false;
+                    have_encoded_any = false;
+                    force_reset_next = true;
+                    base_needs_idr = true;
+                    if (tc_enc)
+                        tc_encoder_reset(tc_enc);
+                }
+                deferred_worker = std::thread(&HybridRtpEncoder::deferredWorkerLoop, this);
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            int32_t RegisterEncodeCompleteCallback(EncodedImageCallback* callback) override {
+                std::lock_guard lock(state_mtx);
+                sink = callback;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            int32_t Release() override {
+                {
+                    std::lock_guard lock(state_mtx);
+                    releasing = true;
+                    worker_stop = true;
+                    deferred_needed = false;
+                    ++queue_generation;
+                    pending_frames.clear();
+                }
+                deferred_cv.notify_all();
+                /* 1) Join deferred_worker first so no concurrent worker Encode() can race with teardown! */
+                if (deferred_worker.joinable())
+                    deferred_worker.join();
+                /* 2) Under base_enc_mtx, unregister callback (wait_idle() is 100% deadlock-free because
+              callbacks NEVER acquire base_enc_mtx) and release base_enc! */
+                {
+                    std::lock_guard base_lock(base_enc_mtx);
+                    bool need_rel = false;
+                    {
+                        std::lock_guard lock(state_mtx);
+                        need_rel = base_initialized;
+                        base_initialized = false;
+                    }
+                    if (base_enc && need_rel) {
+                        base_enc->RegisterEncodeCompleteCallback(nullptr);
+                        base_enc->Release();
+                    }
+                }
+                std::lock_guard lock(state_mtx);
+                ++queue_generation;
+                pending_frames.clear();
+                ema_base_bytes = 0;
+                tc_encoder_destroy(tc_enc);
+                tc_enc = nullptr;
+                tc_w = tc_h = 0;
+                last_w = last_h = 0;
+                have_encoded_any = false;
+                releasing = false;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            void SetRates(const RateControlParameters& rates) override {
+                RateControlParameters base_rates = rates;
+                {
+                    std::lock_guard lock(state_mtx);
+                    const double fps = std::max(1.0, rates.framerate_fps > 0.0 ? rates.framerate_fps : nominal_fps);
+                    const uint64_t bps = rates.bitrate.get_sum_bps();
+                    frame_budget = static_cast<uint32_t>(std::clamp<uint64_t>(bps / static_cast<uint64_t>(8.0 * fps),
+                                                                              kMinRtpAccessUnitBytes,
+                                                                              kMaxRtpAccessUnitBytes));
+                    if (tc_enc)
+                        tc_encoder_set_max_frame_bytes(tc_enc, computeDeltaTileBudgetLocked());
+                    /* Reserve headroom for tile section when operating on BGRA desktop frames */
+                    if (last_was_bgra) {
+                        const uint32_t h264_bps = std::max<uint32_t>(100'000u, static_cast<uint32_t>(bps * 6u / 10u));
+                        base_rates.bitrate.SetBitrate(0, 0, h264_bps);
+                    }
+                }
+                std::lock_guard base_lock(base_enc_mtx);
+                if (base_enc && base_initialized)
+                    base_enc->SetRates(base_rates);
+            }
+
+            int32_t Encode(const VideoFrame& frame, const std::vector<VideoFrameType>* types) override {
+                const auto& buf = frame.video_frame_buffer();
+                const uint32_t w = static_cast<uint32_t>(buf->width());
+                const uint32_t h = static_cast<uint32_t>(buf->height());
+                if (w == 0 || h == 0 || w > 8192 || h > 8192)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+
+                BgraFrameView bgra{};
+                const bool has_bgra = getBgraFrameView(*buf, bgra);
+
+                bool need_base_encode = false;
+                bool base_key_req = false;
+                uint64_t submit_gen = 0;
+                {
+                    std::lock_guard lock(state_mtx);
+                    if (!sink || !base_initialized || releasing)
+                        return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+
+                    /* P1: Bound pending_frames FIFO depth <= kMaxPendingFrames (4) to prevent unbounded RAM growth
+               (e.g. 4K60 BGRA = 1.85 GiB/s) if an async hardware callback stalls! */
+                    if (pending_frames.size() >= kMaxPendingFrames) {
+                        flushPendingFramesLocked();
+                        force_reset_next = true;
+                        base_needs_idr = true;
+                    }
+
+                    /* P0-2: Track last_w/last_h/last_was_bgra independently of tc_enc so GPU-only never loops keyframes! */
+                    const bool dim_changed = (w != last_w || h != last_h);
+                    const bool mode_changed = (last_w != 0 && has_bgra != last_was_bgra);
+                    const bool explicit_key =
+                        types && std::ranges::find(*types, VideoFrameType::kVideoFrameKey) != types->end();
+                    const bool is_reset =
+                        force_reset_next || !have_encoded_any || dim_changed || mode_changed || explicit_key;
+
+                    /* P0: A forced RESET (PLI / resize / mode switch / overflow) supersedes stale queued frames so
+               H.264 encode order is ALWAYS strictly monotonic (never encodes a deferred MIXED after a newer RESET)! */
+                    if (is_reset && !pending_frames.empty()) {
+                        flushPendingFramesLocked();
+                        base_needs_idr = true;
+                    }
+
+                    last_w = w;
+                    last_h = h;
+                    last_was_bgra = has_bgra;
+                    have_encoded_any = true;
+                    force_reset_next = false;
+                    submit_gen = queue_generation;
+
+                    if (!has_bgra) {
+                        /* P0-1 & P0-2: GPU-only (Windows/macOS NV12 / I420) -> VIDEO_ONLY H.264 (RESET only on frame 1/resize/PLI) */
+                        if (tc_enc)
+                            tc_encoder_reset(tc_enc);
+                        PendingFrame pf;
+                        pf.generation = submit_gen;
+                        pf.rtp_timestamp = frame.rtp_timestamp();
+                        pf.w = w;
+                        pf.h = h;
+                        pf.is_reset = is_reset;
+                        pf.needs_base = true;
+                        pf.base_ready = false;
+                        pf.include_tiles = false;
+                        pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                        pending_frames.push_back(std::move(pf));
+                        need_base_encode = true;
+                        base_key_req = is_reset || base_needs_idr;
+                        base_needs_idr = false;
+                    } else if (is_reset) {
+                        /* Independent RESET: encode H.264 IDR first, then budget-capped TC44 tiles in drainReadyFrames */
+                        PendingFrame pf;
+                        pf.generation = submit_gen;
+                        pf.rtp_timestamp = frame.rtp_timestamp();
+                        pf.w = w;
+                        pf.h = h;
+                        pf.is_reset = true;
+                        pf.needs_base = true;
+                        pf.base_ready = false;
+                        pf.include_tiles = true;
+                        /* Keyframes (RESET) get 8x steady-state per-frame budget (capped at kMaxRtpAccessUnitBytes) */
+                        pf.max_au_budget = std::min<uint32_t>(std::max<uint32_t>(frame_budget * 8u, 128u * 1024u),
+                                                              kMaxRtpAccessUnitBytes);
+                        pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
+                        pf.bgra_stride = bgra.stride;
+                        pending_frames.push_back(std::move(pf));
+                        need_base_encode = true;
+                        base_key_req = true;
+                        base_needs_idr = false;
+                    } else if (!pending_frames.empty()) {
+                        /* P0-1: Earlier async frame(s) are still in-flight -> enqueue BGRA delta behind them!
+                   It will be encoded against the updated tc_enc reference and emitted in strict FIFO order. */
+                        PendingFrame pf;
+                        pf.generation = submit_gen;
+                        pf.rtp_timestamp = frame.rtp_timestamp();
+                        pf.w = w;
+                        pf.h = h;
+                        pf.is_reset = false;
+                        pf.needs_base = false;
+                        pf.base_ready = true;
+                        pf.include_tiles = true;
+                        pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                        pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
+                        pf.bgra_stride = bgra.stride;
+                        pending_frames.push_back(std::move(pf));
+                        return WEBRTC_VIDEO_CODEC_OK;
+                    } else {
+                        /* Delta BGRA frame with empty queue: reserve H.264 headroom before TC44 (P1-1) */
+                        const uint32_t tile_budget = computeDeltaTileBudgetLocked();
+                        if (!ensureTileEncoderLocked(w, h, tile_budget))
+                            return WEBRTC_VIDEO_CODEC_ERROR;
+
+                        size_t tc_written = 0;
+                        tc_frame_stats_t fstats{};
+                        const int rc = tc_encode_frame(tc_enc,
+                                                       bgra.data,
+                                                       bgra.stride,
+                                                       tc_scratch.data(),
+                                                       std::min<size_t>(tc_scratch.size(), tile_budget),
+                                                       &tc_written,
+                                                       &fstats,
+                                                       nullptr);
+                        if (rc == TC_OK && !fstats.bypass_video && fstats.video_rect_tiles == 0) {
+                            /* UI_ONLY with empty queue: emit immediately with zero H.264 overhead! */
+                            emitAccessUnitLocked(frame.rtp_timestamp(),
+                                                 w,
+                                                 h,
+                                                 0u,
+                                                 kHtcBaseNone,
+                                                 nullptr,
+                                                 0u,
+                                                 tc_scratch.data(),
+                                                 static_cast<uint32_t>(tc_written),
+                                                 fstats.ui_444_tiles + fstats.copy_rect_tiles);
+                            return WEBRTC_VIDEO_CODEC_OK;
+                        }
+
+                        /* MIXED or bypass -> encode H.264 base and assemble in drainReadyFrames */
+                        PendingFrame pf;
+                        pf.generation = submit_gen;
+                        pf.rtp_timestamp = frame.rtp_timestamp();
+                        pf.w = w;
+                        pf.h = h;
+                        pf.is_reset = false;
+                        pf.needs_base = true;
+                        pf.base_ready = false;
+                        pf.include_tiles = false;
+                        pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                        if (rc == TC_OK) {
+                            pf.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
+                            pf.pre_encoded_records =
+                                fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                        }
+                        pending_frames.push_back(std::move(pf));
+                        need_base_encode = true;
+                        base_key_req = base_needs_idr;
+                        base_needs_idr = false;
+                    }
+                }
+
+                if (need_base_encode) {
+                    std::vector<VideoFrameType> base_types = {base_key_req ? VideoFrameType::kVideoFrameKey
+                                                                           : VideoFrameType::kVideoFrameDelta};
+                    int32_t rc = WEBRTC_VIDEO_CODEC_OK;
+                    bool submitted = false;
+                    {
+                        std::lock_guard base_lock(base_enc_mtx);
+                        bool still_valid = false;
+                        {
+                            std::lock_guard lock(state_mtx);
+                            still_valid =
+                                !releasing && base_enc && base_initialized &&
+                                std::any_of(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
+                                    return f.generation == submit_gen && f.rtp_timestamp == frame.rtp_timestamp() &&
+                                           f.needs_base && !f.base_ready;
+                                });
+                        }
+                        if (still_valid) {
+                            submitted = true;
+                            rc = base_enc->Encode(frame, &base_types);
+                        }
+                    }
+                    if (submitted && rc != WEBRTC_VIDEO_CODEC_OK) {
+                        std::lock_guard lock(state_mtx);
+                        auto it =
+                            std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
+                                return f.generation == submit_gen && f.rtp_timestamp == frame.rtp_timestamp();
+                            });
+                        if (it != pending_frames.end()) {
+                            pending_frames.erase(it);
+                            force_reset_next = true;
+                            base_needs_idr = true;
+                        }
+                        drainReadyFramesLocked();
+                        return rc;
+                    }
+                }
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            EncoderInfo GetEncoderInfo() const override {
+                EncoderInfo info;
+                info.implementation_name = "HybridTile444";
+                info.is_hardware_accelerated = base_hw_accelerated.load(std::memory_order_acquire);
+                info.supports_native_handle = true;
+                info.has_trusted_rate_controller = false;
+                info.requested_resolution_alignment = 2;
+                return info;
+            }
+        };
+
+        class HybridRtpDecoder final
+            : public VideoDecoder
+            , private DecodedImageCallback {
+            std::unique_ptr<VideoDecoder> base_dec;
+            DecodedImageCallback* sink = nullptr;
+            tc_decoder_t* tc_dec = nullptr;
+            uint32_t cur_w = 0, cur_h = 0;
+            uint32_t cur_epoch = 0;
+            uint32_t last_fid = 0;
+            bool base_configured = false;
+
+            std::vector<uint8_t> decoded_base_bgra;
+            uint32_t decoded_base_w = 0, decoded_base_h = 0;
+
+            int32_t Decoded(VideoFrame& frame) override {
+                Decoded(frame, std::nullopt, std::nullopt);
+                return 0;
+            }
+            void Decoded(VideoFrame& frame, std::optional<int32_t>, std::optional<uint8_t>) override {
+                auto i420 = frame.video_frame_buffer()->ToI420();
+                if (!i420)
+                    return;
+                decoded_base_w = static_cast<uint32_t>(i420->width());
+                decoded_base_h = static_cast<uint32_t>(i420->height());
+                decoded_base_bgra.resize(static_cast<size_t>(decoded_base_w) * decoded_base_h * 4u);
+                libyuv::I420ToARGBMatrix(i420->DataY(),
+                                         i420->StrideY(),
+                                         i420->DataU(),
+                                         i420->StrideU(),
+                                         i420->DataV(),
+                                         i420->StrideV(),
+                                         decoded_base_bgra.data(),
+                                         static_cast<int>(decoded_base_w * 4u),
+                                         &libyuv::kYuvH709Constants,
+                                         static_cast<int>(decoded_base_w),
+                                         static_cast<int>(decoded_base_h));
+            }
+
+            bool ensureTileDecoder(uint32_t w, uint32_t h) {
+                if (tc_dec && cur_w == w && cur_h == h)
+                    return true;
+                tc_decoder_destroy(tc_dec);
+                tc_dec = tc_decoder_create(w, h);
+                if (!tc_dec)
+                    return false;
+                cur_w = w;
+                cur_h = h;
+                return true;
+            }
+
+        public:
+            explicit HybridRtpDecoder(std::unique_ptr<VideoDecoder> h264)
+                : base_dec(std::move(h264)) {}
+
+            ~HybridRtpDecoder() override { tc_decoder_destroy(tc_dec); }
+
+            bool Configure(const Settings& settings) override {
+                if (!base_dec)
+                    return false;
+                Settings h264_s = settings;
+                h264_s.set_codec_type(kVideoCodecH264);
+                base_configured = base_dec->Configure(h264_s);
+                if (!base_configured)
+                    return false;
+                base_dec->RegisterDecodeCompleteCallback(this);
+                cur_epoch = 0;
+                last_fid = 0;
+                return true;
+            }
+
+            int32_t RegisterDecodeCompleteCallback(DecodedImageCallback* callback) override {
+                sink = callback;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            int32_t Release() override {
+                if (base_dec && base_configured) {
+                    base_dec->RegisterDecodeCompleteCallback(nullptr);
+                    base_dec->Release();
+                    base_configured = false;
+                }
+                tc_decoder_destroy(tc_dec);
+                tc_dec = nullptr;
+                cur_w = cur_h = 0;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            int32_t Decode(const EncodedImage& image, int64_t render_time_ms) override {
+                if (!sink || image.size() < kHtcHeaderSize || image.size() > kMaxRtpAccessUnitBytes)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+
+                const uint8_t* p = image.data();
+                if (get_u32(p + 0) != kHtcMagic || p[4] != kHtcVersion)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+
+                const uint8_t flags = p[5];
+                const uint8_t base_codec = p[6];
+                const uint8_t tile_log2 = p[7];
+                const uint32_t w = get_u16(p + 8);
+                const uint32_t h = get_u16(p + 10);
+                const uint32_t ep = get_u32(p + 12);
+                const uint32_t fid = get_u32(p + 16);
+                const uint32_t ref_id = get_u32(p + 20);
+                const uint32_t base_bytes = get_u32(p + 24);
+                const uint32_t tile_bytes = get_u32(p + 28);
+                const uint32_t rec_count = get_u32(p + 32);
+
+                /* Strict HTC2 header validation (P1) */
+                if ((flags & ~kHtcValidFlags) != 0 || tile_log2 != 6u)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (w == 0 || h == 0 || w > 8192 || h > 8192)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (kHtcHeaderSize + static_cast<size_t>(base_bytes) + static_cast<size_t>(tile_bytes) != image.size())
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                const bool has_base_flag = (flags & kHtcFlagBase) != 0;
+                if (has_base_flag != (base_bytes > 0))
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (has_base_flag && base_codec != kHtcBaseH264)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (!has_base_flag && ((flags & kHtcFlagBaseKey) != 0 || base_codec != kHtcBaseNone))
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                const uint32_t total_tiles = tc_tile_cols(w) * tc_tile_rows(h);
+                if (rec_count > total_tiles)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                /* P1-3: Validate record_count against TC44 tile payload header */
+                if (tile_bytes == 0) {
+                    if (rec_count != 0)
+                        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                } else {
+                    if (tile_bytes < 24u)
+                        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                    const uint8_t* tc_hdr = p + kHtcHeaderSize + base_bytes;
+                    if (get_u32(tc_hdr + 0) != TC_MAGIC)
+                        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                    if (get_u32(tc_hdr + 12) != rec_count)
+                        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                }
+
+                const bool is_reset = (flags & kHtcFlagReset) != 0;
+                /* P1-3: RESET with H.264 base MUST carry BASE_KEY; fid MUST be strictly monotonic (+1) */
+                if (is_reset && has_base_flag && (flags & kHtcFlagBaseKey) == 0)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (fid == 0)
+                    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                if (is_reset) {
+                    if (ref_id != 0 || fid != 1u)
+                        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+                } else if (ep != cur_epoch || ref_id != last_fid || fid != last_fid + 1u) {
+                    /* Delta chain or monotonic frame_id broken -> trigger standard WebRTC RTCP PLI! */
+                    return WEBRTC_VIDEO_CODEC_ERROR;
+                }
+
+                if (!ensureTileDecoder(w, h))
+                    return WEBRTC_VIDEO_CODEC_MEMORY;
+                if (is_reset)
+                    tc_decoder_reset(tc_dec);
+
+                bool have_base = false;
+                if (has_base_flag && base_dec && base_configured) {
+                    decoded_base_w = decoded_base_h = 0;
+                    EncodedImage base_img;
+                    std::vector<uint8_t> bcopy(p + kHtcHeaderSize, p + kHtcHeaderSize + base_bytes);
+                    base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(bcopy)));
+                    base_img.SetRtpTimestamp(image.RtpTimestamp());
+                    base_img._encodedWidth = w;
+                    base_img._encodedHeight = h;
+                    base_img._frameType =
+                        (flags & kHtcFlagBaseKey) ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
+                    if (base_dec->Decode(base_img, render_time_ms) == WEBRTC_VIDEO_CODEC_OK && decoded_base_w == w &&
+                        decoded_base_h == h) {
+                        have_base = true;
+                    }
+                }
+
+                auto out_pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(w) * h * 4u);
+                if (tile_bytes > 0) {
+                    const uint8_t* tc_ptr = p + kHtcHeaderSize + base_bytes;
+                    const int rc =
+                        have_base ? tc_composite_over_base(tc_dec,
+                                                           tc_ptr,
+                                                           tile_bytes,
+                                                           decoded_base_bgra.data(),
+                                                           w * 4u,
+                                                           out_pixels->data(),
+                                                           w * 4u,
+                                                           nullptr)
+                                  : tc_decode_frame(tc_dec, tc_ptr, tile_bytes, out_pixels->data(), w * 4u, nullptr);
+                    if (rc != TC_OK)
+                        return WEBRTC_VIDEO_CODEC_ERROR; /* Triggers PLI */
+                } else if (have_base) {
+                    std::memcpy(out_pixels->data(), decoded_base_bgra.data(), out_pixels->size());
+                } else {
+                    return WEBRTC_VIDEO_CODEC_ERROR;
+                }
+
+                cur_epoch = ep;
+                last_fid = fid;
+
+                auto frame = VideoFrame::Builder()
+                                 .set_video_frame_buffer(makeBgraFrameBuffer(std::move(out_pixels), w, h, w * 4u))
+                                 .set_rtp_timestamp(image.RtpTimestamp())
+                                 .set_ntp_time_ms(image.ntp_time_ms_)
+                                 .build();
+                sink->Decoded(frame, std::nullopt, std::nullopt);
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            DecoderInfo GetDecoderInfo() const override { return {"HybridTile444", false}; }
+            const char* ImplementationName() const override { return "HybridTile444"; }
+        };
+
+    } // namespace
+
+    webrtc::scoped_refptr<webrtc::VideoFrameBuffer>
+    makeBgraFrameBuffer(std::shared_ptr<const std::vector<uint8_t>> pixels,
+                        uint32_t width,
+                        uint32_t height,
+                        uint32_t stride) {
+        if (!pixels || width == 0 || height == 0 || width > 16384 || height > 16384 || stride < width * 4u)
+            return nullptr;
+        if (pixels->size() < static_cast<size_t>(stride) * height)
+            return nullptr;
+        return webrtc::make_ref_counted<BgraBuffer>(std::move(pixels), width, height, stride);
+    }
+
+    bool getBgraFrameView(const webrtc::VideoFrameBuffer& buffer, BgraFrameView& out) {
+        if (buffer.type() != webrtc::VideoFrameBuffer::Type::kNative ||
+            buffer.storage_representation() != "screen-bgra") {
+            return false;
+        }
+        const auto& b = static_cast<const BgraBuffer&>(buffer);
+        out.data = b.pixels->data();
+        out.stride = b.stride;
+        out.width = b.w;
+        out.height = b.h;
+        return true;
+    }
+
+    std::unique_ptr<webrtc::VideoEncoder>
+    createHybridRtpEncoder(std::unique_ptr<webrtc::VideoEncoder> baseH264Encoder) {
+        return std::make_unique<HybridRtpEncoder>(std::move(baseH264Encoder));
+    }
+
+    std::unique_ptr<webrtc::VideoDecoder>
+    createHybridRtpDecoder(std::unique_ptr<webrtc::VideoDecoder> baseH264Decoder) {
+        return std::make_unique<HybridRtpDecoder>(std::move(baseH264Decoder));
+    }
+
+} // namespace rdp

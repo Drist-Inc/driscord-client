@@ -1,6 +1,7 @@
 #include "media/video/codecs/hardware_encoding.hpp"
 #include "media/media_config.hpp"
 #include "media/video/codecs/device_discovery.hpp"
+#include "media/video/codecs/factory.hpp"
 #include "rtc_base/logging.h"
 #include "utils/log.hpp"
 
@@ -293,6 +294,13 @@ namespace driscord::media::detail {
         }
         LOG_ERROR() << "screen_codec: invalid encoding mode";
         return VideoCodec::Av1;
+    }
+    bool HardwareEncoding::supports_hybrid_tile() const {
+#if defined(__ANDROID__)
+        return false;
+#else
+        return software_h264_ && builtin_decodes_h264();
+#endif
     }
     void HardwareEncoding::set_render_adapter(int64_t luid) {
         {

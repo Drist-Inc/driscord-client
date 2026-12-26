@@ -4,9 +4,11 @@
 #include "media/audio/microphone/echo_reference.hpp"
 #include "media/audio/microphone/processor.hpp"
 #include "media/video/codecs/factory.hpp"
+#include "media/video/codecs/hardware_encoding.hpp"
 #include "media/video/screen/video_source.hpp"
 #include "utils/log.hpp"
 
+#include "absl/strings/match.h"
 #include "api/transport/bitrate_settings.h"
 #include "api/video_codecs/video_encoder_factory.h"
 #include "api/video_track_source_proxy_factory.h"
@@ -234,11 +236,23 @@ namespace driscord::media {
     }
 
     std::vector<LiveKitClient::Impl::Publications::PendingRequest>
-    LiveKitClient::Impl::Publications::take_pending_requests() {
+    LiveKitClient::Impl::Publications::take_pending_requests(WebRtcRuntime::Impl& runtime,
+                                                             bool server_supports_hybrid_tile) {
         std::vector<PendingRequest> requests;
         for (auto& [cid, publication] : entries_) {
             if (publication.state != PublicationState::Queued || !resolve_dimensions(publication))
                 continue;
+            if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::HybridTile &&
+                publication.primary_cid.empty() &&
+                (!server_supports_hybrid_tile || !runtime.hardware_video->supports_hybrid_tile())) {
+                const auto fallback = runtime.hardware_video->screen_codec();
+                LOG_INFO() << "LiveKit: HYBRIDTILE1 unavailable (server=" << server_supports_hybrid_tile
+                           << " local=" << runtime.hardware_video->supports_hybrid_tile() << "), falling back to "
+                           << detail::publication_codec(publication.source, fallback);
+                publication.codec = fallback;
+                publication.fallback_attempted = true;
+                update_capture_diagnostics(true);
+            }
             livekit::SignalRequest request;
             if (!publication.primary_cid.empty()) {
                 const auto primary = entries_.find(publication.primary_cid);
@@ -284,8 +298,11 @@ namespace driscord::media {
                 const auto& pub = entry.second;
                 return pub.source == livekit::SCREEN_SHARE && pub.primary_cid.empty() && pub.video_source == source;
             });
-            if (!has_primary)
-                static_cast<detail::DesktopVideoSource*>(source.get())->clear_diagnostic_dynacast(owner);
+            if (!has_primary) {
+                auto* desktop = static_cast<detail::DesktopVideoSource*>(source.get());
+                desktop->clear_diagnostic_dynacast(owner);
+                desktop->clear_prefer_bgra(owner);
+            }
         }
     } // namespace
 
@@ -300,7 +317,8 @@ namespace driscord::media {
     }
 
     void LiveKitClient::Impl::Publications::request_backup(Publication& publication, WebRtcRuntime::Impl& runtime) {
-        if (publication.source != livekit::SCREEN_SHARE || publication.codec != VideoCodec::Av1 ||
+        if (publication.source != livekit::SCREEN_SHARE ||
+            (publication.codec != VideoCodec::Av1 && publication.codec != VideoCodec::HybridTile) ||
             !publication.primary_cid.empty() || publication.state != PublicationState::Published ||
             !detail::builtin_offers_h264())
             return;
@@ -352,8 +370,13 @@ namespace driscord::media {
         }
         publication.transceiver = result.MoveValue();
         if (detail::publication_policy(publication.source)->type == livekit::VIDEO) {
-            const std::array codecs{detail::publication_codec(publication.source, publication.codec)};
-            detail::prefer_codecs(*runtime.factory, *publication.transceiver, codecs, "LiveKit");
+            if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::HybridTile) {
+                const std::array<std::string_view, 2> codecs{"HYBRIDTILE1", "H264"};
+                detail::prefer_codecs(*runtime.factory, *publication.transceiver, codecs, "LiveKit");
+            } else {
+                const std::array codecs{detail::publication_codec(publication.source, publication.codec)};
+                detail::prefer_codecs(*runtime.factory, *publication.transceiver, codecs, "LiveKit");
+            }
             apply_video_bitrates();
         }
         return true;
@@ -372,6 +395,38 @@ namespace driscord::media {
         publication.info = response.track();
         LOG_INFO() << "Media publication event=acknowledged call_id=" << call_id_ << " cid=" << publication.cid
                    << " publication=" << publication.info.sid();
+        if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::HybridTile &&
+            publication.primary_cid.empty() && publication.state != PublicationState::Cancelled &&
+            !publication.fallback_attempted) {
+            const auto is_hybrid_mime = [](std::string_view mime) {
+                return absl::EqualsIgnoreCase(mime, "video/HYBRIDTILE1");
+            };
+            const bool codecs_present = !response.track().codecs().empty();
+            const bool has_hybrid =
+                codecs_present && std::ranges::any_of(response.track().codecs(), [&](const auto& codec) {
+                    return is_hybrid_mime(codec.mime_type());
+                });
+            const bool mime_rejected = !codecs_present && !response.track().mime_type().empty() &&
+                                       !is_hybrid_mime(response.track().mime_type());
+            if ((codecs_present && !has_hybrid) || mime_rejected) {
+                PublishedResult fallback;
+                if (retry_hybrid_tile_fallback(publication,
+                                               runtime,
+                                               pc,
+                                               fallback.negotiate,
+                                               fallback.update_readiness)) {
+                    fallback.send_more = true;
+                    return fallback;
+                }
+                const auto stop = fail(cid, "LiveKit HYBRIDTILE1 rejected and fallback failed: " + cid, runtime, pc);
+                PublishedResult failed;
+                failed.negotiate = stop.negotiate;
+                failed.send_more = stop.send_more;
+                failed.update_readiness = stop.update_readiness;
+                failed.rejoin_reason = stop.rejoin_reason;
+                return failed;
+            }
+        }
         if (!publication.primary_cid.empty()) {
             if (const auto primary = entries_.find(publication.primary_cid); primary != entries_.end()) {
                 primary->second.info = response.track();
@@ -382,10 +437,11 @@ namespace driscord::media {
         if (publication.source == livekit::SCREEN_SHARE && publication.state != PublicationState::Cancelled &&
             !apply_video_bitrates(&publication, &init.send_encodings)) {
             if (++publication.budget_retries >= 3) {
-                const auto stop = fail(cid, "LiveKit screen bitrate budget unavailable: " + cid, pc);
+                const auto stop = fail(cid, "LiveKit screen bitrate budget unavailable: " + cid, runtime, pc);
                 apply_video_bitrates();
                 PublishedResult failed;
                 failed.negotiate = stop.negotiate;
+                failed.send_more = stop.send_more;
                 failed.update_readiness = stop.update_readiness;
                 failed.rejoin_reason = stop.rejoin_reason;
                 return failed;
@@ -395,9 +451,10 @@ namespace driscord::media {
             return retry;
         }
         if (!pc || !add_transceiver(publication, init, runtime, *pc)) {
-            const auto stop = fail(cid, "LiveKit transceiver creation failed: " + cid, pc);
+            const auto stop = fail(cid, "LiveKit transceiver creation failed: " + cid, runtime, pc);
             PublishedResult failed;
             failed.negotiate = stop.negotiate;
+            failed.send_more = stop.send_more;
             failed.update_readiness = stop.update_readiness;
             failed.rejoin_reason = stop.rejoin_reason;
             return failed;
@@ -425,14 +482,15 @@ namespace driscord::media {
     void LiveKitClient::Impl::Publications::stop_publication(Publication& publication,
                                                              webrtc::PeerConnectionInterface* pc,
                                                              bool& needs_negotiate,
-                                                             bool& needs_readiness) {
+                                                             bool& needs_readiness,
+                                                             bool notify_stopped) {
         if (publication.state == PublicationState::Removing)
             return;
         const bool first_stop = publication.state != PublicationState::Cancelled;
         if (first_stop && publication.primary_cid.empty()) {
             for (auto& [cid, backup] : entries_) {
                 if (backup.primary_cid == publication.cid)
-                    stop_publication(backup, pc, needs_negotiate, needs_readiness);
+                    stop_publication(backup, pc, needs_negotiate, needs_readiness, notify_stopped);
             }
         }
         if (first_stop) {
@@ -441,7 +499,7 @@ namespace driscord::media {
             LOG_INFO() << "Media publication event=stop call_id=" << call_id_ << " cid=" << publication.cid
                        << " publication=" << publication.info.sid();
             update_capture_diagnostics(true);
-            if (publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty())
+            if (notify_stopped && publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty())
                 notify(callbacks_.on_screen_share_stopped);
             if (publication.source == livekit::MICROPHONE ||
                 (publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty())) {
@@ -468,9 +526,42 @@ namespace driscord::media {
         }
     }
 
+    bool LiveKitClient::Impl::Publications::retry_hybrid_tile_fallback(Publication& publication,
+                                                                       WebRtcRuntime::Impl& runtime,
+                                                                       webrtc::PeerConnectionInterface* pc,
+                                                                       bool& needs_negotiate,
+                                                                       bool& needs_readiness) {
+        if (publication.source != livekit::SCREEN_SHARE || publication.codec != VideoCodec::HybridTile ||
+            !publication.primary_cid.empty() || publication.fallback_attempted)
+            return false;
+        publication.fallback_attempted = true;
+        const auto fallback_codec = runtime.hardware_video->screen_codec();
+        Publication replacement;
+        replacement.source = publication.source;
+        replacement.cid = next_publication_cid();
+        replacement.width = publication.width;
+        replacement.height = publication.height;
+        replacement.max_fps = publication.max_fps;
+        replacement.codec = fallback_codec;
+        replacement.video_source = publication.video_source;
+        replacement.fallback_attempted = true;
+        if (!create_track(replacement, runtime))
+            return false;
+        LOG_WARNING() << "LiveKit: HYBRIDTILE1 rejected for cid=" << publication.cid
+                      << ", retrying once with codec=" << detail::publication_codec(replacement.source, fallback_codec)
+                      << " cid=" << replacement.cid;
+        const std::string old_cid = publication.cid;
+        stop_publication(publication, pc, needs_negotiate, needs_readiness, /*notify_stopped=*/false);
+        if (!publication.transceiver && !publication.ack_pending)
+            entries_.erase(old_cid);
+        entries_.emplace(replacement.cid, std::move(replacement));
+        return true;
+    }
+
     LiveKitClient::Impl::Publications::StopResult
     LiveKitClient::Impl::Publications::fail(const std::string& cid,
                                             std::string reason,
+                                            WebRtcRuntime::Impl& runtime,
                                             webrtc::PeerConnectionInterface* pc) {
         const auto it = entries_.find(cid);
         if (it == entries_.end())
@@ -480,6 +571,11 @@ namespace driscord::media {
         const bool primary = it->second.primary_cid.empty();
         it->second.ack_pending = false;
         StopResult result;
+        if (!was_cancelled &&
+            retry_hybrid_tile_fallback(it->second, runtime, pc, result.negotiate, result.update_readiness)) {
+            result.send_more = true;
+            return result;
+        }
         if (was_cancelled && !it->second.transceiver) {
             const auto screen_source = it->second.source == livekit::SCREEN_SHARE ? it->second.video_source : nullptr;
             entries_.erase(it);
@@ -639,10 +735,20 @@ namespace driscord::media {
                     const auto parameters = candidate.transceiver->sender()->GetParameters();
                     return std::ranges::any_of(parameters.encodings, &webrtc::RtpEncodingParameters::active);
                 });
-            if (!active_client)
+            const bool wants_bgra = active_client && std::ranges::any_of(entries_, [&](const auto& entry) {
+                                        const auto& candidate = entry.second;
+                                        return candidate.live() && candidate.source == livekit::SCREEN_SHARE &&
+                                               candidate.codec == VideoCodec::HybridTile &&
+                                               candidate.video_source == publication.video_source;
+                                    });
+            if (!active_client) {
                 source->clear_diagnostic_dynacast(this);
-            else if (publication.transceiver)
-                source->set_diagnostic_dynacast(active, this);
+                source->clear_prefer_bgra(this);
+            } else {
+                source->set_prefer_bgra(wants_bgra, this);
+                if (publication.transceiver)
+                    source->set_diagnostic_dynacast(active, this);
+            }
         }
     }
 
@@ -666,7 +772,7 @@ namespace driscord::media {
             if (publication.codec == VideoCodec::H264)
                 group.h264 = &encodings.front();
             else
-                group.av1 = &encodings.front();
+                group.primary = &encodings.front();
         };
         for (auto& [cid, publication] : entries_) {
             const auto* policy = detail::publication_policy(publication.source);
@@ -846,8 +952,11 @@ namespace driscord::media {
                 screens.push_back(publication.video_source);
         }
         entries_.clear();
-        for (const auto& screen : screens)
-            static_cast<detail::DesktopVideoSource*>(screen.get())->clear_diagnostic_dynacast(this);
+        for (const auto& screen : screens) {
+            auto* desktop = static_cast<detail::DesktopVideoSource*>(screen.get());
+            desktop->clear_diagnostic_dynacast(this);
+            desktop->clear_prefer_bgra(this);
+        }
     }
 
     std::optional<unsigned> LiveKitClient::Impl::Publications::begin_offer() {
@@ -879,7 +988,9 @@ namespace driscord::media {
         return negotiation_.answer_applied(serial);
     }
 
-    bool LiveKitClient::Impl::Publications::finish_answer(webrtc::PeerConnectionInterface* pc) {
+    LiveKitClient::Impl::Publications::AnswerFinishResult
+    LiveKitClient::Impl::Publications::finish_answer(WebRtcRuntime::Impl& runtime,
+                                                     webrtc::PeerConnectionInterface* pc) {
         std::vector<webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface>> removed_screens;
         std::erase_if(entries_, [this, &removed_screens](const auto& entry) {
             const auto& publication = entry.second;
@@ -892,15 +1003,39 @@ namespace driscord::media {
             return erase;
         });
         for (const auto& removed : removed_screens) release_screen_demand_if_unused(this, entries_, removed);
-        bool needs_negotiate = false;
+        AnswerFinishResult result;
         bool unused_readiness = false;
         for (auto& [cid, publication] : entries_) {
             if (publication.state == PublicationState::Cancelled && publication.transceiver)
-                stop_publication(publication, pc, needs_negotiate, unused_readiness);
+                stop_publication(publication, pc, result.negotiate, unused_readiness);
+        }
+        std::vector<std::string> rejected_hybrid;
+        for (const auto& [cid, publication] : entries_) {
+            if (publication.source != livekit::SCREEN_SHARE || publication.codec != VideoCodec::HybridTile ||
+                !publication.primary_cid.empty() || publication.fallback_attempted ||
+                publication.state != PublicationState::Published || !publication.transceiver ||
+                !negotiation_.acknowledged(publication.offer))
+                continue;
+            const auto params = publication.transceiver->sender()->GetParameters();
+            if (params.codecs.empty() || !absl::EqualsIgnoreCase(params.codecs.front().name, "HYBRIDTILE1")) {
+                rejected_hybrid.push_back(cid);
+            }
+        }
+        for (const auto& cid : rejected_hybrid) {
+            if (const auto it = entries_.find(cid); it != entries_.end()) {
+                if (retry_hybrid_tile_fallback(it->second, runtime, pc, result.negotiate, unused_readiness)) {
+                    result.send_more = true;
+                } else {
+                    const auto stop =
+                        fail(cid, "LiveKit HYBRIDTILE1 SDP rejected and fallback failed: " + cid, runtime, pc);
+                    result.negotiate |= stop.negotiate;
+                    result.send_more |= stop.send_more;
+                }
+            }
         }
         apply_video_bitrates();
         update_publisher_bitrate(pc);
-        return needs_negotiate;
+        return result;
     }
 
     bool LiveKitClient::Impl::Publications::offer_pending(unsigned serial) const {
@@ -1067,13 +1202,15 @@ namespace driscord::media {
     }
 
     void LiveKitClient::Impl::publication_failed(const std::string& cid, std::string reason) {
-        auto result = publications.fail(cid, std::move(reason), publisher_pc());
+        auto result = publications.fail(cid, std::move(reason), *runtime, publisher_pc());
         if (result.rejoin_reason) {
             request_rejoin(std::move(*result.rejoin_reason));
             return;
         }
         if (result.negotiate)
             negotiate();
+        if (result.send_more)
+            send_publications();
         if (result.update_readiness)
             update_readiness();
     }
@@ -1089,7 +1226,8 @@ namespace driscord::media {
     void LiveKitClient::Impl::send_publications() {
         if (state != State::Joined)
             return;
-        for (auto& pending : publications.take_pending_requests()) {
+        const bool server_hybrid = server_supports_publish_codec("video/hybridtile1");
+        for (auto& pending : publications.take_pending_requests(*runtime, server_hybrid)) {
             auto cid = std::move(pending.cid);
             signal.send(std::move(pending.request));
             after(livekit_config::kPublishTimeout, [this, cid = std::move(cid)] {

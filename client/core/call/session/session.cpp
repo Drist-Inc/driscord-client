@@ -1421,7 +1421,7 @@ namespace driscord::call {
     }
     void Session::Impl::publish_screen(Client& target) {
         if (context->sharing().active())
-            target.publish_screen(context->sharing().capture(), context->runtime().screen_codec());
+            target.publish_screen(context->sharing().capture(), media::VideoCodec::HybridTile);
         else
             target.unpublish(livekit::SCREEN_SHARE);
         if (context->sharing().outgoing() == media::ScreenSharing::Outgoing::ScreenWithAudio)

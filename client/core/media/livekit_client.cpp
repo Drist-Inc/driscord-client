@@ -6,6 +6,7 @@
 #include "media/video/camera/capture.hpp"
 #include "media/video/camera/video_source.hpp"
 #include "media/video/codecs/factory.hpp"
+#include "media/video/codecs/hardware_encoding.hpp"
 #include "media/video/screen/capture.hpp"
 #include "media/video/screen/playout.hpp"
 #include "media/video/screen/video_source.hpp"
@@ -244,6 +245,7 @@ namespace driscord::media {
             LOG_ERROR() << "LiveKit connect on a client in state " << static_cast<int>(state);
             return;
         }
+        enabled_publish_codecs.clear();
         loopback = loopback_endpoint(url_value);
         LOG_INFO() << "Media session event=connect_begin instance=" << this << " mode=" << mode_label(mode);
         state = State::Joining;
@@ -301,6 +303,7 @@ namespace driscord::media {
         ++subscriber_generation;
         reset_subscriber_negotiation();
         voice_server_region.clear();
+        enabled_publish_codecs.clear();
         publications.update_capture_diagnostics(false);
         if (mode == Mode::Call && opened) {
             runtime->session_closed();
@@ -426,9 +429,22 @@ namespace driscord::media {
         return true;
     }
 
+    bool LiveKitClient::Impl::server_supports_publish_codec(std::string_view mime) const {
+        std::string lower(mime);
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        return enabled_publish_codecs.contains(lower);
+    }
+
     void LiveKitClient::Impl::joined(const livekit::JoinResponse& response) {
         if (state != State::Joining) {
             return;
+        }
+        enabled_publish_codecs.clear();
+        for (const auto& codec : response.enabled_publish_codecs()) {
+            std::string mime = codec.mime();
+            std::ranges::transform(mime, mime.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (!mime.empty())
+                enabled_publish_codecs.insert(std::move(mime));
         }
         participant_sid = response.participant().sid();
         publications.set_call_id(participant_sid);
@@ -696,9 +712,12 @@ namespace driscord::media {
         for (const auto& candidate : std::exchange(peer.candidates, {})) {
             trickle(candidate);
         }
-        const bool removed_needs_negotiate = publications.finish_answer(peer.core->current_pc().get());
-        if (answer == detail::PublisherNegotiation::AnswerResult::NegotiateAgain || removed_needs_negotiate) {
+        const auto finished = publications.finish_answer(*runtime, peer.core->current_pc().get());
+        if (answer == detail::PublisherNegotiation::AnswerResult::NegotiateAgain || finished.negotiate) {
             negotiate();
+        }
+        if (finished.send_more) {
+            send_publications();
         }
         update_readiness();
     }
@@ -747,9 +766,11 @@ namespace driscord::media {
 
     void LiveKitClient::Impl::prefer_receive_codecs() {
         runtime->ensure_peer_connection_factory();
-        const bool prefer_h264 = runtime->preferred_receive_codec
-                                     ? *runtime->preferred_receive_codec == VideoCodec::H264
-                                     : detail::prefers_h264_receive(*runtime->hardware_video);
+        const bool force_h264 =
+            runtime->preferred_receive_codec && *runtime->preferred_receive_codec == VideoCodec::H264;
+        const bool prefer_h264 =
+            force_h264 || (!runtime->preferred_receive_codec && detail::prefers_h264_receive(*runtime->hardware_video));
+        const bool can_hybrid_tile = runtime->hardware_video->supports_hybrid_tile();
         const auto capabilities = runtime->factory->GetRtpReceiverCapabilities(webrtc::MediaType::VIDEO).codecs;
         for (const auto& transceiver : peers[livekit::SUBSCRIBER].core->current_pc()->GetTransceivers()) {
             if (transceiver->media_type() != webrtc::MediaType::VIDEO)
@@ -765,13 +786,18 @@ namespace driscord::media {
                        });
             };
             std::vector<webrtc::RtpCodecCapability> codecs;
-            if (prefer_h264 && advertises("video/AV1") && advertises("video/H264")) {
+            if ((force_h264 || (prefer_h264 && advertises("video/AV1"))) && advertises("video/H264")) {
                 codecs = capabilities;
                 std::erase_if(codecs, [](const auto& codec) {
                     return codec.name != "H264" && codec.name != "rtx" && codec.name != "red" &&
                            codec.name != "ulpfec" && codec.name != "flexfec-03";
                 });
                 codecs = detail::order_video_codecs(std::move(codecs), std::array<std::string_view, 1>{"H264"});
+            } else if (!force_h264 && can_hybrid_tile && advertises("video/HYBRIDTILE1")) {
+                codecs =
+                    detail::order_video_codecs(capabilities, std::array<std::string_view, 2>{"HYBRIDTILE1", "H264"});
+            } else {
+                codecs = detail::order_video_codecs(capabilities, {});
             }
             if (const auto failure = transceiver->SetCodecPreferences(codecs); !failure.ok())
                 error(detail::rtc_error_message("LiveKit receive codec preference", failure));

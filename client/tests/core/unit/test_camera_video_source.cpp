@@ -1086,6 +1086,7 @@ namespace {
         public:
             void OnFrame(const webrtc::VideoFrame& frame) override {
                 const auto* i420 = frame.video_frame_buffer()->GetI420();
+                ASSERT_NE(i420, nullptr);
                 data.push_back(i420->DataY());
                 width = i420->width();
             }
@@ -1106,6 +1107,38 @@ namespace {
         EXPECT_LT(sink.width, 2560);
         std::sort(sink.data.begin(), sink.data.end());
         EXPECT_LE(std::unique(sink.data.begin(), sink.data.end()) - sink.data.begin(), 2);
+    }
+
+    TEST(ScreenPreview, PreferBgraEmitsNativeScreenBgraAndPreservesAcrossScale) {
+        class BgraSink final : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
+        public:
+            void OnFrame(const webrtc::VideoFrame& frame) override {
+                const auto buffer = frame.video_frame_buffer();
+                EXPECT_EQ(buffer->type(), webrtc::VideoFrameBuffer::Type::kNative);
+                EXPECT_EQ(buffer->storage_representation(), "screen-bgra");
+                auto i420 = buffer->ToI420();
+                ASSERT_NE(i420, nullptr);
+                width = buffer->width();
+                ++frames;
+            }
+            int frames = 0;
+            int width = 0;
+        } sink;
+        auto source = webrtc::make_ref_counted<DesktopVideoSource>([](std::string) {}, [] {});
+        const int owner = 0;
+        source->set_prefer_bgra(true, &owner);
+        auto* track_source = static_cast<webrtc::VideoTrackSourceInterface*>(source.get());
+        webrtc::VideoSinkWants wants;
+        wants.max_pixel_count = 1280 * 720;
+        track_source->AddOrUpdateSink(&sink, wants);
+        const std::vector<uint8_t> pixels(2560u * 1440u * 4u, 91);
+        for (int i = 0; i < 4; ++i) {
+            ASSERT_TRUE(source->submit_bgra(pixels, 2560, 1440, 2560 * 4, 1'000'000 + i * 100'000));
+        }
+        source->clear_prefer_bgra(&owner);
+        track_source->RemoveSink(&sink);
+        EXPECT_EQ(sink.frames, 4);
+        EXPECT_LT(sink.width, 2560);
     }
 
     class PreviewClock final : public webrtc::ClockInterface {

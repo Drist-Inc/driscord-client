@@ -145,7 +145,10 @@ namespace {
         hardware->set_encoder("auto");
         auto factory = create_video_decoder_factory(hardware);
         auto builtin = webrtc::CreateBuiltinVideoDecoderFactory();
-        EXPECT_EQ(factory->GetSupportedFormats(), builtin->GetSupportedFormats());
+        auto expected_formats = builtin->GetSupportedFormats();
+        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
+            expected_formats.emplace_back("HYBRIDTILE1");
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
         const webrtc::SdpVideoFormat av1("AV1");
         EXPECT_FALSE(factory->QueryCodecSupport(av1, false, std::nullopt).is_power_efficient);
         auto decoder = factory->Create(webrtc::CreateEnvironment(), av1);
@@ -188,7 +191,10 @@ namespace {
         EXPECT_FALSE(prefers_h264_receive(*hardware));
         auto factory = create_video_decoder_factory(hardware);
         auto builtin = webrtc::CreateBuiltinVideoDecoderFactory();
-        EXPECT_EQ(factory->GetSupportedFormats(), builtin->GetSupportedFormats());
+        auto expected_formats = builtin->GetSupportedFormats();
+        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
+            expected_formats.emplace_back("HYBRIDTILE1");
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
         const webrtc::SdpVideoFormat av1("AV1");
         const auto support = factory->QueryCodecSupport(av1, false, std::nullopt);
         EXPECT_TRUE(support.is_supported);

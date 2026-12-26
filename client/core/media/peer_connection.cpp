@@ -1,6 +1,7 @@
 #include "media/peer_connection.hpp"
 #include "media/stats_parse.hpp"
 
+#include "absl/strings/match.h"
 #include "api/jsep.h"
 #include "api/make_ref_counted.h"
 #include "api/set_local_description_observer_interface.h"
@@ -432,14 +433,21 @@ namespace driscord::media::detail {
 
     std::vector<webrtc::RtpCodecCapability> order_video_codecs(std::vector<webrtc::RtpCodecCapability> codecs,
                                                                std::span<const std::string_view> names) {
+        const bool allow_hybrid_tile = std::ranges::any_of(names, [](std::string_view name) {
+            return absl::EqualsIgnoreCase(name, "HYBRIDTILE1");
+        });
         std::set<int> dropped;
         for (const auto& codec : codecs) {
-            if (h264_mode_zero(codec) && codec.preferred_payload_type) {
+            const bool drop_hybrid = !allow_hybrid_tile && absl::EqualsIgnoreCase(codec.name, "HYBRIDTILE1");
+            if ((h264_mode_zero(codec) || drop_hybrid) && codec.preferred_payload_type) {
                 dropped.insert(*codec.preferred_payload_type);
             }
         }
         std::erase_if(codecs, [&](const webrtc::RtpCodecCapability& codec) {
             if (h264_mode_zero(codec)) {
+                return true;
+            }
+            if (!allow_hybrid_tile && absl::EqualsIgnoreCase(codec.name, "HYBRIDTILE1")) {
                 return true;
             }
             if (codec.name != "rtx") {

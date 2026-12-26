@@ -389,6 +389,8 @@ namespace driscord::media {
                     return "AV1";
                 case VideoCodec::H264:
                     return "H264";
+                case VideoCodec::HybridTile:
+                    return "HYBRIDTILE1";
             }
             LOG_ERROR() << "Benchmark: no codec " << static_cast<int>(codec);
             return "AV1";
