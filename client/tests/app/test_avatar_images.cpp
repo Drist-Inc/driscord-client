@@ -2,16 +2,19 @@
 #include "storage/EncryptedCache.h"
 
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QQuickTextureFactory>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <array>
 #include <cstring>
 #include <optional>
 
@@ -511,6 +514,144 @@ private slots:
             QVERIFY2(!resp->errorString().isEmpty(), qPrintable(suffix));
         }
         QVERIFY(network.requests.isEmpty());
+    }
+
+    void concurrentRequestsShareDecodedAvatar() {
+        QImage source(1024, 1024, QImage::Format_RGB32);
+        source.fill(Qt::red);
+        QBuffer png;
+        QVERIFY(png.open(QIODevice::WriteOnly));
+        QVERIFY(source.save(&png, "PNG"));
+
+        MemoryNetwork network;
+        network.bodies.append(png.data());
+        AvatarImages images(nullptr, &network);
+        AvatarImageProvider provider(&images);
+        const auto url = QStringLiteral("https://example.test/concurrent.png");
+        const auto id = images.source(url, "0", "circle").mid(QStringLiteral("image://avatars/").size());
+
+        QEventLoop loop;
+        std::array<std::unique_ptr<QQuickImageResponse>, 10> requests;
+        // Observe the decoded image shared with tint consumers. Qt can convert
+        // each texture factory's image independently, even on a cache hit.
+        QSet<qint64> publishedImages;
+        size_t finished = 0;
+        QElapsedTimer timer;
+        timer.start();
+        for (auto& request : requests) {
+            request.reset(provider.requestImageResponse(id, QSize(512, 512)));
+            connect(request.get(), &QQuickImageResponse::finished, &loop, [&] {
+                publishedImages.insert(images.cachedDecodedImage(url).cacheKey());
+                if (++finished == requests.size())
+                    loop.quit();
+            });
+        }
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
+        const auto elapsedUs = timer.nsecsElapsed() / 1000;
+        QCOMPARE(finished, requests.size());
+        QCOMPARE(network.requests.size(), 1);
+        for (const auto& request : requests) {
+            QVERIFY(request->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> texture(request->textureFactory());
+            QVERIFY(texture);
+            const auto image = texture->image();
+            QCOMPARE(image.size(), QSize(512, 512));
+            QCOMPARE(image.pixelColor(256, 256), QColor(Qt::red));
+            QCOMPARE(image.pixelColor(0, 0).alpha(), 0);
+        }
+        qInfo("avatar burst requests=10 publishedImages=%lld elapsedUs=%lld",
+              static_cast<long long>(publishedImages.size()),
+              static_cast<long long>(elapsedUs));
+        QVERIFY(!publishedImages.contains(0));
+        QCOMPARE(publishedImages.size(), 1);
+    }
+
+    void concurrentAvatarVariantsKeepTheirOwnSizeAndMask() {
+        MemoryNetwork network;
+        network.bodies.append(png(Qt::red));
+        AvatarImages images(nullptr, &network);
+        AvatarImageProvider provider(&images);
+        const auto url = QStringLiteral("https://example.test/variants.png");
+        const auto prefix = QStringLiteral("image://avatars/").size();
+        const auto circle = images.source(url, "0", "circle").mid(prefix);
+        const auto plain = images.source(url, "0").mid(prefix);
+        std::unique_ptr<QQuickImageResponse> small(provider.requestImageResponse(circle, QSize(32, 32)));
+        std::unique_ptr<QQuickImageResponse> large(provider.requestImageResponse(circle, QSize(64, 64)));
+        std::unique_ptr<QQuickImageResponse> unmasked(provider.requestImageResponse(plain, QSize(32, 32)));
+        QSignalSpy smallFinished(small.get(), &QQuickImageResponse::finished);
+        QSignalSpy largeFinished(large.get(), &QQuickImageResponse::finished);
+        QSignalSpy unmaskedFinished(unmasked.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(smallFinished.count(), 1);
+        QTRY_COMPARE(largeFinished.count(), 1);
+        QTRY_COMPARE(unmaskedFinished.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> smallTexture(small->textureFactory());
+        std::unique_ptr<QQuickTextureFactory> largeTexture(large->textureFactory());
+        std::unique_ptr<QQuickTextureFactory> plainTexture(unmasked->textureFactory());
+        QVERIFY(smallTexture && largeTexture && plainTexture);
+        QCOMPARE(smallTexture->image().size(), QSize(32, 32));
+        QCOMPARE(smallTexture->image().pixelColor(0, 0).alpha(), 0);
+        QCOMPARE(largeTexture->image().size(), QSize(64, 64));
+        QCOMPARE(plainTexture->image().size(), QSize(32, 16));
+        QCOMPARE(plainTexture->image().pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(network.requests.size(), 1);
+    }
+
+    void cancellingFirstAvatarRequestDoesNotDropOtherConsumers() {
+        MemoryNetwork network;
+        network.bodies.append(png(Qt::red));
+        AvatarImages images(nullptr, &network);
+        AvatarImageProvider provider(&images);
+        const auto id = images.source("https://example.test/shared.png", "0", "circle")
+                            .mid(QStringLiteral("image://avatars/").size());
+        std::unique_ptr<QQuickImageResponse> removed(provider.requestImageResponse(id, QSize(32, 32)));
+        std::unique_ptr<QQuickImageResponse> cancelled(provider.requestImageResponse(id, QSize(32, 32)));
+        std::unique_ptr<QQuickImageResponse> active(provider.requestImageResponse(id, QSize(32, 32)));
+        QSignalSpy cancelledFinished(cancelled.get(), &QQuickImageResponse::finished);
+        QSignalSpy activeFinished(active.get(), &QQuickImageResponse::finished);
+        QCoreApplication::sendPostedEvents(&images, QEvent::MetaCall);
+        removed.reset();
+        cancelled->cancel();
+        QTRY_COMPARE(activeFinished.count(), 1);
+        QTRY_COMPARE(cancelledFinished.count(), 1);
+        QVERIFY(!cancelled->errorString().isEmpty());
+        QVERIFY(active->errorString().isEmpty());
+        std::unique_ptr<QQuickTextureFactory> texture(active->textureFactory());
+        QVERIFY(texture);
+        QCOMPARE(texture->image().pixelColor(16, 16), QColor(Qt::red));
+        QCOMPARE(network.requests.size(), 1);
+    }
+
+    void accountChangeIsolatesInFlightAvatarConsumers() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        MemoryNetwork network;
+        network.bodies = {png(Qt::red), png(Qt::blue)};
+        AvatarImages images(&cache, &network);
+        AvatarImageProvider provider(&images);
+        const auto url = QStringLiteral("https://example.test/epoch.png");
+        const auto id = [&] {
+            return images.source(url, "0", "circle").mid(QStringLiteral("image://avatars/").size());
+        };
+        std::unique_ptr<QQuickImageResponse> first(provider.requestImageResponse(id(), QSize(32, 32)));
+        std::unique_ptr<QQuickImageResponse> second(provider.requestImageResponse(id(), QSize(32, 32)));
+        QSignalSpy firstFinished(first.get(), &QQuickImageResponse::finished);
+        QSignalSpy secondFinished(second.get(), &QQuickImageResponse::finished);
+        QCoreApplication::sendPostedEvents(&images, QEvent::MetaCall);
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(cache.activate("next-account", QByteArray(32, 'k')));
+        std::unique_ptr<QQuickImageResponse> current(provider.requestImageResponse(id(), QSize(32, 32)));
+        QSignalSpy currentFinished(current.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(currentFinished.count(), 1);
+        QTRY_COMPARE(firstFinished.count(), 1);
+        QTRY_COMPARE(secondFinished.count(), 1);
+        QVERIFY(!first->errorString().isEmpty());
+        QVERIFY(!second->errorString().isEmpty());
+        QVERIFY(current->errorString().isEmpty());
+        std::unique_ptr<QQuickTextureFactory> texture(current->textureFactory());
+        QVERIFY(texture);
+        QCOMPARE(texture->image().pixelColor(16, 16), QColor(Qt::blue));
+        QCOMPARE(network.requests.size(), 2);
     }
 
     void decodedCacheHitsAndResetsAcrossAccountEpoch() {

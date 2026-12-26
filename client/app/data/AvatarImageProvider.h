@@ -46,12 +46,16 @@ signals:
 
 private:
     friend class AvatarImageProvider;
+    class Response;
     struct Waiting {
         QPointer<QObject> receiver;
         ByteCallback done;
     };
     void reset();
     void pruneDecodedKeys();
+    void clearPendingDecodes();
+    void finishDecode(const QString& rawUrl, const QString& cacheKey, const QImage& image);
+    void deliver(const QPointer<Response>& target, QImage image);
     void download(const QString& rawUrl, quint64 epoch, std::size_t attempt = 0);
     void finish(const QString& rawUrl, quint64 epoch, QByteArray bytes);
 
@@ -62,6 +66,7 @@ private:
     QCache<QString, QByteArray> m_bytes;
     QCache<QString, QImage> m_decoded;
     QHash<QString, QString> m_latestDecodedKey;
+    QHash<QString, QList<QPointer<Response>>> m_pendingDecodes;
     QHash<QString, QList<Waiting>> m_waiting;
     QHash<QString, QPointer<QNetworkReply>> m_replies;
 };
