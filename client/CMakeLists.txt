@@ -685,6 +685,7 @@ set(DRISCORD_CLIENT_ICONS
         resources/icons/view-direction.svg
         resources/icons/volume.svg
         resources/icons/signal.svg
+        resources/icons/proxy.svg
         resources/icons/eye.svg
         resources/icons/mic.svg
         resources/icons/mic-off.svg

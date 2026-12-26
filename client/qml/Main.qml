@@ -200,19 +200,37 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            DiscordButton {
+            IconButton {
+                id: loginProxyButton
                 objectName: "loginProxyButton"
                 z: 1
                 visible: !Platform.isWeb && root.application.screen !== App.Application.Main
-                touch: Platform.isMobile
-                text: qsTranslate("GeneralSettingsPage", "Proxy")
-                variant: root.application.callProxySettings.needsCredentials
-                    || root.application.callProxySettings.type === "invalid" ? "primary" : "neutral"
+                width: height
+                height: Platform.isMobile ? Theme.touchTarget : Theme.controlHeight
+                background: Rectangle {
+                    radius: Theme.cornerRadius(Theme.radiusControl)
+                    color: loginProxyButton.hovered || loginProxyButton.down ? Theme.bgSelected : Theme.bgTertiary
+                    border.width: Theme.classicChrome ? 0 : 1
+                    border.color: loginProxyButton.visualFocus ? Theme.focusRing : Theme.bgSelected
+
+                    ClassicBevel {
+                        anchors.fill: parent
+                        visible: Theme.classicChrome
+                        raised: !loginProxyButton.down
+                        focused: loginProxyButton.visualFocus
+                    }
+                }
+                icon.source: "qrc:/icons/proxy.svg"
+                iconColor: root.application.callProxySettings.needsCredentials
+                    || root.application.callProxySettings.type === "invalid" ? Theme.dangerText : Theme.textNormal
+                Accessible.name: ToolTip.text
+                ToolTip.text: qsTranslate("GeneralSettingsPage", "Proxy")
+                ToolTip.visible: hovered || visualFocus
                 anchors {
-                    left: parent.left
+                    right: parent.right
                     top: parent.top
                     topMargin: Theme.space16 + root.SafeArea.margins.top
-                    leftMargin: Theme.space16 + root.SafeArea.margins.left
+                    rightMargin: Theme.space16 + root.SafeArea.margins.right
                 }
                 onClicked: startupProxyDialog.open()
             }
@@ -323,6 +341,7 @@ ApplicationWindow {
     Component {
         id: loginScreen
         LoginScreen {
+            proxyButtonWidth: loginProxyButton.visible ? loginProxyButton.width : 0
             authManager: root.authManager
             application: root.application
             updateManager: root.updateManager

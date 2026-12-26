@@ -293,6 +293,38 @@ UiTestCase {
         }
     }
 
+    function test_loginProxyIconSitsRightOfServer() {
+        if (Platform.isWeb)
+            skip("Native proxy settings");
+        const window = load("Main", {}, null);
+        try {
+            application.failRestore();
+            const proxy = child(window, "loginProxyButton");
+            const server = child(window, "loginConnectionServerBox");
+            const update = child(window, "loginUpdateButton");
+            updateManager.state = App.UpdateState.Idle;
+            server.visible = true;
+            compare(proxy.text, "");
+            compare(proxy.icon.source.toString(), "qrc:/icons/proxy.svg");
+            verify(proxy.Accessible.name.length > 0);
+            compare(proxy.width, server.width);
+            compare(proxy.height, server.height);
+            compare(proxy.background.border.width, server.background.border.width);
+            compare(proxy.background.radius, server.background.radius);
+            const left = proxy.mapToItem(server, 0, 0);
+            compare(left.x, server.width + Theme.space8);
+            compare(left.y, 0);
+            compare(server.mapToItem(update, 0, 0).x, update.width + Theme.space8);
+            server.visible = false;
+            compare(proxy.mapToItem(update, 0, 0).x, update.width + Theme.space8);
+            mouseClick(proxy);
+            tryCompare(child(window, "callProxyDialog"), "opened", true);
+        } finally {
+            window.close();
+            window.destroy();
+        }
+    }
+
     function test_proxyAvailableWhileRestoringAndBeforeSignIn() {
         if (Platform.isWeb || Platform.isAndroid)
             skip("Desktop proxy links");

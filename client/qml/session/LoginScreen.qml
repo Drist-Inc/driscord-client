@@ -13,6 +13,10 @@ Item {
     required property App.UpdateManager updateManager
 
     property bool isLogin: true
+    // Main keeps the proxy button available even while this screen is unloaded.
+    property real proxyButtonWidth: 0
+    readonly property real controlsRightMargin: Theme.space16 + root.SafeArea.margins.right
+        + (root.proxyButtonWidth > 0 ? root.proxyButtonWidth + Theme.space8 : 0)
     property real unoccludedHeight: 0
     readonly property bool windowVisible: Window.window === null
         || (Window.window.visible && Window.window.visibility !== Window.Minimized)
@@ -1120,7 +1124,7 @@ Item {
         anchors {
             top: serverSelector.top
             right: serverSelector.visible ? serverSelector.left : root.right
-            rightMargin: serverSelector.visible ? Theme.space8 : Theme.space16 + root.SafeArea.margins.right
+            rightMargin: serverSelector.visible ? Theme.space8 : root.controlsRightMargin
         }
         onClicked: root.openUpdateSettings()
     }
@@ -1138,7 +1142,7 @@ Item {
             top: root.top
             right: root.right
             topMargin: Theme.space16 + root.SafeArea.margins.top
-            rightMargin: Theme.space16 + root.SafeArea.margins.right
+            rightMargin: root.controlsRightMargin
         }
         popup.width: Math.min(Theme.dp(192), root.width - root.SafeArea.margins.left - anchors.rightMargin - Theme.space16)
         popup.x: serverSelector.width - serverSelector.popup.width
