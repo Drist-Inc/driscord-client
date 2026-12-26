@@ -1,0 +1,130 @@
+openapi: 3.0.3
+info:
+    x-service: telemetry
+    title: Driscord client diagnostics
+    version: '1.0'
+security:
+  - WriteToken: []
+paths:
+    /v1/batches:
+        post:
+            operationId: telemetry_batches_create
+            description: Accept only a diagnostics grant. Retrying an identical batch is safe.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TelemetryBatch'
+            responses:
+                '202':
+                    description: Persisted or previously accepted
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TelemetryReceipt'
+components:
+    securitySchemes:
+        WriteToken:
+            type: http
+            scheme: bearer
+    schemas:
+        TelemetryReceipt:
+            type: object
+            required: [batch_id]
+            properties:
+                batch_id: {type: string}
+        TelemetryBatch:
+            type: object
+            required: [schema_version, batch_id, run_id, client_version, platform, events]
+            properties:
+                schema_version: {type: integer, minimum: 1, maximum: 2}
+                batch_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                run_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                client_version: {type: string, maxLength: 64}
+                platform: {type: string, maxLength: 16}
+                events:
+                    type: array
+                    description: Version 1 requires API events. Version 2 uses an empty array and a separate media batch.
+                    maxItems: 32
+                    items:
+                        $ref: '#/components/schemas/TelemetryEvent'
+                media:
+                    type: array
+                    minItems: 1
+                    maxItems: 16
+                    items:
+                        $ref: '#/components/schemas/TelemetryMediaEvent'
+        TelemetryMediaEvent:
+            type: object
+            required: [seq, utc_ms, sample]
+            properties:
+                seq: {type: integer, minimum: 1}
+                utc_ms: {type: integer, minimum: 1}
+                sample:
+                    $ref: '#/components/schemas/TelemetryMediaSample'
+        TelemetryMediaSample:
+            type: object
+            description: Call and stream numbers are local to the run. Rates are per second. Freeze, NACK, PLI and keyframe counts are interval deltas. Missing data is omitted.
+            required: [call, stream, event, source, direction]
+            properties:
+                call: {type: integer, minimum: 1, maximum: 2147483647}
+                stream: {type: integer, minimum: 0, maximum: 2147483647}
+                event: {type: string, pattern: '^(sample|join|leave|reconnecting|reconnected|watch|unwatch|subscribed|unsubscribed|subscription_failed|paused|resumed|publish|unpublish|playback_blocked|playback_ok|capture_failed|output_failed|join_failed|stats_failed|fallback|fallback_failed|first_frame|waiting|ended)$'}
+                source: {type: string, pattern: '^(screen|voice|room|camera)$'}
+                direction: {type: string, pattern: '^(in|out|both)$'}
+                browser: {type: string, pattern: '^(firefox|chromium|safari|other)$'}
+                os: {type: string, pattern: '^(linux|windows|macos|android|ios|other)$'}
+                codec: {type: string, pattern: '^(av1|h264|vp8|vp9|h265|other)$'}
+                acceleration: {type: string, pattern: '^(hardware|software|unknown)$'}
+                state: {type: string, pattern: '^(active|muted|paused|hidden|waiting|blocked|ended|unknown)$'}
+                limitation: {type: string, pattern: '^(cpu|bandwidth|other|none)$'}
+                browser_major: {type: integer, minimum: 0, maximum: 9999}
+                interval_ms: {type: integer, minimum: 0, maximum: 86400000}
+                rtt_ms: {type: integer, minimum: 0, maximum: 60000}
+                video_kbps: {type: integer, minimum: 0, maximum: 1000000}
+                audio_kbps: {type: integer, minimum: 0, maximum: 100000}
+                width: {type: integer, minimum: 0, maximum: 65535}
+                height: {type: integer, minimum: 0, maximum: 65535}
+                received_fps: {type: integer, minimum: 0, maximum: 1000}
+                decoded_fps: {type: integer, minimum: 0, maximum: 1000}
+                dropped_fps: {type: integer, minimum: 0, maximum: 1000}
+                encoded_fps: {type: integer, minimum: 0, maximum: 1000}
+                sent_fps: {type: integer, minimum: 0, maximum: 1000}
+                decode_ms: {type: integer, minimum: 0, maximum: 60000}
+                encode_ms: {type: integer, minimum: 0, maximum: 60000}
+                video_buffer_ms: {type: integer, minimum: 0, maximum: 60000}
+                audio_buffer_ms: {type: integer, minimum: 0, maximum: 60000}
+                video_target_ms: {type: integer, minimum: 0, maximum: 60000}
+                audio_target_ms: {type: integer, minimum: 0, maximum: 60000}
+                video_lost_ps: {type: integer, minimum: 0, maximum: 1000000}
+                audio_lost_ps: {type: integer, minimum: 0, maximum: 1000000}
+                video_packets_ps: {type: integer, minimum: 0, maximum: 1000000}
+                audio_packets_ps: {type: integer, minimum: 0, maximum: 1000000}
+                concealed_ps: {type: integer, minimum: 0, maximum: 10000000}
+                video_jitter_ms: {type: integer, minimum: 0, maximum: 60000}
+                audio_jitter_ms: {type: integer, minimum: 0, maximum: 60000}
+                freezes: {type: integer, minimum: 0, maximum: 1000000}
+                freeze_ms: {type: integer, minimum: 0, maximum: 86400000}
+                nack: {type: integer, minimum: 0, maximum: 10000000}
+                pli: {type: integer, minimum: 0, maximum: 10000000}
+                keyframes: {type: integer, minimum: 0, maximum: 10000000}
+                startup_ms: {type: integer, minimum: 0, maximum: 86400000}
+                av_buffer_gap_ms: {type: integer, minimum: -60000, maximum: 60000, description: Video minus audio buffer delay. Does not measure presentation sync.}
+                audio_present: {type: boolean}
+                video_present: {type: boolean}
+        TelemetryEvent:
+            type: object
+            required: [seq, utc_ms, kind, operation_id, trace_id, span_id, request_id, attempts, duration_ms, status, outcome]
+            properties:
+                seq: {type: integer, minimum: 1}
+                utc_ms: {type: integer, minimum: 1}
+                kind: {type: string}
+                operation_id: {type: string}
+                trace_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                span_id: {type: string, pattern: '^([0-9a-f]{16})?$'}
+                request_id: {type: string, pattern: '^([A-Z2-7]{26})?$'}
+                attempts: {type: integer, minimum: 0, maximum: 10}
+                duration_ms: {type: integer, minimum: 0, maximum: 86400000}
+                status: {type: integer, minimum: 0, maximum: 599}
+                outcome: {type: string}

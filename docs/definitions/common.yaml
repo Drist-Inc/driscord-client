@@ -1,0 +1,1560 @@
+openapi: 3.0.3
+info:
+    title: driscord common schemas
+    description: Types and limits shared by the API's files.
+    version: '1.0'
+
+paths: {}
+
+components:
+    schemas:
+        VoiceRegions:
+            type: object
+            additionalProperties: false
+            required: [regions]
+            properties:
+                regions:
+                    type: array
+                    items:
+                        type: string
+                        pattern: '^[a-z]{2}$'
+        UserId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: UserId
+        ServerId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: ServerId
+        ChannelId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: ChannelId
+            description: A voice channel's id names its LiveKit room too.
+        SpaceCell:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+                type: integer
+                minimum: -1024
+                maximum: 1280
+        SpaceTile:
+            type: object
+            additionalProperties: false
+            required: [terrain, active, elevation]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: Omit to inherit the current Space style.}
+                terrain: {type: integer, minimum: 0, maximum: 4095, description: Stable terrain key from the style catalog.}
+                active: {type: boolean}
+                elevation: {type: integer, minimum: -4, maximum: 4}
+        SpaceFloor:
+            type: object
+            additionalProperties: false
+            required: [level, tiles]
+            properties:
+                level: {type: integer, minimum: -4, maximum: 4}
+                origin: {$ref: '#/components/schemas/SpaceCell'}
+                width: {type: integer, minimum: 1, maximum: 256}
+                height: {type: integer, minimum: 1, maximum: 256}
+                tiles: {type: array, maxItems: 65536, items: {$ref: '#/components/schemas/SpaceTile'}}
+        SpaceWall:
+            type: object
+            additionalProperties: false
+            required: [id, cell, floor, axis, finish_a, finish_b]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: Omit to inherit the current Space style.}
+                id: {type: integer, minimum: 1, maximum: 2147483646}
+                cell: {$ref: '#/components/schemas/SpaceCell'}
+                floor: {type: integer, minimum: -4, maximum: 4}
+                axis: {type: integer, minimum: 0, maximum: 1, description: "0 separates cell from +x; 1 separates cell from +y."}
+                finish_a: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                finish_b: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        SpaceObject:
+            type: object
+            additionalProperties: false
+            description: Ground objects have cell; attachments have parent and slot; wall mounts have wall_id and wall_side.
+            required: [id, asset, kind, facing]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: Omit to inherit the current Space style.}
+                id: {type: integer, minimum: 1, maximum: 2147483647}
+                asset: {type: integer, minimum: 0, maximum: 4095, description: Legacy asset hint. New placements use item_id as the canonical identity.}
+                item_id: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                kind: {type: string, enum: [ground, attachment, wall]}
+                facing: {type: integer, minimum: 0, maximum: 3}
+                blocks_avatars:
+                    type: boolean
+                    description: Defaults to true when absent. False permits avatar destinations within the footprint.
+                mirrored:
+                    type: boolean
+                    description: Defaults to false when absent. Supported by mirrorable asset artwork only.
+                draw_priority:
+                    type: integer
+                    minimum: -1
+                    maximum: 1
+                    description: Relative drawing order for overlapping objects. Behind is -1, Auto is 0, and In front is 1. Defaults to Auto.
+                monitor_width:
+                    type: integer
+                    description: Ground monitor footprint width in cells, one of 2, 4, 6 or 8 for asset 5. Defaults to 2; a desk monitor requires 2 and renders at its fixed fitted size. Ignored for other assets.
+                monitor_diagonal:
+                    type: boolean
+                    description: Defaults to false. Monitor cells follow (i,i) instead of (i,0), then rotate by facing; meaningful only for asset 5.
+                floor: {type: integer, minimum: -4, maximum: 4}
+                cell: {$ref: '#/components/schemas/SpaceCell'}
+                parent: {type: integer, minimum: 1, maximum: 2147483647}
+                slot: {type: integer, minimum: 0, maximum: 15}
+                wall_id: {type: integer, minimum: 1, maximum: 2147483646}
+                wall_side: {type: integer, minimum: 0, maximum: 1, description: "0 is side A (negative normal); 1 is side B (positive normal)."}
+                wall_offset: {type: integer, minimum: 0, maximum: 16, default: 8}
+                wall_height: {type: integer, minimum: 0, maximum: 32, default: 0, description: "Mounted item's vertical anchor in sixteenths of a tile; zero uses the catalog default."}
+                door_open: {type: boolean, default: false}
+        SpaceRoomConnection:
+            type: object
+            additionalProperties: false
+            description: Routes a room's current video source to monitor objects anywhere in the Space. A monitor belongs to at most one connection across the Space.
+            required: [id, source, monitors]
+            properties:
+                id: {type: integer, minimum: 1, maximum: 2147483647}
+                source: {type: string, enum: [any, activity, user]}
+                user_id:
+                    allOf:
+                      - $ref: '#/components/schemas/UserId'
+                    description: Required only for source user; otherwise omitted.
+                monitors:
+                    type: array
+                    maxItems: 1024
+                    uniqueItems: true
+                    items: {type: integer, minimum: 1, maximum: 2147483647}
+        SpaceRoom:
+            type: object
+            additionalProperties: false
+            required: [id, name, polygon, voice, subrooms, building, color]
+            properties:
+                id: {type: integer, minimum: 1, maximum: 2147483647}
+                global:
+                    type: boolean
+                    default: false
+                    description: >
+                        The immutable default scope covers active cells on every floor
+                        after ordinary rooms. Exactly one is persisted, with floor 0
+                        and an empty polygon; its normal room settings remain editable.
+                floor: {type: integer, minimum: -4, maximum: 4}
+                name: {type: string, minLength: 1, maxLength: 128}
+                polygon:
+                    type: array
+                    minItems: 0
+                    maxItems: 64
+                    items: {$ref: '#/components/schemas/SpaceCell'}
+                voice: {type: boolean}
+                voice_channel_id:
+                    $ref: '#/components/schemas/ChannelId'
+                    description: Server-managed ordinary voice channel identity. Omitted until created; saves cannot select or rebind it.
+                subrooms: {type: integer, minimum: 0, maximum: 2}
+                building: {type: integer, minimum: 0, maximum: 2}
+                color: {type: integer, minimum: 0, maximum: 16777215}
+                fill_opacity: {type: integer, minimum: 0, maximum: 100, description: Room fill opacity in percent. Omitted means 20; zero is fully transparent.}
+                connections:
+                    type: array
+                    maxItems: 1024
+                    description: Defaults to empty. Connection IDs are unique within the room; configuration persists while voice is off.
+                    items: {$ref: '#/components/schemas/SpaceRoomConnection'}
+        SpaceDocument:
+            type: object
+            additionalProperties: false
+            description: At most 131072 tile slots across all floors including inactive cells. Serialized field names match client SceneDocument.
+            required: [id, origin, width, height, avatar, spawn, tiles, objects, rooms]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 128}
+                style: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: Persisted catalog style. Missing legacy values use clay.}
+                origin: {$ref: '#/components/schemas/SpaceCell'}
+                width: {type: integer, minimum: 1, maximum: 256}
+                height: {type: integer, minimum: 1, maximum: 256}
+                avatar_floor: {type: integer, minimum: -4, maximum: 4}
+                spawn_floor: {type: integer, minimum: -4, maximum: 4}
+                floors: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/SpaceFloor'}}
+                walls: {type: array, maxItems: 4096, items: {$ref: '#/components/schemas/SpaceWall'}, description: "Omitted by older documents and interpreted as empty."}
+                avatar: {$ref: '#/components/schemas/SpaceCell'}
+                spawn:
+                    allOf:
+                      - $ref: '#/components/schemas/SpaceCell'
+                    description: Canonical saved spawn. On the server avatar is kept equal to spawn; live position is occupancy state.
+                tiles: {type: array, maxItems: 65536, items: {$ref: '#/components/schemas/SpaceTile'}}
+                objects: {type: array, maxItems: 1024, items: {$ref: '#/components/schemas/SpaceObject'}}
+                rooms: {type: array, maxItems: 257, items: {$ref: '#/components/schemas/SpaceRoom'}, description: One global room plus at most 256 ordinary polygon rooms.}
+        SpaceOccupant:
+            type: object
+            additionalProperties: false
+            required: [user_id, cell, room_id]
+            properties:
+                user_id: {$ref: '#/components/schemas/UserId'}
+                floor: {type: integer, minimum: -4, maximum: 4}
+                cell: {$ref: '#/components/schemas/SpaceCell'}
+                room_id: {type: integer, minimum: 0, maximum: 2147483647}
+                voice: {$ref: '#/components/schemas/VoiceMode'}
+        SpaceHeartbeatRequest:
+            type: object
+            additionalProperties: false
+            properties:
+                voice: {$ref: '#/components/schemas/VoiceMode'}
+        SpaceMoveRequest:
+            type: object
+            additionalProperties: false
+            required: [cell]
+            properties:
+                movement: {$ref: '#/components/schemas/SpaceMoveKind'}
+                floor: {type: integer, minimum: -4, maximum: 4}
+                cell: {$ref: '#/components/schemas/SpaceCell'}
+        ConversationId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: ConversationId
+        PrivateCallId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: PrivateCallId
+        PeerId:
+            type: string
+            minLength: 1
+            x-cpp-id: PeerId
+            description: LiveKit participant SID; not stable across joins.
+        Version:
+            type: integer
+            format: int64
+            minimum: 1
+            description: Goes up on every change of its document; a lower one is stale.
+        Timestamp:
+            type: string
+            format: date-time
+        Username:
+            type: string
+            minLength: 1
+            maxLength: 32
+            x-strip: true
+            x-cpp-id: Username
+            description: Unique.
+        Name:
+            type: string
+            minLength: 1
+            maxLength: 64
+            x-strip: true
+        Description:
+            type: string
+            maxLength: 256
+            x-strip: true
+        Email:
+            type: string
+            format: email
+            maxLength: 255
+        Password:
+            type: string
+            minLength: 1
+            x-max-utf8-bytes: 72
+            description: bcrypt reads 72 bytes at most.
+        NewPassword:
+            type: string
+            minLength: 6
+            x-max-utf8-bytes: 72
+        SavedRecoveryCode:
+            type: string
+            minLength: 26
+            maxLength: 52
+            pattern: '^[A-Za-z2-7 -]+$'
+            description: A saved Base32 recovery code. Spaces and hyphens are allowed between groups.
+        EmailRecoveryCode:
+            type: string
+            minLength: 8
+            maxLength: 8
+            pattern: '^[0-9]{8}$'
+        Token:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        AvatarAnimation:
+            type: object
+            additionalProperties: false
+            description: >
+                Square frames packed into one JPEG: 192 pixels a side, row by row,
+                eight to a row. A client shows frame `floor(t * fps) mod frames`
+                while the user speaks and holds the frame when they stop.
+            required:
+              - url
+              - frames
+              - fps
+            properties:
+                url:
+                    type: string
+                    description: Relative and immutable, `/users/{id}/avatar-animation/{sha256}`.
+                frames:
+                    type: integer
+                    minimum: 2
+                    maximum: 64
+                fps:
+                    type: integer
+                    minimum: 1
+                    maximum: 30
+        AvatarUrl:
+            type: string
+            nullable: true
+            description: >
+                Relative and immutable, `/users/{id}/avatar/{sha256}` or
+                `/servers/{id}/avatar/{sha256}`, so the image can be cached; null
+                without a picture.
+        Role:
+            type: string
+            description: Every member is an owner for now; `member` is not sent.
+            enum:
+              - owner
+              - member
+        RoleId:
+            type: integer
+            minimum: 1
+            x-cpp-id: RoleId
+        Permission:
+            type: string
+            enum:
+              - view_channel
+              - connect
+              - speak
+              - video
+              - stream
+              - create_invite
+              - manage_invites
+              - manage_channels
+              - manage_server
+              - manage_roles
+              - add_members
+              - administrator
+              - kick_members
+              - send_messages
+              - attach_files
+              - manage_messages
+              - edit_spaces
+              - manage_space_rooms
+        AuthorizationMode:
+            type: string
+            enum:
+              - legacy
+              - roles
+        ServerRole:
+            type: object
+            additionalProperties: false
+            required: [id, server_id, name, color, position, hoist, permissions, is_everyone]
+            properties:
+                id:
+                    $ref: '#/components/schemas/RoleId'
+                server_id:
+                    $ref: '#/components/schemas/ServerId'
+                name:
+                    $ref: '#/components/schemas/Name'
+                color:
+                    type: string
+                    nullable: true
+                    pattern: '^#[0-9A-Fa-f]{6}$'
+                position:
+                    type: integer
+                    minimum: 0
+                    maximum: 64
+                hoist:
+                    type: boolean
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                is_everyone:
+                    type: boolean
+        ChannelRoleOverwrite:
+            type: object
+            additionalProperties: false
+            required: [role_id, allow, deny]
+            properties:
+                role_id:
+                    $ref: '#/components/schemas/RoleId'
+                allow:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                deny:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+        ChannelMemberOverwrite:
+            type: object
+            additionalProperties: false
+            required: [user_id, allow, deny]
+            properties:
+                user_id:
+                    $ref: '#/components/schemas/UserId'
+                allow:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                deny:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+        ChannelOverwrites:
+            type: object
+            additionalProperties: false
+            required: [roles, members]
+            properties:
+                roles:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/ChannelRoleOverwrite'
+                members:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/ChannelMemberOverwrite'
+        UserVisibility:
+            type: string
+            description: Account-wide preference, shared by every server and signed-in client. Do not disturb keeps the account reachable and suppresses client notifications.
+            enum:
+              - online
+              - invisible
+              - do_not_disturb
+        UserStatus:
+            type: string
+            description: Invisible is sent only to the account itself; other viewers receive offline. Dnd requires a live gateway connection, otherwise the account is offline.
+            enum:
+              - online
+              - offline
+              - invisible
+              - dnd
+        UserPresence:
+            type: object
+            additionalProperties: false
+            required:
+              - user_id
+              - status
+            properties:
+                user_id:
+                    $ref: '#/components/schemas/UserId'
+                status:
+                    $ref: '#/components/schemas/UserStatus'
+        ServerTagText:
+            type: string
+            minLength: 1
+            maxLength: 10
+            pattern: '^[A-Za-z0-9]{1,10}$'
+            description: Case-sensitive ASCII letters and digits, one to five characters.
+        ServerTag:
+            type: object
+            additionalProperties: false
+            required: [text, icon, color]
+            properties:
+                text:
+                    $ref: '#/components/schemas/ServerTagText'
+                icon:
+                    type: string
+                    pattern: '^(star|heart|bolt|shield|crown|gem|star-six|menorah|scroll|shofar|pomegranate|olive-branch|sword|dragon|potion|staff|castle|rune|leaf|tree|mountain|wave|snowflake|flame|planet|comet|rocket|satellite|moon|constellation|chip|terminal|gear|robot|circuit|antenna|pizza|burger|sushi|donut|ice-cream|coffee)$'
+                    description: Stable icon identifier from the server tag palette.
+                color:
+                    type: string
+                    pattern: '^#[0-9A-Fa-f]{6}$'
+        UserServerTag:
+            type: object
+            additionalProperties: false
+            required: [server_id, server_name, text, icon, color]
+            properties:
+                server_id:
+                    $ref: '#/components/schemas/ServerId'
+                server_name:
+                    type: string
+                text:
+                    $ref: '#/components/schemas/ServerTagText'
+                icon:
+                    type: string
+                    pattern: '^(star|heart|bolt|shield|crown|gem|star-six|menorah|scroll|shofar|pomegranate|olive-branch|sword|dragon|potion|staff|castle|rune|leaf|tree|mountain|wave|snowflake|flame|planet|comet|rocket|satellite|moon|constellation|chip|terminal|gear|robot|circuit|antenna|pizza|burger|sushi|donut|ice-cream|coffee)$'
+                color:
+                    type: string
+        ProfilePronouns:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: Single-line profile pronouns. The API trims surrounding whitespace.
+        ProfileBio:
+            type: string
+            minLength: 1
+            maxLength: 256
+            description: Plain text biography. The API trims surrounding whitespace and preserves internal line breaks.
+        CustomizationItemId:
+            type: string
+            pattern: '^[a-z][a-z0-9-]{0,31}$'
+            description: Stable identifier of an item in the server's public customization catalog.
+        DisplayNameFont:
+            type: string
+            pattern: '^[a-z][a-z0-9-]{0,23}$'
+            description: Font identifier from one of the server's display name styles.
+        User:
+            type: object
+            additionalProperties: false
+            description: >
+                The API always gives `id` and `version`.
+            required:
+              - username
+              - display_name
+              - avatar_url
+            properties:
+                id:
+                    $ref: '#/components/schemas/UserId'
+                username:
+                    type: string
+                    x-cpp-id: Username
+                display_name:
+                    type: string
+                    nullable: true
+                pronouns:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/ProfilePronouns'
+                    nullable: true
+                    description: Displayed on the authenticated user profile. Omitted when unset or on older APIs.
+                bio:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/ProfileBio'
+                    nullable: true
+                    description: Displayed on the authenticated user profile. Omitted when unset or on older APIs.
+                profile_accent:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: The accent on the profile card. Omitted for the default or on older APIs.
+                avatar_frame:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: The frame around the avatar. Omitted without a frame or on older APIs.
+                profile_effect:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Selected profile effect. Omitted when unset or on older APIs.
+                profile_frame:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Selected profile card frame. Omitted when unset or on older APIs.
+                display_name_style:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Selected display name style. Omitted when unset or on older APIs.
+                display_name_font:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: Display name font override. Omitted when unset or on older APIs.
+                display_name_color:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: Display name color override. Omitted when unset or on older APIs.
+                avatar_url:
+                    $ref: '#/components/schemas/AvatarUrl'
+                profile_banner_url:
+                    allOf:
+                      - $ref: '#/components/schemas/AvatarUrl'
+                    nullable: true
+                    description: Current profile banner image. Omitted when unset or on older APIs.
+                avatar_animation:
+                    allOf:
+                      - $ref: '#/components/schemas/AvatarAnimation'
+                    description: Played over the avatar while the user speaks. Omitted without one, and by older servers.
+                email:
+                    allOf:
+                      - $ref: '#/components/schemas/Email'
+                    description: Only on the token's own account; omitted when no email is set.
+                version:
+                    allOf:
+                      - $ref: '#/components/schemas/Version'
+                    description: Of the profile, including display name, pronouns, bio, avatar, appearance, visibility and selected server tag.
+                visibility:
+                    allOf:
+                      - $ref: '#/components/schemas/UserVisibility'
+                    description: Only on the token's own account. Omitted by older servers.
+                server_tag:
+                    allOf:
+                      - $ref: '#/components/schemas/UserServerTag'
+                    nullable: true
+                    description: The member's selected server badge, or null without one. Absent on older APIs.
+        ServerUsername:
+            type: string
+            minLength: 3
+            maxLength: 32
+            pattern: '^[a-z0-9_]{3,32}$'
+            description: A unique public server handle, without the displayed @ prefix.
+        AppearanceAccent:
+            type: string
+            pattern: '^#[0-9A-Fa-f]{6}$'
+            description: An RGB accent color. Stored and returned with uppercase hex digits.
+        Server:
+            type: object
+            additionalProperties: false
+            description: A server's whole content. A null username makes it private.
+            required:
+              - id
+              - name
+              - description
+              - role
+              - created_at
+              - avatar_url
+              - channels
+              - members
+              - version
+            properties:
+                id:
+                    $ref: '#/components/schemas/ServerId'
+                name:
+                    type: string
+                username:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/ServerUsername'
+                    nullable: true
+                    description: Public handle; null is invite-only. Absent on older APIs.
+                description:
+                    type: string
+                    nullable: true
+                role:
+                    allOf:
+                      - $ref: '#/components/schemas/Role'
+                    description: Ours.
+                created_at:
+                    $ref: '#/components/schemas/Timestamp'
+                avatar_url:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AvatarUrl'
+                    nullable: true
+                owner_id:
+                    $ref: '#/components/schemas/UserId'
+                authorization_mode:
+                    $ref: '#/components/schemas/AuthorizationMode'
+                roles:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/ServerRole'
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    description: Effective server permissions of the current viewer; absent on older APIs.
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                channels:
+                    type: array
+                    description: By position, then id.
+                    items:
+                        $ref: '#/components/schemas/Channel'
+                system_channel_id:
+                    allOf:
+                      - $ref: '#/components/schemas/ChannelId'
+                    nullable: true
+                    description: >
+                        The text channel the server posts members' joins, leaves and
+                        kicks to; null posts them nowhere. A new server has its
+                        `general` text channel here. Absent on older APIs.
+                members:
+                    type: array
+                    description: Oldest first.
+                    items:
+                        $ref: '#/components/schemas/ServerMember'
+                version:
+                    allOf:
+                      - $ref: '#/components/schemas/Version'
+                    description: Of the whole document; members' profiles included.
+                tag:
+                    allOf:
+                      - $ref: '#/components/schemas/ServerTag'
+                    nullable: true
+                    description: The badge members can select, or null when disabled. Absent on older APIs.
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: A manually chosen server accent, or null for the client's default. Optional on older APIs.
+                channel_media_template:
+                    allOf:
+                      - $ref: '#/components/schemas/ChannelMedia'
+                    description: Initial media settings for newly created voice channels. Absent on older APIs.
+                afk_timeout_minutes:
+                    type: integer
+                    minimum: 1
+                    maximum: 4320
+                    description: Minutes before a voice participant is considered AFK. Defaults to 4320 (72 hours). Absent on older APIs.
+        ServerSummary:
+            type: object
+            additionalProperties: false
+            description: A sidebar entry; the content is GET /servers/{server_id}.
+            required:
+              - id
+              - name
+              - role
+              - avatar_url
+              - version
+            properties:
+                id:
+                    $ref: '#/components/schemas/ServerId'
+                name:
+                    type: string
+                username:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/ServerUsername'
+                    nullable: true
+                    description: Public handle; null is invite-only. Absent on older APIs.
+                role:
+                    allOf:
+                      - $ref: '#/components/schemas/Role'
+                    description: Ours.
+                owner_id:
+                    $ref: '#/components/schemas/UserId'
+                authorization_mode:
+                    $ref: '#/components/schemas/AuthorizationMode'
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                avatar_url:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AvatarUrl'
+                    nullable: true
+                version:
+                    allOf:
+                      - $ref: '#/components/schemas/Version'
+                    description: The Server document's, to tell a held one is stale.
+                tag:
+                    allOf:
+                      - $ref: '#/components/schemas/ServerTag'
+                    nullable: true
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: A manually chosen server accent, or null for the client's default. Optional on older APIs.
+        ServerMember:
+            type: object
+            additionalProperties: false
+            required:
+              - user
+              - role
+              - joined_at
+            properties:
+                user:
+                    $ref: '#/components/schemas/User'
+                role:
+                    $ref: '#/components/schemas/Role'
+                role_ids:
+                    type: array
+                    uniqueItems: true
+                    description: Assigned custom roles; everyone is implicit. Absent on older APIs.
+                    items:
+                        $ref: '#/components/schemas/RoleId'
+                joined_at:
+                    $ref: '#/components/schemas/Timestamp'
+        Channel:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+              - kind
+              - position
+            properties:
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    description: Effective channel permissions of the current viewer; absent on older APIs.
+                    items:
+                        $ref: '#/components/schemas/Permission'
+                id:
+                    $ref: '#/components/schemas/ChannelId'
+                name:
+                    type: string
+                kind:
+                    $ref: '#/components/schemas/ChannelKind'
+                position:
+                    type: integer
+                    format: int64
+                media:
+                    $ref: '#/components/schemas/ChannelMedia'
+                voice_region:
+                    type: string
+                    pattern: '^[a-z]{2}$'
+                    description: Selected voice region; omitted when Auto is selected. Optional on older APIs.
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: A manually chosen channel accent, or null to inherit the server accent. Optional on older APIs.
+        ChannelMedia:
+            type: object
+            additionalProperties: false
+            description: >
+                What a voice channel lets its members send; absent for a text
+                channel and on older APIs. Each member's client applies it to its
+                own microphone and screen share, including while they run; an
+                absent cap leaves the client's own choice.
+            required:
+              - voice_bitrate
+              - stream_audio_bitrate
+            properties:
+                voice_bitrate:
+                    type: integer
+                    minimum: 8
+                    maximum: 384
+                    description: Microphone Opus bitrate, kbit/s. New channels get 64.
+                stream_audio_bitrate:
+                    type: integer
+                    minimum: 32
+                    maximum: 384
+                    description: Screen share sound (stereo Opus) bitrate, kbit/s. New channels get 128.
+                stream_max_bitrate:
+                    type: integer
+                    minimum: 500
+                    maximum: 30000
+                    description: Ceiling of a screen share's video bitrate, kbit/s; absent is automatic.
+                stream_max_height:
+                    type: integer
+                    minimum: 360
+                    maximum: 2160
+                    description: >
+                        Highest screen share resolution by its height, one of 360,
+                        480, 720, 1080, 1440 and 2160; absent is any.
+                stream_max_fps:
+                    type: integer
+                    minimum: 15
+                    maximum: 240
+                    description: >
+                        Highest screen share frame rate, one of 15, 30, 60, 120, 144,
+                        160 and 240; absent is any.
+        ChannelKind:
+            type: string
+            enum:
+              - text
+              - voice
+              - space
+        MessageId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: MessageId
+            description: Unique across every channel and direct conversation; a later message has a higher one.
+        AttachmentId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: AttachmentId
+        GifId:
+            type: integer
+            format: int64
+            minimum: 1
+            x-cpp-id: GifId
+        MessageContent:
+            type: string
+            maxLength: 4000
+            x-max-utf8-bytes: 16000
+            x-strip: true
+            description: >
+                Plain text, never markup. Control characters other than a line
+                feed and the bidirectional overrides are removed when stored.
+        AttachmentKind:
+            type: string
+            description: >
+                What the stored bytes proved to be, never what the upload
+                claimed. `image` is a still JPEG or PNG, `gif` a GIF, `video`
+                an MP4 or WebM, `audio` an MP3, FLAC, Ogg, WAV, AAC or M4A;
+                anything else, and a picture over the pixel limit or one that
+                does not decode, is a `file`, to be saved and never shown or
+                opened. `animation` is an MP4 shown like a GIF: looped, without
+                sound. MP4s uploaded to the saved GIF list or imported from
+                Telegram are animations; ordinary MP4 attachments are `video`.
+                A reader takes an unknown kind as `file`.
+            enum:
+              - image
+              - gif
+              - video
+              - file
+              - audio
+              - animation
+        Attachment:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - kind
+              - filename
+              - size
+            properties:
+                id:
+                    $ref: '#/components/schemas/AttachmentId'
+                kind:
+                    $ref: '#/components/schemas/AttachmentKind'
+                filename:
+                    type: string
+                    description: >
+                        The uploaded name without path separators, control
+                        characters and bidirectional overrides; at most 255 bytes.
+                size:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Bytes of the stored file, after its metadata was removed.
+                width:
+                    type: integer
+                    minimum: 1
+                    description: >
+                        Pixels as shown, orientation applied: of an `image`,
+                        `gif` or `animation`, or of the album cover found in an
+                        `audio` file.
+                        The attachment has a preview exactly when width and
+                        height are present.
+                height:
+                    type: integer
+                    minimum: 1
+                title:
+                    type: string
+                    description: >
+                        The track title from an `audio` file's tags, cleaned
+                        like the filename; at most 128 characters. Omitted
+                        without one.
+                artist:
+                    type: string
+                    description: The performer from the same tags; at most 128 characters.
+        Message:
+            type: object
+            additionalProperties: false
+            description: >
+                In a server's text channel (`server_id` and `channel_id`) or in a
+                direct conversation (`recipient_id`) or private group
+                (`conversation_id`), never in more than one place.
+                With `forwarded`, author_id is the forwarder and the attributed
+                content cannot be edited; its original author snapshot stays.
+            required:
+              - id
+              - author_id
+              - content
+              - created_at
+              - attachments
+            properties:
+                id:
+                    $ref: '#/components/schemas/MessageId'
+                author_id:
+                    $ref: '#/components/schemas/UserId'
+                content:
+                    type: string
+                    description: Empty when the message is only attachments.
+                created_at:
+                    $ref: '#/components/schemas/Timestamp'
+                edited_at:
+                    allOf:
+                      - $ref: '#/components/schemas/Timestamp'
+                    description: Omitted until the text is changed.
+                read:
+                    type: boolean
+                    description: Present only on our own written messages. True once at least one other authorized recipient explicitly read through this message; Saved Messages use our own cursor. Confirmed receipts remain true after a reader leaves. Old history without retained proof omits this field instead of inventing an unread state.
+                attachments:
+                    type: array
+                    description: By id, the order they were uploaded in.
+                    items:
+                        $ref: '#/components/schemas/Attachment'
+                server_id:
+                    $ref: '#/components/schemas/ServerId'
+                channel_id:
+                    $ref: '#/components/schemas/ChannelId'
+                recipient_id:
+                    allOf:
+                      - $ref: '#/components/schemas/UserId'
+                    description: The participant who is not the author.
+                conversation_id:
+                    allOf:
+                      - $ref: '#/components/schemas/ConversationId'
+                    description: The private group conversation; omitted for a 1:1 direct message.
+                kind:
+                    $ref: '#/components/schemas/MessageKind'
+                actor_id:
+                    allOf:
+                      - $ref: '#/components/schemas/UserId'
+                    description: For a private-group member_join service row, the inviter. The author_id is the added member and content is that member's name at the time. Omitted for a member_leave row about the departing author.
+                call:
+                    $ref: '#/components/schemas/CallHistory'
+                forwarded:
+                    $ref: '#/components/schemas/MessageForwardOrigin'
+                reactions:
+                    type: array
+                    description: >
+                        Ordered by each emoji's earliest reaction still on the
+                        message; omitted without any.
+                    items:
+                        $ref: '#/components/schemas/Reaction'
+                pinned:
+                    type: boolean
+                reply_to:
+                    $ref: '#/components/schemas/MessageReply'
+                thread_root_id:
+                    allOf:
+                      - $ref: '#/components/schemas/MessageId'
+                    description: Root of this channel thread; omitted for top-level posts and DMs.
+                thread_reply_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Current replies under this root; omitted when zero.
+        MessageForwardOrigin:
+            type: object
+            additionalProperties: false
+            description: Original author snapshot, retained when forwarded again and after the source is edited or deleted. Does not grant access to the source.
+            required: [message_id, author_id, author_name]
+            properties:
+                message_id:
+                    $ref: '#/components/schemas/MessageId'
+                author_id:
+                    $ref: '#/components/schemas/UserId'
+                author_name:
+                    type: string
+                    maxLength: 64
+        MessageReply:
+            type: object
+            additionalProperties: false
+            description: >
+                The earlier message of the same channel or conversation this one
+                answers. If the original was deleted, only its id is present.
+                Reading a normal reply again reflects edits to the original.
+                A selected quote keeps the fragment saved when the reply was sent.
+            required:
+              - id
+            properties:
+                id:
+                    $ref: '#/components/schemas/MessageId'
+                author_id:
+                    $ref: '#/components/schemas/UserId'
+                excerpt:
+                    type: string
+                    maxLength: 200
+                    description: >
+                        The selected fragment when quoted is true. Otherwise
+                        the start of the original's text, with line feeds
+                        turned into spaces. Empty when it has no text.
+                attachment:
+                    allOf:
+                      - $ref: '#/components/schemas/AttachmentKind'
+                    description: The kind of the original's first attachment; omitted without one.
+                kind:
+                    $ref: '#/components/schemas/MessageKind'
+                quoted:
+                    type: boolean
+                    description: Present and true when excerpt is a saved selected fragment.
+        MessageKind:
+            type: string
+            enum:
+              - member_join
+              - member_leave
+              - member_kick
+              - call
+            description: >
+                Omitted for a message someone wrote. Otherwise a service row records
+                the author's membership change or a private call they initiated.
+                Server membership rows go to the server's system channel. Group
+                member_join rows may name an inviter in actor_id. Its content is
+                the author's name at that time. Nobody edits a service row.
+        CallHistory:
+            type: object
+            additionalProperties: false
+            description: One durable private-call service message, updated in place. An ended call without connected_at was unanswered. A noncaller missed it only when invited_user_ids contains them and participant_ids does not.
+            required: [id, version, state, started_at, duration_seconds, participant_ids, invited_user_ids]
+            properties:
+                id:
+                    $ref: '#/components/schemas/PrivateCallId'
+                version:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Monotonic call revision. Clients retain the higher version when history and queued gateway messages overlap.
+                state:
+                    $ref: '#/components/schemas/PrivateCallState'
+                started_at:
+                    $ref: '#/components/schemas/Timestamp'
+                connected_at:
+                    $ref: '#/components/schemas/Timestamp'
+                ended_at:
+                    $ref: '#/components/schemas/Timestamp'
+                duration_seconds:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Connected time when answered, otherwise elapsed ringing time, rounded down to seconds. Ongoing snapshots use the read time.
+                participant_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/UserId'
+                    description: Every account that accepted, including the caller, retained after leaving.
+                invited_user_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/UserId'
+                    description: Every account invited to this call except the caller. Later conversation members who were never invited are absent.
+        ReactionEmoji:
+            type: string
+            minLength: 1
+            maxLength: 64
+            description: >
+                One fully-qualified Unicode emoji, such as 👍 or 👍🏽, from the emoji
+                list the API was built with. Anything else is 422.
+        Reaction:
+            type: object
+            additionalProperties: false
+            required:
+              - emoji
+              - user_ids
+            properties:
+                emoji:
+                    $ref: '#/components/schemas/ReactionEmoji'
+                user_ids:
+                    type: array
+                    description: Who put it, earliest first.
+                    minItems: 1
+                    items:
+                        $ref: '#/components/schemas/UserId'
+        MessagePreview:
+            type: object
+            additionalProperties: false
+            description: A bounded last-message excerpt for chat lists; no history or attachment bytes.
+            required: [author_id, content, created_at, has_attachments]
+            properties:
+                author_id:
+                    $ref: '#/components/schemas/UserId'
+                content:
+                    type: string
+                    maxLength: 256
+                created_at:
+                    $ref: '#/components/schemas/Timestamp'
+                has_attachments:
+                    type: boolean
+                kind:
+                    $ref: '#/components/schemas/MessageKind'
+        ChannelRead:
+            type: object
+            additionalProperties: false
+            description: >
+                A text channel or one tracked thread has unread messages while
+                last_message_id is above last_read_id. A channel is unread if
+                any of its entries is unread. Thread cursors are independent
+                of the channel cursor.
+            required:
+              - channel_id
+              - last_message_id
+              - last_read_id
+            properties:
+                last_message:
+                    allOf:
+                      - $ref: '#/components/schemas/MessagePreview'
+                    description: Present for a known latest message; omitted for empty places and thread read cursors.
+                channel_id:
+                    $ref: '#/components/schemas/ChannelId'
+                last_message_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: >
+                        Zero in an empty channel. For a tracked thread, the
+                        latest reply by another user, or the root id when no
+                        such reply exists. Our own replies never create unread.
+                last_read_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                thread_root_id:
+                    allOf:
+                      - $ref: '#/components/schemas/MessageId'
+                    description: Present only for a thread opened or replied to by this user.
+        PrivateConversation:
+            type: object
+            additionalProperties: false
+            description: A private conversation shared only by its listed participants. A group may retain one member after others leave.
+            required: [id, user_ids, last_message_id, last_read_id, version]
+            properties:
+                last_message:
+                    allOf:
+                      - $ref: '#/components/schemas/MessagePreview'
+                    description: Present for a known latest message; omitted for empty places and thread read cursors.
+                id:
+                    $ref: '#/components/schemas/ConversationId'
+                user_ids:
+                    type: array
+                    minItems: 1
+                    maxItems: 10
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/UserId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                    x-max-utf8-bytes: 400
+                peer_id:
+                    allOf:
+                      - $ref: '#/components/schemas/UserId'
+                    description: Other participant of an immutable one-to-one conversation. Omitted for groups even after they shrink to two members.
+                last_message_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                last_read_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                version:
+                    $ref: '#/components/schemas/Version'
+        PrivateCallState:
+            type: string
+            enum: [ringing, active, ended]
+        PrivateCall:
+            type: object
+            additionalProperties: false
+            required: [id, conversation_id, caller_id, state, participant_ids, ringing_user_ids, started_at, expires_at, version]
+            properties:
+                id:
+                    $ref: '#/components/schemas/PrivateCallId'
+                conversation_id:
+                    $ref: '#/components/schemas/ConversationId'
+                caller_id:
+                    $ref: '#/components/schemas/UserId'
+                state:
+                    $ref: '#/components/schemas/PrivateCallState'
+                participant_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/UserId'
+                ringing_user_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/UserId'
+                started_at:
+                    $ref: '#/components/schemas/Timestamp'
+                expires_at:
+                    $ref: '#/components/schemas/Timestamp'
+                ended_at:
+                    $ref: '#/components/schemas/Timestamp'
+                version:
+                    $ref: '#/components/schemas/Version'
+        DirectConversation:
+            type: object
+            additionalProperties: false
+            description: A direct conversation of ours, named by the other participant.
+            required:
+              - user_id
+              - last_message_id
+              - last_read_id
+            properties:
+                last_message:
+                    allOf:
+                      - $ref: '#/components/schemas/MessagePreview'
+                    description: Present for a known latest message; omitted for empty places and thread read cursors.
+                user_id:
+                    $ref: '#/components/schemas/UserId'
+                last_message_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                last_read_id:
+                    type: integer
+                    format: int64
+                    minimum: 0
+        PresenceRoom:
+            type: object
+            additionalProperties: false
+            description: A voice channel's room, associated with its server; no peers is an empty room.
+            required:
+              - server_id
+              - channel_id
+              - elapsed_ms
+              - peers
+            properties:
+                server_id:
+                    $ref: '#/components/schemas/ServerId'
+                channel_id:
+                    $ref: '#/components/schemas/ChannelId'
+                elapsed_ms:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Elapsed time in the current continuously occupied session. Advances between snapshots and resets to zero when the room is empty.
+                peers:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/Peer'
+        Peer:
+            type: object
+            additionalProperties: false
+            description: A LiveKit participant as listed in gateway presence.
+            required:
+              - id
+              - user
+              - voice
+              - publishing
+            properties:
+                id:
+                    $ref: '#/components/schemas/PeerId'
+                user:
+                    $ref: '#/components/schemas/User'
+                voice:
+                    $ref: '#/components/schemas/VoiceMode'
+                publishing:
+                    type: array
+                    description: >
+                        The video it has on, `screen` and `camera` only (voice
+                        is always on); empty when nothing. A reader skips an
+                        unknown kind.
+                    items:
+                        $ref: '#/components/schemas/ConnectionId'
+                watching:
+                    type: boolean
+                    description: Watching at least one stream, from the participant's watching attribute. Omitted by older servers.
+        VoiceMode:
+            type: string
+            description: A reader takes an unknown one as active.
+            enum:
+              - active
+              - muted
+              - deafened
+        ConnectionId:
+            type: string
+            description: >
+                A media kind; `screen` and `camera` are the kinds of video
+                a participant publishes.
+            enum:
+              - voice
+              - screen
+              - camera
+        Health:
+            type: object
+            additionalProperties: false
+            required:
+              - status
+            properties:
+                status:
+                    type: string
+                    enum:
+                      - ok
+        Error:
+            type: object
+            additionalProperties: false
+            description: Every non-2xx JSON reply.
+            required:
+              - detail
+            properties:
+                detail:
+                    type: string
+                    description: English and unchanged across releases, for logs and older clients; never shown.
+                code:
+                    type: string
+                    maxLength: 64
+                    description: Stable snake_case id of the failure, present when the API names it. Clients branch on it.
+                message:
+                    type: string
+                    maxLength: 512
+                    description: User-facing text in the language negotiated from Accept-Language (English without one), present with code.
+        ValidationError:
+            type: object
+            additionalProperties: false
+            description: A 422's body.
+            required:
+              - detail
+            properties:
+                detail:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/ValidationIssue'
+                code:
+                    type: string
+                    maxLength: 64
+                    description: invalid_input.
+                message:
+                    type: string
+                    maxLength: 512
+                    description: User-facing text in the negotiated language.
+        ValidationIssue:
+            type: object
+            additionalProperties: false
+            required:
+              - type
+              - loc
+              - msg
+            properties:
+                type:
+                    type: string
+                    description: E.g. string_too_short, missing.
+                loc:
+                    type: array
+                    description: E.g. ["body", "username"].
+                    items:
+                        oneOf:
+                          - type: string
+                          - type: integer
+                msg:
+                    type: string
+                input:
+                    description: The failed value, as sent.
+                ctx:
+                    type: object
+                    additionalProperties: true
+                    description: The rule's parameters, e.g. min_length.
+
+        SpaceRoomTarget:
+            type: object
+            additionalProperties: false
+            required: [room_id, floor]
+            properties:
+                room_id: {type: integer, minimum: 0, maximum: 2147483647}
+                floor: {type: integer, minimum: -4, maximum: 4}
+        SpaceEnterRequest:
+            type: object
+            additionalProperties: false
+            properties:
+                target: {$ref: '#/components/schemas/SpaceRoomTarget'}
+                resume:
+                    type: boolean
+                    description: Recover an existing visit without replacing another active session. Excludes target when true.
+        SpaceRosterRoom:
+            type: object
+            additionalProperties: false
+            required: [room_id, floor, name, count, preview_user_ids]
+            properties:
+                room_id: {type: integer, minimum: 0, maximum: 2147483647}
+                global:
+                    type: boolean
+                    default: false
+                    description: The default room aggregates occupants across all floors under canonical floor 0.
+                floor: {type: integer, minimum: -4, maximum: 4}
+                name: {type: string, maxLength: 128}
+                count: {type: integer, minimum: 1, maximum: 128}
+                preview_user_ids:
+                    type: array
+                    maxItems: 3
+                    items: {$ref: '#/components/schemas/UserId'}
+        SpaceRoster:
+            type: object
+            additionalProperties: false
+            required: [channel_id, layout_revision, occupancy_revision, rooms, other_count]
+            properties:
+                channel_id: {$ref: '#/components/schemas/ChannelId'}
+                layout_revision: {type: integer, format: int64, minimum: 0}
+                occupancy_revision: {type: integer, format: int64, minimum: 0}
+                rooms:
+                    type: array
+                    maxItems: 3
+                    items: {$ref: '#/components/schemas/SpaceRosterRoom'}
+                other_count: {type: integer, minimum: 0, maximum: 128}
+
+        SpaceMoveKind:
+            type: string
+            enum: [teleport, jump, walk]
+        SpaceMotion:
+            type: object
+            additionalProperties: false
+            description: One accepted cell transition, never a persisted route. Apply once only when the prior occupant was at from and the snapshot places them at to on the same layout revision.
+            required: [user_id, from, to, from_floor, to_floor, kind, layout_revision]
+            properties:
+                user_id: {$ref: '#/components/schemas/UserId'}
+                from: {$ref: '#/components/schemas/SpaceCell'}
+                to: {$ref: '#/components/schemas/SpaceCell'}
+                from_floor: {type: integer, minimum: -4, maximum: 4}
+                to_floor: {type: integer, minimum: -4, maximum: 4}
+                kind: {$ref: '#/components/schemas/SpaceMoveKind'}
+                layout_revision: {type: integer, format: int64, minimum: 0}
+
+        SpaceTileChange:
+            type: object
+            additionalProperties: false
+            required: [cell, floor, tile]
+            properties:
+                cell: {$ref: '#/components/schemas/SpaceCell'}
+                floor: {type: integer, minimum: -4, maximum: 4}
+                tile: {$ref: '#/components/schemas/SpaceTile'}
+        SpaceSettingsChange:
+            type: object
+            additionalProperties: false
+            required: [style, spawn, spawn_floor]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 32}
+                spawn: {$ref: '#/components/schemas/SpaceCell'}
+                spawn_floor: {type: integer, minimum: -4, maximum: 4}
+        SpaceChanges:
+            type: object
+            additionalProperties: false
+            required: [tiles, grids, removed_floors, objects, removed_objects, walls, removed_walls, rooms, removed_rooms]
+            properties:
+                tiles: {type: array, maxItems: 131072, items: {$ref: '#/components/schemas/SpaceTileChange'}}
+                grids: {type: array, maxItems: 9, items: {$ref: '#/components/schemas/SpaceFloor'}}
+                removed_floors: {type: array, maxItems: 8, items: {type: integer, minimum: -4, maximum: 4}}
+                objects: {type: array, maxItems: 4096, items: {$ref: '#/components/schemas/SpaceObject'}}
+                removed_objects: {type: array, maxItems: 4096, items: {type: integer, minimum: 1, maximum: 2147483646}}
+                walls: {type: array, maxItems: 4096, items: {$ref: '#/components/schemas/SpaceWall'}}
+                removed_walls: {type: array, maxItems: 4096, items: {type: integer, minimum: 1, maximum: 2147483646}}
+                rooms: {type: array, maxItems: 257, items: {$ref: '#/components/schemas/SpaceRoom'}}
+                removed_rooms: {type: array, maxItems: 257, items: {type: integer, minimum: 1, maximum: 2147483646}}
+                settings: {$ref: '#/components/schemas/SpaceSettingsChange'}
+        SpaceEditOperation:
+            type: object
+            additionalProperties: false
+            required: [kind]
+            properties:
+                kind: {type: string, enum: [changes, rotate_object]}
+                changes: {$ref: '#/components/schemas/SpaceChanges'}
+                object_id: {type: integer, minimum: 1, maximum: 2147483646}
+        SpaceEditRequest:
+            type: object
+            additionalProperties: false
+            required: [revision, catalog, request_id, operations]
+            properties:
+                revision: {type: integer, format: int64, minimum: 0}
+                catalog: {type: string, minLength: 1, maxLength: 64}
+                request_id: {type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$'}
+                operations: {type: array, minItems: 1, maxItems: 64, items: {$ref: '#/components/schemas/SpaceEditOperation'}}
+        SpaceNavigationFloor:
+            type: object
+            additionalProperties: false
+            required: [level, origin, width, height, free, connections]
+            properties:
+                level: {type: integer, minimum: -4, maximum: 4}
+                origin: {$ref: '#/components/schemas/SpaceCell'}
+                width: {type: integer, minimum: 1, maximum: 64}
+                height: {type: integer, minimum: 1, maximum: 64}
+                free: {type: string, maxLength: 1024, pattern: '^[0-9a-f]+$'}
+                connections: {type: string, maxLength: 8192, pattern: '^[0-9a-f]+$', description: "One byte per cell, NESW passable-edge bits; neighboring cell edges are reciprocal."}
+        SpaceLayoutPatch:
+            type: object
+            additionalProperties: false
+            required: [base_revision, revision, catalog, changes, navigation]
+            properties:
+                base_revision: {type: integer, format: int64, minimum: 0}
+                revision: {type: integer, format: int64, minimum: 0}
+                catalog: {type: string, minLength: 1, maxLength: 64}
+                changes: {$ref: '#/components/schemas/SpaceChanges'}
+                navigation: {type: array, maxItems: 9, items: {$ref: '#/components/schemas/SpaceNavigationFloor'}}

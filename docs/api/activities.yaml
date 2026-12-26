@@ -1,0 +1,543 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord activities
+    version: '1.0'
+security:
+  - Bearer: []
+x-browser-resources:
+    description: >
+        Optional resources owned by a registered app module. These browser routes
+        use a per-view capability and never accept the account Bearer token.
+        Native REST and WebSocket authorization and their wire types are unchanged.
+    bootstrap:
+        method: GET
+        path: /gateway/activities/resources/{activity_id}/view/{ticket}/
+        description: >
+            A resource-enabled join returns this exact path-only launch URL.
+            The opaque ticket expires after 60 seconds and can be redeemed once.
+            A successful page load sets an HttpOnly, SameSite=Strict cookie scoped
+            to /gateway/activities/resources/{activity_id}/ for at most 12 hours.
+            Secure is required except for explicitly configured HTTP loopback apps.
+            Reload of the same consumed ticket requires its own redeemed cookie;
+            another ticket or another view cookie does not authorize the page.
+            With an explicit web parent origin, an iframe navigation to the
+            private bootstrap names that origin in frame-ancestors and enables
+            COEP require-corp and CORP same-site. Top-level loads keep their
+            existing response policy. The cookie keeps its scope and policy.
+    module_routes:
+        prefix: /gateway/activities/resources/{activity_id}/
+        description: >
+            Each registered module declares its methods, relative paths and whether
+            a response streams. Cookie possession alone is insufficient: every
+            request requires the original active Session, current access, unexpired
+            participation lease, matching SID/grant and fresh ACTIVE LiveKit proof.
+            Streams repeat access and voice checks every two seconds and terminate
+            on revocation. Resource traffic never renews the native view lease.
+            Mutations require a same-origin request and an app-defined bounded body.
+            Query credentials are rejected. Responses use Cache-Control=no-store,
+            Referrer-Policy=no-referrer and X-Content-Type-Options=nosniff.
+            Admission is bounded to 32 requests overall, eight per account,
+            600 requests per minute per trusted peer IP and 120 per view.
+    privacy: >
+        Tickets, resource cookies and app-private input are excluded from logs,
+        shared state and WebSocket broadcasts. Private app documents are encrypted
+        at rest. Resource URLs and capability cookies are scoped to one view and
+        activity; logout, SID/grant replacement or access loss invalidates them.
+paths:
+    /gateway/activities/native/{activity_id}/resources:
+        post:
+            operationId: post_activity_resource
+            description: >
+                Private native-host delivery to an explicitly native-enabled,
+                non-streaming application resource. Requires the account Bearer
+                token and fresh activity participation, session, SID, grant and
+                ACTIVE voice proof. The activity determines the application;
+                callers cannot select another module. Browser cookies do not
+                authorize this operation. Body and response are private and
+                excluded from request logs and shared activity state.
+                The native authorization browser injects its captured callback
+                into the payload and publishes only the app's sanitized JSON
+                result to the initiating activity view. Maximum body 64 KiB.
+            parameters:
+              - name: activity_id
+                in: path
+                required: true
+                schema:
+                    $ref: '#/components/schemas/ActivityId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ActivityResourceRequest'
+            responses:
+                '200':
+                    description: Sanitized application result.
+                    content:
+                        application/json:
+                            schema: {type: object, additionalProperties: true}
+                '400': {$ref: '#/components/responses/Error'}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '413': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/activities:
+        parameters:
+          - name: server_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+          - name: channel_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+        get:
+            operationId: list_activities
+            description: >
+                Registered hosted applications and the open activities in this voice channel.
+                Non-members receive 404, members without ViewChannel and Connect 403.
+                Does not join an activity. Cache-Control no-store.
+                Applications are hidden when this client build does not satisfy
+                their beta_only or optional min_client_version requirements.
+                Both client_version and client_beta=true are required for beta-only
+                applications. Missing either field excludes all beta-only apps.
+                Missing client_version cannot satisfy a minimum-version requirement.
+            parameters:
+              - name: client_version
+                in: query
+                schema:
+                    $ref: '#/components/schemas/ActivityClientVersion'
+              - name: client_beta
+                in: query
+                schema:
+                    type: boolean
+                description: Whether the running client build is a beta or development build, independent of the selected update channel. Absent means false.
+            responses:
+                '200':
+                    description: Available applications and current activity.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ActivityList'
+                '400': {$ref: '#/components/responses/Error'}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+        post:
+            operationId: join_activity
+            x-retry-safe: true
+            description: >
+                Opt in to an app's activity in the voice channel, creating it when absent.
+                At most one instance of each app is open per voice channel. Every participant
+                has equal control. The caller must have a fresh ACTIVE numeric
+                LiveKit participant carrying the protected driscord.grant of this
+                authenticated session. Repeated joins are idempotent. Browser
+                cookies and credentials in URLs are not accepted for this native
+                operation. Resource-enabled apps receive a private path-only
+                browser bootstrap URL in the launch response.
+                Starting or joining one app preserves all other apps and their participants.
+                A caller may participate in several apps at once. Passive listener joins
+                require an existing instance of the selected app and never create one.
+                Reconnects, mode changes and joins from an availability summary
+                supply expected_activity_id. The current session ID and app must
+                still match under the channel lock or the server returns 404;
+                a conditional join never creates or replaces a session.
+                The same beta_only and min_client_version checks as the catalog
+                apply to every join, including listeners and conditional joins.
+                An incompatible client receives 403 before participation changes.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/JoinActivityRequest'
+            responses:
+                '200':
+                    description: Native bridge application launch information.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ActivityLaunch'
+                '400': {$ref: '#/components/responses/Error'}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/activities/{activity_id}:
+        delete:
+            operationId: leave_activity
+            description: >
+                Immediately leave the activity for this authenticated session.
+                A missing participation is a successful no-op. Native participation
+                leases last 30 seconds and are renewed only by live WebSocket
+                Ping/Pong. The activity closes and resets in the same transaction
+                that removes its final participant or passive listener. A transport
+                disconnect keeps participation until its lease expires; it does not
+                remove a still-current view. Returning to the call keeps membership,
+                while explicitly leaving removes it without automatic rejoining.
+            parameters:
+              - name: server_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+              - name: channel_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+              - name: activity_id
+                in: path
+                required: true
+                schema:
+                    $ref: '#/components/schemas/ActivityId'
+            responses:
+                '204': {description: Left the activity.}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /gateway/activities/{activity_id}:
+        get:
+            operationId: activity_socket
+            description: >
+                Native authenticated activity WebSocket. Authorization Bearer is
+                required; account credentials are never given to the browser. The client sends
+                bounded generic AppMessage frames. The registered Go app handler
+                validates their payload. Reconnect receives a full snapshot and
+                must not replay queued commands. Each accepted request_id receives
+                an ack and is deduplicated for this activity and session. Durable
+                revisions order snapshots; outbox IDs do not imply commit order.
+                Close 4001 means access token expired. Close 4003 means session,
+                access or voice participation revoked;
+                4004 means activity closed; 1012 shutdown; 1013 transport overload.
+                An SFU outage rejects controls with voice_unavailable and preserves
+                the activity state. Disconnected native views expire after their
+                30-second participation lease even while voice remains active.
+                Maximum incoming frame 16 KiB, payload 12 KiB, state 64 KiB,
+                JSON depth 32, 10 frames/second;
+                outgoing queue at most 32 frames/256 KiB, send deadline five seconds.
+                The running client's version and beta flag are checked against the
+                same app requirements before the WebSocket upgrade.
+            parameters:
+              - name: activity_id
+                in: path
+                required: true
+                schema:
+                    $ref: '#/components/schemas/ActivityId'
+              - name: client_version
+                in: query
+                schema:
+                    $ref: '#/components/schemas/ActivityClientVersion'
+              - name: client_beta
+                in: query
+                schema:
+                    type: boolean
+            responses:
+                '101': {description: Activity snapshots, acknowledgements and errors.}
+                '400': {$ref: '#/components/responses/Error'}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /gateway/activities/resources/{activity_id}/browser:
+        get:
+            operationId: activity_view_socket
+            summary: Synchronize a browser Activity view
+            description: >
+                Same-origin WebSocket for an embedded resource view, available
+                only in deployments with an explicitly configured web Activity
+                parent. Authentication uses the existing path-scoped HttpOnly
+                Activity view cookie and exact registered Activity Origin.
+                It sends ActivityViewContextFrame and then ActivityServerFrame.
+                It accepts ActivityCommandFrame, using the same frame sizes,
+                queue limits, rate limits and deduplication as activity_socket.
+                A view cannot renew participation or follow a replaced voice grant.
+            security:
+              - ActivityResourceView: []
+            parameters:
+              - name: activity_id
+                in: path
+                required: true
+                schema: {$ref: '#/components/schemas/ActivityId'}
+            responses:
+                '101': {description: Activity view context, snapshots, acknowledgements and errors.}
+                '400': {$ref: '#/components/responses/Error'}
+                '401': {$ref: '#/components/responses/Error'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+        ActivityResourceView:
+            type: apiKey
+            in: cookie
+            name: driscord_activity_resource
+    responses:
+        Error:
+            description: Refused; Cache-Control no-store.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+    schemas:
+        ActivityResourceRequest:
+            type: object
+            additionalProperties: false
+            required: [resource_path, payload]
+            properties:
+                resource_path:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                    pattern: '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$'
+                payload: {type: object, additionalProperties: true}
+        ActivityId:
+            type: string
+            minLength: 1
+            maxLength: 64
+        ActivityClientVersion:
+            type: string
+            minLength: 5
+            maxLength: 62
+            pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+            description: >
+                Core version X.Y.Z of the running client build. Components are
+                unsigned 64-bit integers and compare numerically. Prerelease and
+                build suffixes are excluded, so a beta of X.Y.Z satisfies a minimum
+                of X.Y.Z. The separate client_beta flag controls beta availability.
+        ActivityApp:
+            type: object
+            additionalProperties: false
+            required: [app_id, name, url, origin, sdk_version]
+            properties:
+                app_id: {type: string, minLength: 1, maxLength: 64}
+                name: {type: string, minLength: 1, maxLength: 128}
+                name_ru: {type: string, minLength: 1, maxLength: 128, description: Optional Russian display name of the app.}
+                url: {type: string, minLength: 1, maxLength: 2048}
+                origin: {type: string, minLength: 1, maxLength: 2048}
+                sdk_version: {type: integer, minimum: 1, maximum: 1}
+                icon_url:
+                    type: string
+                    minLength: 1
+                    maxLength: 2048
+                    description: Optional public app-bundle icon URL relative to the API origin; absent uses a generic client placeholder.
+                category:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                    description: Optional grouping key for the activity picker. Clients group missing or unfamiliar keys under Other.
+        ActivitySummary:
+            type: object
+            additionalProperties: false
+            required: [activity_id, app_id, app_name, participant_count, participant_user_ids]
+            properties:
+                activity_id: {$ref: '#/components/schemas/ActivityId'}
+                app_id: {type: string}
+                app_name: {type: string}
+                name_ru: {type: string, minLength: 1, maxLength: 128, description: Optional Russian display name of the app.}
+                icon_url:
+                    type: string
+                    minLength: 1
+                    maxLength: 2048
+                    description: Optional public app-bundle icon URL relative to the API origin, supplied by the app registry.
+                participant_count: {type: integer, minimum: 0}
+                participant_user_ids:
+                    type: array
+                    description: Sorted unique explicitly joined users; background listeners are excluded. Visible only to authorized channel viewers.
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                media_user_ids:
+                    type: array
+                    description: Sorted unique users with a current playback lease, including explicit participants and background listeners; used to locate media preview sources.
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                preview:
+                    $ref: '#/components/schemas/ActivityPreview'
+        ActivityMark:
+            type: object
+            additionalProperties: false
+            required: [label, color, sides, dimmed]
+            properties:
+                label: {type: string, minLength: 1, maxLength: 8}
+                color: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+                sides: {type: integer, minimum: 0, maximum: 12, description: Zero places this label in the caption row.}
+                dimmed: {type: boolean}
+        ActivityPopup:
+            type: object
+            additionalProperties: false
+            description: Public transient participant announcement. Deduplicate by activity and sequence. Expires five seconds after creation.
+            required: [user_id, sequence, created_ms, marks]
+            properties:
+                user_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                sequence: {type: integer, format: int64, minimum: 1}
+                created_ms: {type: integer, format: int64, minimum: 1}
+                marks: {type: array, minItems: 1, maxItems: 18, items: {$ref: '#/components/schemas/ActivityMark'}}
+        ActivityPreview:
+            type: object
+            additionalProperties: false
+            description: Optional app-owned information projected from public state for the channel list.
+            required: [title]
+            properties:
+                title: {type: string, minLength: 1, maxLength: 256}
+                subtitle: {type: string, maxLength: 128}
+                compact: {type: boolean, description: The activity supports a narrow panel inside the Space.}
+                popups: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/ActivityPopup'}}
+                video:
+                    type: boolean
+                    description: The app can provide on-demand silent video preview frames for its current state.
+                audio:
+                    type: boolean
+                    description: >
+                        The current source supports audio through the embedded activity player,
+                        independently of video preview capability or playback state. A selected
+                        source may advertise audio while paused. Absent means false.
+        ActivityList:
+            type: object
+            additionalProperties: false
+            required: [apps, activity]
+            properties:
+                apps:
+                    type: array
+                    items: {$ref: '#/components/schemas/ActivityApp'}
+                activity:
+                    description: Legacy single-activity projection, selected in registry order. Prefer activities when present.
+                    allOf:
+                      - $ref: '#/components/schemas/ActivitySummary'
+                    nullable: true
+                activities:
+                    type: array
+                    description: Complete list of open activities in this channel, ordered by app_id then activity_id. An empty array clears the channel. New servers always include this field.
+                    items: {$ref: '#/components/schemas/ActivitySummary'}
+        JoinActivityRequest:
+            type: object
+            additionalProperties: false
+            required: [app_id]
+            properties:
+                app_id: {type: string, minLength: 1, maxLength: 64}
+                listener:
+                    type: boolean
+                    default: false
+                    description: >
+                        Desired participation mode. True attaches background playback to an
+                        existing matching activity without adding the user to its public joined
+                        roster; it cannot create an activity. False explicitly joins and remains
+                        joined independently of window visibility. Repeating this operation may
+                        promote or demote the same leased participation without restarting playback.
+                expected_activity_id:
+                    $ref: '#/components/schemas/ActivityId'
+                client_version:
+                    $ref: '#/components/schemas/ActivityClientVersion'
+                client_beta:
+                    type: boolean
+                    description: Whether the running client build is a beta or development build. Absent means false.
+        ActivityLaunch:
+            type: object
+            additionalProperties: false
+            required: [activity_id, app_id, app_name, url, origin, sdk_version]
+            properties:
+                activity_id: {$ref: '#/components/schemas/ActivityId'}
+                app_id: {type: string}
+                app_name: {type: string}
+                name_ru: {type: string, minLength: 1, maxLength: 128, description: Optional Russian display name of the app.}
+                url:
+                    type: string
+                    description: >
+                        Exact top-level page URL. Resource-enabled apps use a
+                        short-lived per-view bootstrap ticket in the path, with no
+                        query or fragment. Treat the complete URL as a secret and
+                        do not log it or share it with another participant.
+                origin: {type: string}
+                sdk_version: {type: integer}
+        ActivityCommandFrame:
+            type: object
+            additionalProperties: false
+            required: [type, request_id, payload]
+            properties:
+                type: {type: string, enum: [app_message]}
+                request_id: {type: string, minLength: 1, maxLength: 64}
+                payload:
+                    type: object
+                    additionalProperties: true
+        ActivityViewContextFrame:
+            type: object
+            additionalProperties: false
+            required: [type, activity_id, app_id, server_id, channel_id, user_id]
+            properties:
+                type: {type: string, enum: [view_context]}
+                activity_id: {$ref: '#/components/schemas/ActivityId'}
+                app_id: {type: string}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                user_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+        ActivityParticipant:
+            type: object
+            additionalProperties: false
+            required: [user_id]
+            properties:
+                user_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                display_name:
+                    type: string
+                    description: Public display name or username in a browser Activity view.
+                avatar_url:
+                    type: string
+                    description: Same-origin public avatar path in a browser Activity view.
+        ActivitySnapshotFrame:
+            type: object
+            additionalProperties: false
+            required: [type, activity_id, app_id, revision, server_time_ms, participants, state]
+            properties:
+                type: {type: string, enum: [snapshot]}
+                activity_id: {$ref: '#/components/schemas/ActivityId'}
+                app_id: {type: string}
+                revision: {type: integer, format: int64, minimum: 1}
+                server_time_ms: {type: integer, format: int64}
+                participants:
+                    type: array
+                    description: Explicitly joined users; background playback listeners are excluded.
+                    items: {$ref: '#/components/schemas/ActivityParticipant'}
+                state:
+                    type: object
+                    additionalProperties: true
+                    description: Opaque state owned and validated by the registered app handler.
+        ActivityAckFrame:
+            type: object
+            required: [type, request_id, revision]
+            properties:
+                type: {type: string, enum: [ack]}
+                request_id: {type: string}
+                revision: {type: integer, format: int64}
+        ActivityErrorFrame:
+            type: object
+            required: [type, code, message]
+            properties:
+                type: {type: string, enum: [error]}
+                request_id: {type: string}
+                code: {type: string}
+                message: {type: string}
+        ActivityServerFrame:
+            oneOf:
+              - $ref: '#/components/schemas/ActivitySnapshotFrame'
+              - $ref: '#/components/schemas/ActivityAckFrame'
+              - $ref: '#/components/schemas/ActivityErrorFrame'
+            discriminator:
+                propertyName: type
+                mapping:
+                    snapshot: '#/components/schemas/ActivitySnapshotFrame'
+                    ack: '#/components/schemas/ActivityAckFrame'
+                    error: '#/components/schemas/ActivityErrorFrame'

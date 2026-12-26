@@ -1,0 +1,1034 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord users
+    description: >
+        Accounts; only our own can be changed, under /users/me. Our id comes
+        with the TokenPair.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /users/me/telemetry-token:
+        post:
+            operationId: telemetry_token_create
+            description: Issues a short-lived, write-only grant for the separate same-origin diagnostic receiver.
+            responses:
+                '200':
+                    description: Telemetry enabled
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TelemetryGrant'
+
+    /users/me/gifs/search:
+        get:
+            operationId: users_me_gifs_search
+            description: Searches GIFs through the configured KLIPY upstream provider.
+            parameters:
+              - name: q
+                in: query
+                required: false
+                description: Search query (required, 1 to 200 characters after trimming).
+                schema:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+              - name: page
+                in: query
+                required: false
+                schema:
+                    type: integer
+                    minimum: 1
+                    maximum: 50
+                    default: 1
+              - name: locale
+                in: query
+                required: false
+                schema:
+                    type: string
+                    pattern: '^[a-z]{2}$'
+            responses:
+                '200':
+                    description: KLIPY GIF search response.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                additionalProperties: true
+                '401':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '502':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /users/customization-catalog:
+        get:
+            operationId: users_customization_catalog
+            security: []
+            description: The current public catalog of client themes and avatar frames. No session is required.
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/CustomizationCatalog'
+
+    /users/customization-assets/png/{asset_revision}:
+        get:
+            operationId: users_customization_asset_get
+            security: []
+            description: >
+                Public immutable server-bundled cosmetic PNG identified by its
+                SHA-256. Retained revisions remain available after catalog changes.
+            parameters:
+              - name: asset_revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+            responses:
+                '200':
+                    description: Validated static PNG, at most 8 MiB and 4096 pixels per dimension.
+                    headers:
+                        Cache-Control:
+                            schema:
+                                type: string
+                                enum:
+                                  - public, max-age=31536000, immutable
+                    content:
+                        image/png:
+                            schema:
+                                $ref: '#/components/schemas/Image'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/search:
+        post:
+            operationId: users_list
+            description: Matching accounts, by username; unknown ids are left out.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/UserFilter'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '../definitions/common.yaml#/components/schemas/User'
+
+    /users/me:
+        patch:
+            operationId: users_me_patch
+            description: >
+                An omitted field is kept. A server tag selection requires current
+                membership and a configured tag; null selects no tag. Changing
+                display name, visibility and tag selection commits atomically.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/UserUpdate'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+
+                '404':
+                    description: The selected server tag is unavailable, without exposing whether the server exists.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /users/me/appearance:
+        patch:
+            operationId: users_me_appearance_patch
+            description: >
+                Updates the signed-in user's profile decorations. Omission keeps
+                a setting, and null resets it. Choices are validated against the
+                current customization catalog.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/UserAppearanceUpdate'
+            responses:
+                '200':
+                    description: Updated profile.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '413':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/avatar:
+        put:
+            operationId: users_me_avatar_put
+            description: >
+                One file, at most 5 MiB and 4,194,304 decoded pixels. A live session
+                is checked before multipart parsing. Decode and re-encode as a
+                metadata-free PNG, at most 512 pixels per side; animation is refused.
+                Publish atomically before committing the new profile URL. A new
+                picture drops the avatar animation.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: '#/components/schemas/AvatarUpload'
+                        encoding:
+                            file:
+                                contentType: image/jpeg, image/png, image/gif, image/webp
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '400':
+                    description: Empty, malformed or truncated image; invalid multipart.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '413':
+                    description: File over 5 MiB, too many decoded pixels or multipart headers too large.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '415':
+                    description: Unsupported MIME type or actual image format does not match it.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '408':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Animation or image decoding deadline exceeded.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/profile-banner:
+        put:
+            operationId: users_me_profile_banner_put
+            description: >
+                Upload a static profile banner using the same limits and image
+                normalization as an avatar. Profile and server document
+                revisions change only when the banner image changes.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: '#/components/schemas/AvatarUpload'
+                        encoding:
+                            file:
+                                contentType: image/jpeg, image/png, image/gif, image/webp
+            responses:
+                '200':
+                    description: Updated profile.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '400':
+                    $ref: '#/components/responses/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '413':
+                    $ref: '#/components/responses/Error'
+                '415':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: users_me_profile_banner_delete
+            description: Remove the current banner image. Repeating the request leaves the profile unchanged.
+            responses:
+                '200':
+                    description: Updated profile.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '401':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/profile-banner/{revision}:
+        get:
+            operationId: users_profile_banner_get
+            description: Read the currently published profile banner. Removed or replaced revisions return 404.
+            security: []
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - name: revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+            responses:
+                '200':
+                    description: Current normalized PNG.
+                    content:
+                        image/png:
+                            schema:
+                                $ref: '#/components/schemas/Image'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/recovery-code:
+        post:
+            operationId: users_me_recovery_code_issue
+            description: Replaces the saved recovery code after checking the current password. The new code is returned once.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RecoveryCodeIssueRequest'
+            responses:
+                '200':
+                    description: A new private recovery code.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/RecoveryCodeIssued'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    description: The current password is incorrect. Error code invalid_credentials.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/email/verification:
+        get:
+            operationId: users_me_email_verification_get
+            description: Reports whether the current address may be used for account recovery.
+            responses:
+                '200':
+                    description: Verification state of the current address.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/EmailVerificationStatus'
+                '401':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/email/verification/request:
+        post:
+            operationId: users_me_email_verification_request
+            description: Requests a short-lived verification code after checking the current password.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/EmailVerificationRequest'
+            responses:
+                '202':
+                    description: Verification email queued.
+                    headers:
+                        Retry-After:
+                            description: Seconds before another email verification request for this address.
+                            schema:
+                                type: integer
+                                minimum: 1
+                '401':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    description: The current password is incorrect. Error code invalid_credentials.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: './auth.yaml#/components/responses/RetryLater'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/email/verification/confirm:
+        post:
+            operationId: users_me_email_verification_confirm
+            description: Confirms and saves the address shown in the request. The previous address remains active until confirmation.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/EmailVerificationConfirmRequest'
+            responses:
+                '204':
+                    description: Address confirmed.
+                '400':
+                    description: Invalid, expired or already used code. Error code invalid_recovery_proof.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    description: The address is already in use.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/telegram:
+        get:
+            operationId: users_me_telegram_get
+            description: >
+                The Telegram account linked to ours by `/login` in the bot. The
+                link has no expiry and survives our sessions; it ends with
+                `/logout` in the bot or a delete here. 404 without one.
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TelegramAccount'
+                '404':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: users_me_telegram_delete
+            description: Unlinks the Telegram account; nothing linked is not an error.
+            responses:
+                '204':
+                    description: Unlinked
+
+    /users/{user_id}:
+        get:
+            operationId: users_get
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/avatar:
+        get:
+            operationId: users_avatar_get
+            description: Current normalized avatar, no token. This legacy URL revalidates.
+            security: []
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            responses:
+                '200':
+                    description: OK
+                    headers:
+                        Cache-Control:
+                            schema:
+                                type: string
+                                enum:
+                                  - no-cache
+                    content:
+                        image/png:
+                            schema:
+                                $ref: '#/components/schemas/Image'
+                '404':
+                    description: No such account, or no picture.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /users/me/avatar-animation/{frames}/{fps}:
+        put:
+            operationId: users_me_avatar_animation_put
+            description: >
+                The reel played over the current avatar while the user speaks:
+                one JPEG of `frames` cells, 192 pixels a side, row by row, eight
+                to a row, so 192 x min(frames, 8) wide and 192 x ceil(frames / 8)
+                high. At most 5 MiB. Decoded and re-encoded without metadata.
+                It belongs to the current picture and goes when that changes.
+            parameters:
+              - name: frames
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    minimum: 2
+                    maximum: 64
+              - name: fps
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    minimum: 1
+                    maximum: 30
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: '#/components/schemas/AvatarAnimationUpload'
+                        encoding:
+                            file:
+                                contentType: image/jpeg
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/User'
+                '400':
+                    description: Empty, malformed or truncated image, or not the size its frames need; invalid multipart.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '409':
+                    description: The account has no picture to animate.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '413':
+                    description: File over 5 MiB or multipart headers too large.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '415':
+                    description: Not a JPEG, or the bytes do not match that type.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '408':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Frames or fps out of range, or image decoding deadline exceeded.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/avatar-animation/{revision}:
+        get:
+            operationId: users_avatar_animation_get
+            description: >
+                The current reel, an immutable JPEG identified by its SHA-256. A
+                replaced or removed animation returns 404.
+            security: []
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - name: revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+            responses:
+                '200':
+                    description: OK
+                    headers:
+                        Cache-Control:
+                            schema:
+                                type: string
+                                enum:
+                                  - public, max-age=31536000, immutable
+                    content:
+                        image/jpeg:
+                            schema:
+                                $ref: '#/components/schemas/Image'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/avatar/{revision}:
+        get:
+            operationId: users_avatar_revision_get
+            description: >
+                Immutable normalized PNG identified by its SHA-256. A retained URL
+                always returns the same bytes; evicted history returns 404. The
+                default per-user retention is 16 blobs including the current avatar.
+            security: []
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - name: revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+            responses:
+                '200':
+                    description: OK
+                    headers:
+                        Cache-Control:
+                            schema:
+                                type: string
+                                enum:
+                                  - public, max-age=31536000, immutable
+                    content:
+                        image/png:
+                            schema:
+                                $ref: '#/components/schemas/Image'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+
+    parameters:
+        UserId:
+            name: user_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/UserId'
+
+    responses:
+        Invalid:
+            description: Off its schema.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/ValidationError'
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    schemas:
+        TelemetryGrant:
+            type: object
+            required: [write_token, expires_in, path, max_events]
+            properties:
+                write_token: {type: string}
+                expires_in: {type: integer}
+                path: {type: string}
+                max_events: {type: integer}
+
+        RecoveryCodeIssueRequest:
+            type: object
+            additionalProperties: false
+            required: [current_password]
+            properties:
+                current_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/Password'
+        RecoveryCodeIssued:
+            type: object
+            additionalProperties: false
+            required: [recovery_code]
+            properties:
+                recovery_code:
+                    $ref: '../definitions/common.yaml#/components/schemas/SavedRecoveryCode'
+        EmailVerificationStatus:
+            type: object
+            additionalProperties: false
+            required: [verified]
+            properties:
+                verified:
+                    type: boolean
+        EmailVerificationRequest:
+            type: object
+            additionalProperties: false
+            required: [email, current_password]
+            properties:
+                email:
+                    $ref: '../definitions/common.yaml#/components/schemas/Email'
+                current_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/Password'
+        EmailVerificationConfirmRequest:
+            type: object
+            additionalProperties: false
+            required: [email, code]
+            properties:
+                email:
+                    $ref: '../definitions/common.yaml#/components/schemas/Email'
+                code:
+                    $ref: '../definitions/common.yaml#/components/schemas/EmailRecoveryCode'
+        UserFilter:
+            type: object
+            additionalProperties: false
+            description: Exactly one of ids and query.
+            oneOf:
+              - required:
+                  - ids
+              - required:
+                  - query
+            properties:
+                ids:
+                    type: array
+                    maxItems: 100
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                query:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                    description: Prefix of the username or display name.
+                limit:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                    default: 50
+        UserUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                display_name:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/Name'
+                    nullable: true
+                    description: Null clears it; the username is shown.
+                pronouns:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ProfilePronouns'
+                    nullable: true
+                    description: Null clears the field. Omission keeps the previous value.
+                bio:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ProfileBio'
+                    nullable: true
+                    description: Null clears the field. Omission keeps the previous value.
+                visibility:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserVisibility'
+                server_tag_server_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                    nullable: true
+                    description: Select a tag of a server you belong to. Null selects no tag; omitted keeps it.
+        UserAppearanceUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                profile_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: Null restores the default profile accent.
+                avatar_frame:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Null removes the avatar frame.
+                profile_effect:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Null removes the profile effect.
+                profile_frame:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Null removes the profile card frame.
+                display_name_style:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Null removes the display name style.
+                display_name_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: Null restores the style font.
+                display_name_color:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: Null restores the style color.
+        CustomizationCatalog:
+            type: object
+            additionalProperties: false
+            required: [themes, avatar_frames]
+            properties:
+                themes:
+                    type: array
+                    maxItems: 64
+                    items:
+                        $ref: '#/components/schemas/CustomizationTheme'
+                avatar_frames:
+                    type: array
+                    maxItems: 128
+                    items:
+                        $ref: '#/components/schemas/CustomizationAvatarFrame'
+                profile_effects:
+                    type: array
+                    maxItems: 128
+                    items:
+                        $ref: '#/components/schemas/CustomizationProfileDecoration'
+                profile_frames:
+                    type: array
+                    maxItems: 128
+                    items:
+                        $ref: '#/components/schemas/CustomizationProfileDecoration'
+                display_name_styles:
+                    type: array
+                    maxItems: 128
+                    items:
+                        $ref: '#/components/schemas/CustomizationDisplayNameStyle'
+        CustomizationTheme:
+            type: object
+            additionalProperties: false
+            required: [id, name, name_ru, base, colors]
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                name_ru:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                base:
+                    type: string
+                    pattern: '^(system|light|dark|amoled|contrast)$'
+                colors:
+                    type: array
+                    maxItems: 128
+                    items:
+                        $ref: '#/components/schemas/CustomizationColor'
+        CustomizationColor:
+            type: object
+            additionalProperties: false
+            required: [token, value]
+            properties:
+                token:
+                    type: string
+                    pattern: '^[a-z][A-Za-z0-9]{0,31}$'
+                    description: A semantic color token recognized by the client.
+                value:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+        CustomizationAvatarFrame:
+            type: object
+            additionalProperties: false
+            required: [id, name, name_ru, color, rings, marker]
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                name_ru:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                color:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                rings:
+                    type: integer
+                    minimum: 1
+                    maximum: 2
+                marker:
+                    type: boolean
+                shape:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    description: Decoration shape. The ring fields are the fallback for older clients.
+                asset:
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationArtwork'
+                    description: Static square PNG overlay; slice, frames and fps must be absent. Existing fields remain the fallback.
+        CustomizationProfileDecoration:
+            type: object
+            additionalProperties: false
+            required: [id, name, name_ru, style, color, accent]
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                name_ru:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                style:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    description: Rendering style for a profile effect or profile card frame.
+                color:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                accent:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                asset:
+                    allOf:
+                      - $ref: '#/components/schemas/CustomizationArtwork'
+                    description: >
+                        Profile frames require slice and omit frames/fps. Profile
+                        effects require frames/fps and omit slice. Existing fields
+                        remain the fallback.
+        CustomizationArtwork:
+            type: object
+            additionalProperties: false
+            required: [revision]
+            description: >
+                Same-origin PNG at /users/customization-assets/png/{revision}. No
+                external URL is accepted. At most 8 MiB, 4096 pixels per dimension
+                and 16,777,216 pixels. Animated PNG chunks are prohibited; effects
+                use a static atlas instead.
+            properties:
+                revision:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: Lowercase SHA-256 of the exact PNG bytes.
+                slice:
+                    type: integer
+                    minimum: 1
+                    maximum: 128
+                    description: Uniform nine-slice edge in source pixels; both image dimensions must exceed twice this value.
+                frames:
+                    type: integer
+                    minimum: 2
+                    maximum: 60
+                    description: >
+                        Row-major effect atlas with min(8, frames) columns and
+                        ceil(frames / 8) rows. Image dimensions must divide evenly
+                        by the column and row counts; unused trailing cells are ignored.
+                fps:
+                    type: integer
+                    minimum: 1
+                    maximum: 30
+        CustomizationDisplayNameStyle:
+            type: object
+            additionalProperties: false
+            required: [id, name, name_ru, font, style, color, accent]
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                name_ru:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                font:
+                    $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                style:
+                    $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                color:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                accent:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+        AvatarUpload:
+            type: object
+            additionalProperties: false
+            required:
+              - file
+            properties:
+                file:
+                    type: string
+                    format: binary
+                    description: Static JPEG, PNG, GIF or WebP matching the part's Content-Type; up to 5 MiB and 4,194,304 pixels.
+        AvatarAnimationUpload:
+            type: object
+            additionalProperties: false
+            required:
+              - file
+            properties:
+                file:
+                    type: string
+                    format: binary
+                    description: A JPEG of the frames; up to 5 MiB.
+        TelegramAccount:
+            type: object
+            additionalProperties: false
+            required:
+              - linked_at
+            properties:
+                username:
+                    type: string
+                    maxLength: 32
+                    description: The Telegram @username at the time of linking, without the @; omitted without one.
+                linked_at:
+                    type: string
+                    format: date-time
+        Image:
+            type: string
+            format: binary

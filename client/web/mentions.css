@@ -1,0 +1,41 @@
+.web-mention-popup {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 120;
+    max-height: min(320px, calc(100dvh - 16px));
+    overflow: auto;
+    padding: 4px;
+    border: 0;
+    border-radius: var(--control-radius);
+    background: var(--panel);
+    color: var(--normal);
+    scrollbar-width: thin;
+}
+.web-mention-option {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    height: 52px;
+    overflow: hidden;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 0 12px;
+    border-radius: var(--small-radius);
+    background: transparent;
+    color: var(--normal);
+    text-align: left;
+}
+.web-mention-option[aria-selected="true"], .web-mention-option:hover { background: var(--hover); }
+/* ChatInput.qml uses a 36px AvatarBox. The popup lives outside #app. */
+.web-mention-option .web-mention-avatar { flex: none; width: 36px; height: 36px; font-size: 15px; overflow: hidden; }
+.web-mention-avatar > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.web-mention-identity { display: grid; min-width: 0; gap: 2px; line-height: normal; }
+.web-mention-identity strong, .web-mention-identity small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.web-mention-identity strong { color: var(--strong); font-size: var(--font-md); font-weight: 600; }
+.web-mention-identity small { color: var(--muted); font-size: var(--font-caption); }

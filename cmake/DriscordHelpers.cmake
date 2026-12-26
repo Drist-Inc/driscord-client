@@ -1,0 +1,87 @@
+include_guard(GLOBAL)
+
+# driscord_cache_from_env(<var> <type> <fallback> <doc>): declares cache entry
+# <var>, defaulting to $ENV{<var>} when that is set and non-empty, else to
+# <fallback>. An existing cache value always wins.
+function(driscord_cache_from_env var type fallback doc)
+    set(default "${fallback}")
+    if(NOT "$ENV{${var}}" STREQUAL "")
+        set(default "$ENV{${var}}")
+    endif()
+    set(${var} "${default}" CACHE ${type} "${doc}")
+endfunction()
+
+function(driscord_git_server out)
+    set(server "$ENV{DRISCORD_GIT_SERVER_URL}")
+    if(server STREQUAL "")
+        set(server "$ENV{GITHUB_SERVER_URL}")
+    endif()
+    if(server STREQUAL "")
+        set(server "https://github.com")
+    endif()
+    string(REGEX REPLACE "/+$" "" server "${server}")
+    set(${out} "${server}" PARENT_SCOPE)
+endfunction()
+
+function(driscord_dep_slug out default_slug)
+    set(slug "${default_slug}")
+    if(NOT "$ENV{DRISCORD_DEP_ORG}" STREQUAL "" AND slug MATCHES "^[^/]+/(.+)$")
+        set(slug "$ENV{DRISCORD_DEP_ORG}/${CMAKE_MATCH_1}")
+    endif()
+    set(${out} "${slug}" PARENT_SCOPE)
+endfunction()
+
+function(driscord_dep_repo out repository override)
+    if(NOT override STREQUAL "")
+        set(url "${override}")
+    else()
+        driscord_git_server(server)
+        driscord_dep_slug(slug "${repository}")
+        set(token "$ENV{DRISCORD_GIT_TOKEN}")
+        if(NOT token STREQUAL "")
+            string(REGEX REPLACE "^(https?://)" "\\1x-access-token:${token}@"
+                url "${server}/${slug}.git")
+        else()
+            set(url "${server}/${slug}.git")
+        endif()
+    endif()
+    set(${out} "${url}" PARENT_SCOPE)
+endfunction()
+
+function(driscord_fetch name sha256 url)
+    set(urls "${url}")
+    if(NOT "$ENV{CI_FETCH_URL}" STREQUAL "" AND url MATCHES "^https://")
+        string(REGEX REPLACE "^https://" "$ENV{CI_FETCH_URL}/" cached_url "${url}")
+        list(PREPEND urls "${cached_url}")
+    endif()
+    if(NOT "$ENV{CI_SUPPLY_URL}" STREQUAL "")
+        list(PREPEND urls "$ENV{CI_SUPPLY_URL}/sha256:${sha256}")
+    endif()
+    FetchContent_Declare(${name} URL ${urls} URL_HASH SHA256=${sha256} ${ARGN})
+endfunction()
+
+# The client targets exactly what the pinned Google WebRTC SDK is built for.
+# DRISCORD_CLIENT_PLATFORM is linux, windows, mac, android, or empty otherwise.
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _driscord_processor)
+set(DRISCORD_CLIENT_PLATFORM "")
+if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
+    set(DRISCORD_CLIENT_PLATFORM "android")
+elseif(_driscord_processor MATCHES "^(x86_64|amd64)$")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(DRISCORD_CLIENT_PLATFORM "linux")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        set(DRISCORD_CLIENT_PLATFORM "windows")
+    endif()
+elseif(_driscord_processor MATCHES "^(arm64|aarch64)$"
+        AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(DRISCORD_CLIENT_PLATFORM "mac")
+endif()
+unset(_driscord_processor)
+
+function(driscord_require_client_platform what)
+    if(DRISCORD_CLIENT_PLATFORM STREQUAL "")
+        message(FATAL_ERROR
+            "${what} supports Linux/Windows x86_64, macOS arm64 and Android arm64-v8a, "
+            "not ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+endfunction()

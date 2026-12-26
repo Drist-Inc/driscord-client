@@ -1,0 +1,66 @@
+/* VoiceOverlay.qml, including the independent editor window. */
+.voice-overlay {
+    position:fixed; inset:auto; margin:0; padding:0; max-width:none; max-height:none;
+    border:0; background:transparent; color:var(--text-on-accent); z-index:9999;
+    pointer-events:none; user-select:none; overflow:hidden; line-height:normal;
+}
+.voice-overlay.editing {
+    pointer-events:auto; touch-action:none; cursor:grab;
+}
+/* The visible panel is rounded, but the QML resize handles cover all 8 x 8 px. */
+.voice-overlay.editing::before {
+    content:""; position:absolute; inset:0; background:var(--overlay-panel);
+    box-shadow:inset 0 0 0 2px var(--brand); border-radius:var(--control-radius);
+}
+.voice-overlay.dragging { cursor:grabbing; }
+.overlay-hud, .overlay-list { display:flex; flex-direction:column; gap:var(--hud-gap); }
+.overlay-hud { position:absolute; font-size:var(--hud-font); font-weight:600; font-synthesis:none; }
+.overlay-list { overflow:hidden; flex:none; }
+.overlay-person, .overlay-plate { display:flex; align-items:center; flex:none; }
+.overlay-person { height:var(--hud-row); padding-inline:var(--hud-inset); gap:var(--hud-padding); opacity:.7; }
+.overlay-person.speaking { opacity:1; }
+.at-right .overlay-person { justify-content:flex-end; }
+.overlay-face {
+    position:relative; flex:none; display:grid; place-items:center; border-radius:50%;
+    width:var(--hud-face); height:var(--hud-face); font-size:calc(var(--hud-face) * .42); font-weight:700;
+}
+.overlay-face > img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; }
+.overlay-face::after {
+    content:""; position:absolute; inset:-2px; border-radius:inherit; border:2px solid var(--green);
+    opacity:0; transform:scale(.9);
+    transition:opacity var(--anim-normal) var(--ease-standard), transform var(--anim-normal) var(--ease-standard);
+}
+.speaking > .overlay-face::after { opacity:1; transform:none; }
+.overlay-plate {
+    background:var(--overlay-panel); border-radius:calc(var(--surface-radius) * var(--hud-scale));
+    height:var(--hud-face); padding-inline:var(--hud-padding); gap:var(--hud-gap);
+}
+.overlay-person .overlay-plate { flex:0 1 auto; min-width:0; }
+.overlay-plate > span, .overlay-editor > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.overlay-plate svg { flex:none; width:var(--hud-icon); height:var(--hud-icon); color:var(--red); }
+.overlay-hud > .overlay-plate {
+    display:block; line-height:var(--hud-face); margin-inline:var(--hud-inset); align-self:flex-start;
+    overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:calc(100% - 2 * var(--hud-inset));
+}
+.at-right .overlay-hud > .overlay-plate { align-self:flex-end; }
+.overlay-status { color:var(--yellow); }
+.overlay-more { color:var(--muted); }
+.overlay-editor, .overlay-edge { display:none; }
+.editing > .overlay-editor {
+    position:absolute; inset:auto 4px 4px; display:flex; align-items:center; justify-content:space-between;
+    padding-left:8px; color:var(--normal); font-size:var(--font-caption);
+}
+.handle-above .overlay-editor { top:4px; bottom:auto; }
+.overlay-editor button {
+    background:transparent; padding:4px; color:var(--text-on-accent); flex:none;
+    width:var(--control-compact); height:var(--control-compact); border-radius:var(--control-radius);
+}
+.overlay-editor button:hover { background:var(--hover); }
+.overlay-editor button:active { background:var(--selected); }
+.overlay-editor button:focus-visible { outline-offset:-2px; }
+.overlay-editor button svg { width:18px; height:18px; }
+.editing > .overlay-edge { display:block; position:absolute; inset:8px; }
+.overlay-edge[data-edge*="n"] { top:0; bottom:auto; height:8px; }
+.overlay-edge[data-edge*="s"] { bottom:0; top:auto; height:8px; }
+.overlay-edge[data-edge*="w"] { left:0; right:auto; width:8px; }
+.overlay-edge[data-edge*="e"] { right:0; left:auto; width:8px; }

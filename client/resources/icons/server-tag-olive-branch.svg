@@ -1,0 +1,21 @@
+﻿
+<!-- Third-party source and license: server-tag-olive-branch.svg
+Source: https://unpkg.com/@iconoven/svg@1.0.1/round/olive-branch.svg
+License: MIT-IconOven
+
+IconOven Icons: Free (MIT)
+
+Scope: the Stroke style of every IconOven icon, round and sharp corners, and
+the free IconOven packages. The other 12 styles are Pro (see https://iconoven.com/licence/icons).
+Brand logos are not covered here; they carry their own licence.
+
+MIT License
+
+Copyright (c) 2026 Appic Marketing LLC (IconOven)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 18.5 5.5M14 10l2 2M9 15l1.5 1.75" fill="none" stroke="white" stroke-width="1.5"/><path d="M8 16Q8.34 11.63 4 11Q3.66 15.37 8 16Z" fill="none" stroke="white" stroke-width="1.5"/><path d="M12 12Q13.13 7.81 9 6.5Q7.87 10.69 12 12Z" fill="none" stroke="white" stroke-width="1.5"/><path d="M16 8Q17.43 4.16 13.5 3Q12.07 6.84 16 8Z" fill="none" stroke="white" stroke-width="1.5"/><path d="M18.5 5.5Q21.39 6.14 20.75 3.25Q17.86 2.61 18.5 5.5Z" fill="none" stroke="white" stroke-width="1.5"/><circle cx="17.5" cy="13.5" r="2.25" fill="none" stroke="white" stroke-width="1.5"/><circle cx="12" cy="18.75" r="2" fill="none" stroke="white" stroke-width="1.5"/></svg>

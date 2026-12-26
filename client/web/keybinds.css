@@ -1,0 +1,43 @@
+.keybinds-panel { display: grid; gap: 16px; min-width: 0; }
+.keybinds-help { color: var(--muted); font-size: 15px; line-height: 1.4; }
+.keybinds-list {
+    display: grid; gap: 0; min-width: 0; padding: 16px;
+    border-radius: 12px; background: var(--card);
+}
+.keybind-row {
+    display: grid; grid-template-columns: minmax(0,1fr) minmax(160px,max-content) 32px 64px;
+    align-items: center; gap: 8px; min-height: 44px; min-width: 0;
+}
+.keybind-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--normal); font-size: 15px; }
+.keybind-recorder {
+    display: flex; justify-content: center; align-items: center; gap: 4px; min-width: 160px; min-height: 34px;
+    padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--normal);
+}
+.keybind-recorder:hover:not(:disabled) { background: var(--card); }
+.keybind-recorder[aria-pressed="true"] { border: 2px solid #ed4245; color: var(--strong); }
+.keybind-recorder:disabled { cursor: not-allowed; }
+.keybind-recorder.is-unset { color: var(--muted); }
+.keybind-cap {
+    display: inline-flex; flex: none; justify-content: center; align-items: center; min-width: 22px; height: 22px;
+    padding: 0 6px; border-radius: 4px; background: var(--neutral); color: var(--strong);
+    box-shadow: inset 0 -2px #0008; font-size: 12px; font-weight: 600; line-height: 1;
+}
+.keybind-clear, .keybind-reset { justify-self: center; min-width: 32px; min-height: 32px; padding: 0; }
+.keybind-clear { width: 32px; background: transparent; color: var(--muted); font-size: 20px; }
+.keybind-clear:hover:not(:disabled) { background: var(--hover); color: var(--strong); }
+.keybind-clear:disabled { opacity: .3; }
+.keybind-reset { min-width: 64px; min-height: 32px; padding: 0 8px; background: var(--neutral); color: var(--strong); font-size: 13px; }
+.keybind-reset:hover:not(:disabled), .keybind-reset-all:hover:not(:disabled) { background: var(--neutral-hover); }
+.keybind-reset:disabled { opacity: 0; cursor: default; }
+.keybind-escape-row { color: var(--muted); }
+.keybind-escape-row .keybind-name { color: var(--muted); }
+.keybind-escape-slot { display: flex; justify-content: center; }
+.keybind-escape-cap { min-width: 34px; }
+.keybind-reset-all { justify-self: end; min-height: 36px; background: var(--neutral); color: var(--strong); }
+@media (max-width: 600px) {
+    .keybinds-list { padding: 12px; }
+    .keybind-row { grid-template-columns: minmax(0,1fr) auto auto; padding-block: 6px; }
+    .keybind-name { grid-column: 1 / -1; }
+    .keybind-recorder { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+    .keybind-escape-row .keybind-escape-slot { grid-column: 1 / -1; grid-row: 2; }
+}

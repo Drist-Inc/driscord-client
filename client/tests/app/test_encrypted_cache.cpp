@@ -1,0 +1,319 @@
+#include "storage/EncryptedCache.h"
+
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <optional>
+
+namespace {
+    using Kind = EncryptedCache::Kind;
+    using Status = EncryptedCache::Status;
+
+    Status write(EncryptedCache& cache, Kind kind, const QString& id, const QByteArray& bytes) {
+        QEventLoop loop;
+        Status result = Status::IoError;
+        cache.write(kind, id, bytes, &loop, [&](Status status) {
+            result = status;
+            loop.quit();
+        });
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+        return result;
+    }
+
+    EncryptedCache::ReadResult read(EncryptedCache& cache, Kind kind, const QString& id) {
+        QEventLoop loop;
+        EncryptedCache::ReadResult result{Status::IoError, {}};
+        cache.read(kind, id, &loop, [&](EncryptedCache::ReadResult value) {
+            result = std::move(value);
+            loop.quit();
+        });
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+        return result;
+    }
+
+    QString
+    onlyFile(const QString& root, const EncryptedCache& cache, const QString& kind = QStringLiteral("metadata")) {
+        QDir directory(root + QLatin1Char('/') + cache.namespaceToken() + QLatin1Char('/') + kind);
+        const auto files = directory.entryList({QStringLiteral("*.cache")}, QDir::Files);
+        return files.size() == 1 ? directory.filePath(files.first()) : QString();
+    }
+
+    QByteArray contents(const QString& path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        return file.readAll();
+    }
+} // namespace
+
+class TestEncryptedCache : public QObject {
+    Q_OBJECT
+private slots:
+    void authenticatedRoundTripAndFreshNonces() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const auto name = EncryptedCache::accountNamespace(QStringLiteral("https://api.example.test"),
+                                                           QStringLiteral("personal"),
+                                                           QStringLiteral("alice"));
+        QVERIFY(cache.activate(name, QByteArray(32, 'k')));
+        const QByteArray bytes("Sensitive Alice directory snapshot");
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("directory"), bytes), Status::Stored);
+        const auto path = onlyFile(directory.path(), cache);
+        QVERIFY(!path.isEmpty());
+        const auto first = contents(path);
+        QVERIFY(!first.contains(bytes));
+        QVERIFY(!path.contains(QStringLiteral("alice")));
+        auto result = read(cache, Kind::Metadata, QStringLiteral("directory"));
+        QCOMPARE(result.status, Status::Hit);
+        QCOMPARE(result.bytes, bytes);
+
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("directory"), bytes), Status::Stored);
+        QVERIFY(contents(path) != first);
+        result = read(cache, Kind::Metadata, QStringLiteral("directory"));
+        QCOMPARE(result.status, Status::Hit);
+        QCOMPARE(result.bytes, bytes);
+    }
+
+    void refreshingTheSameAccountKeyPreservesGenerationAndPendingReads() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const auto name = QStringLiteral("account");
+        const QByteArray key(32, 'k');
+        QVERIFY(cache.activate(name, key));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Stored);
+        const auto generation = cache.generation();
+        QSignalSpy changed(&cache, &EncryptedCache::stateChanged);
+        std::optional<EncryptedCache::ReadResult> result;
+        cache.read(Kind::Metadata, QStringLiteral("state"), this, [&](EncryptedCache::ReadResult value) {
+            result = std::move(value);
+        });
+        QVERIFY(cache.activate(name, key));
+        QCOMPARE(cache.generation(), generation);
+        QVERIFY(changed.isEmpty());
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->status, Status::Hit);
+        QCOMPARE(result->bytes, QByteArray("private"));
+    }
+
+    void tamperAndWrongKeyNeverReturnPlaintext() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const auto name = QStringLiteral("origin/profile/account");
+        QVERIFY(cache.activate(name, QByteArray(32, 'a')));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Stored);
+        const auto path = onlyFile(directory.path(), cache);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.seek(file.size() - 1));
+        const auto byte = file.read(1);
+        QVERIFY(file.seek(file.size() - 1));
+        QCOMPARE(file.write(QByteArray(1, byte.front() ^ 1)), 1);
+        file.close();
+        auto result = read(cache, Kind::Metadata, QStringLiteral("state"));
+        QCOMPARE(result.status, Status::Rejected);
+        QVERIFY(result.bytes.isEmpty());
+        QVERIFY(!QFile::exists(path));
+
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Stored);
+        QVERIFY(cache.activate(name, QByteArray(32, 'b')));
+        result = read(cache, Kind::Metadata, QStringLiteral("state"));
+        QCOMPARE(result.status, Status::Rejected);
+        QVERIFY(result.bytes.isEmpty());
+    }
+
+    void namespaceIsAuthenticatedAndPartitionsOriginsAndProfiles() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const auto first = EncryptedCache::accountNamespace(QStringLiteral("https://api.example.test"),
+                                                            QStringLiteral("one"),
+                                                            QStringLiteral("user"));
+        const auto second = EncryptedCache::accountNamespace(QStringLiteral("https://api.example.test"),
+                                                             QStringLiteral("two"),
+                                                             QStringLiteral("user"));
+        const auto third = EncryptedCache::accountNamespace(QStringLiteral("https://other.example.test"),
+                                                            QStringLiteral("one"),
+                                                            QStringLiteral("user"));
+        QVERIFY(first != second && first != third);
+        QVERIFY(cache.activate(first, QByteArray(32, 'k')));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "first"), Status::Stored);
+        const auto stolen = contents(onlyFile(directory.path(), cache));
+        QVERIFY(cache.activate(second, QByteArray(32, 'k')));
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("state")).status, Status::Miss);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "second"), Status::Stored);
+        QFile destination(onlyFile(directory.path(), cache));
+        QVERIFY(destination.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(destination.write(stolen), stolen.size());
+        destination.close();
+        const auto result = read(cache, Kind::Metadata, QStringLiteral("state"));
+        QCOMPARE(result.status, Status::Rejected);
+        QVERIFY(result.bytes.isEmpty());
+        QVERIFY(cache.activate(third, QByteArray(32, 'k')));
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("state")).status, Status::Miss);
+    }
+
+    void accountNamespacesUseCanonicalOrigins() {
+        const auto name = [](const QString& origin) {
+            return EncryptedCache::accountNamespace(origin, QStringLiteral("profile"), QStringLiteral("account"));
+        };
+        QCOMPARE(name(QStringLiteral("HTTPS://EXAMPLE.TEST:443/path?query#fragment")),
+                 name(QStringLiteral("https://example.test")));
+        QCOMPARE(name(QStringLiteral("http://EXAMPLE.TEST:80/")), name(QStringLiteral("http://example.test")));
+        QVERIFY(name(QStringLiteral("https://example.test:444")) != name(QStringLiteral("https://example.test")));
+        QVERIFY(name(QStringLiteral("http://example.test")) != name(QStringLiteral("https://example.test")));
+        QVERIFY(name(QStringLiteral("file:///private/cache")).isEmpty());
+        QVERIFY(name(QStringLiteral("https:///missing-host")).isEmpty());
+    }
+
+    void boundedReadsRejectOversizedFilesBeforeDecrypting() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Stored);
+        QFile file(onlyFile(directory.path(), cache));
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.resize(driscord::client_config::kMetadataSnapshotBytes + 100));
+        file.close();
+        const auto result = read(cache, Kind::Metadata, QStringLiteral("state"));
+        QCOMPARE(result.status, Status::Rejected);
+        QVERIFY(result.bytes.isEmpty());
+    }
+
+    void quotasEvictLeastRecentlyUsedAndKeepKindsSeparate() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path(), nullptr, 500, 500);
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        const QByteArray bytes(200, 'a');
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("first"), bytes), Status::Stored);
+        QTest::qWait(5);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("second"), bytes), Status::Stored);
+        QTest::qWait(5);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("first")).status, Status::Hit);
+        QTest::qWait(5);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("third"), bytes), Status::Stored);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("second")).status, Status::Miss);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("first")).status, Status::Hit);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("third")).status, Status::Hit);
+        QCOMPARE(write(cache, Kind::Avatar, QStringLiteral("avatar"), bytes), Status::Stored);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("third")).status, Status::Hit);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("oversized"), QByteArray(500, 'a')), Status::Rejected);
+    }
+
+    void logoutRevokesQueuedReadsAndWritesAndCannotRecreateDirectory() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const auto name = QStringLiteral("account");
+        QVERIFY(cache.activate(name, QByteArray(32, 'k')));
+        const auto accountPath = directory.path() + QLatin1Char('/') + cache.namespaceToken();
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Stored);
+        std::optional<EncryptedCache::ReadResult> result;
+        cache.read(Kind::Metadata, QStringLiteral("state"), this, [&](EncryptedCache::ReadResult value) {
+            result = std::move(value);
+        });
+        for (int i = 0; i < 8; ++i) cache.write(Kind::Metadata, QString::number(i), QByteArray(1024 * 1024, 'a'));
+        std::optional<Status> erased;
+        cache.erase(name, this, [&](Status value) { erased = value; });
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("late"), "late"), Status::Disabled);
+        QTRY_VERIFY(erased.has_value());
+        QCOMPARE(*erased, Status::Removed);
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->status, Status::Stale);
+        QVERIFY(result->bytes.isEmpty());
+        QVERIFY(!QFile::exists(accountPath));
+    }
+
+    void unavailableKeyDisablesPersistenceAndCallbacksRemainAsynchronous() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        QVERIFY(!cache.activate(QStringLiteral("account"), QByteArray(31, 'k')));
+        bool answered = false;
+        cache.read(Kind::Metadata, QStringLiteral("state"), this, [&](EncryptedCache::ReadResult result) {
+            answered = true;
+            QCOMPARE(result.status, Status::Disabled);
+        });
+        QVERIFY(!answered);
+        QTRY_VERIFY(answered);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("state"), "private"), Status::Disabled);
+        QVERIFY(QDir(directory.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    }
+
+    void categoryCountsKeepRecentServerAndChatSnapshotsWithoutExposingIds() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        for (int i = 0; i < 32; ++i) {
+            QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/%1").arg(100000 + i), "server"),
+                     Status::Stored);
+            QTest::qWait(2);
+        }
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Hit);
+        QTest::qWait(2);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100032"), "server"), Status::Stored);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100001")).status, Status::Miss);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Hit);
+        for (int i = 0; i < 33; ++i) {
+            QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/%1").arg(200000 + i), "chat"),
+                     Status::Stored);
+            QTest::qWait(2);
+        }
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("chat/direct/200000")).status, Status::Miss);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("chat/direct/200032")).status, Status::Hit);
+        const QDir metadata(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/metadata"));
+        QCOMPARE(metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files).size(), 32);
+        QCOMPARE(metadata.entryList({QStringLiteral("chat-*.cache")}, QDir::Files).size(), 32);
+        for (const auto& name : metadata.entryList(QDir::Files)) {
+            QVERIFY(!name.contains(QStringLiteral("100000")));
+            QVERIFY(!name.contains(QStringLiteral("200000")));
+        }
+    }
+
+    void byteQuotaPinsCatalogueWhileEvictingOtherMetadata() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path(), nullptr, 600, 600);
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("catalogue"), QByteArray(300, 'c')), Status::Stored);
+        QTest::qWait(2);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100000"), QByteArray(200, 'a')), Status::Stored);
+        QTest::qWait(2);
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/200000"), QByteArray(200, 'b')),
+                 Status::Stored);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("catalogue")).status, Status::Hit);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Miss);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("chat/direct/200000")).status, Status::Hit);
+    }
+
+    void removeIsAsynchronousIdempotentAndGenerationGuarded() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        const QByteArray key(32, 'k');
+        QVERIFY(cache.activate(QStringLiteral("first"), key));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/1"), "first"), Status::Stored);
+        std::optional<Status> removed;
+        cache.remove(Kind::Metadata, QStringLiteral("server/1"), this, [&](Status status) { removed = status; });
+        QVERIFY(!removed.has_value());
+        QTRY_VERIFY(removed.has_value());
+        QCOMPARE(*removed, Status::Removed);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/1")).status, Status::Miss);
+        removed.reset();
+        cache.remove(Kind::Metadata, QStringLiteral("server/1"), this, [&](Status status) { removed = status; });
+        QTRY_VERIFY(removed.has_value());
+        QCOMPARE(*removed, Status::Removed);
+
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/1"), "old"), Status::Stored);
+        removed.reset();
+        cache.remove(Kind::Metadata, QStringLiteral("server/1"), this, [&](Status status) { removed = status; });
+        QVERIFY(cache.activate(QStringLiteral("second"), key));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/1"), "new"), Status::Stored);
+        QTRY_VERIFY(removed.has_value());
+        QCOMPARE(*removed, Status::Stale);
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/1")).bytes, QByteArray("new"));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestEncryptedCache)
+#include "test_encrypted_cache.moc"

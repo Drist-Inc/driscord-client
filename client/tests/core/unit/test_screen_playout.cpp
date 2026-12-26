@@ -1,0 +1,227 @@
+#include "media/stats.hpp"
+#include "media/video/screen/playout.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <gtest/gtest.h>
+#include <limits>
+
+namespace {
+    using namespace driscord::media;
+    using namespace std::chrono_literals;
+    using detail::ScreenPlayout;
+
+    InboundRtpStream screen(double fps = 60) {
+        InboundRtpStream stream;
+        stream.id = "screen";
+        stream.packets_received_available = true;
+        stream.packets_lost_available = true;
+        stream.nack_count_available = true;
+        auto& video = stream.media.emplace<InboundVideo>();
+        video.frames_per_second = fps;
+        return stream;
+    }
+
+    struct ScreenRepair {
+        InboundRtpStream stream = screen(120);
+        ScreenPlayout playout;
+        ScreenPlayout::Clock::time_point now{};
+        uint32_t timestamp = 0;
+
+        ScreenRepair() {
+            stream.jitter_seconds = 0.002;
+            std::get<InboundVideo>(stream.media).freeze_stats_available = true;
+            (void) playout.update(&stream, 0.008, now);
+            playout.observe(timestamp, now);
+        }
+
+        auto sample(std::chrono::milliseconds slowest = 14ms, std::optional<double> rtt = 0.008) {
+            for (int i = 1; i <= 240; ++i) {
+                timestamp += kVideoRtpClockHz / 120;
+                playout.observe(timestamp,
+                                now + std::chrono::microseconds(1'000'000 * i / 120),
+                                i == 30 ? slowest : std::min(slowest, 4ms));
+            }
+            now += 2s;
+            stream.packets_received += 3480;
+            stream.packets_lost += 22;
+            stream.nack_count += 22;
+            return playout.update(&stream, rtt, now);
+        }
+    };
+
+    TEST(ScreenPlayout, FastRepairsKeepRoomForAnotherRetry) {
+        ScreenRepair fast;
+        EXPECT_EQ(fast.sample(), 54ms);
+        EXPECT_EQ(fast.sample(34ms), 57ms);
+        EXPECT_EQ(fast.sample(40ms), 60ms);
+        EXPECT_EQ(fast.sample(), 60ms);
+        EXPECT_EQ(fast.sample(), 60ms);
+        EXPECT_EQ(fast.sample(), 56ms);
+        EXPECT_EQ(fast.sample(), 54ms);
+    }
+
+    TEST(ScreenPlayout, FastRepairRequiresMeasuredDeliveryAndBoundedLoss) {
+        EXPECT_EQ(ScreenRepair{}.sample(0ms), 60ms);
+        EXPECT_EQ(ScreenRepair{}.sample(14ms, std::nullopt), 60ms);
+        ScreenRepair missing;
+        missing.stream.nack_count_available = false;
+        EXPECT_EQ(missing.sample(), 60ms);
+        ScreenRepair loss;
+        loss.stream.packets_lost += 20;
+        EXPECT_EQ(loss.sample(), 60ms);
+        ScreenRepair nacks;
+        nacks.stream.nack_count += 20;
+        EXPECT_EQ(nacks.sample(), 60ms);
+    }
+
+    TEST(ScreenPlayout, DroppedOrFrozenFramesRestoreTheReserveEvenWithFastAssembly) {
+        ScreenRepair dropped;
+        EXPECT_EQ(dropped.sample(), 54ms);
+        ++std::get<InboundVideo>(dropped.stream.media).frames_dropped;
+        EXPECT_EQ(dropped.sample(), 60ms);
+        ScreenRepair frozen;
+        EXPECT_EQ(frozen.sample(), 54ms);
+        ++std::get<InboundVideo>(frozen.stream.media).freeze_count;
+        EXPECT_EQ(frozen.sample(), 60ms);
+    }
+
+    TEST(ScreenPlayout, FollowsSourceRtpAcrossWrapAtEverySupportedRate) {
+        for (const int fps : stream_defaults::kScreenFrameRates) {
+            SCOPED_TRACE(fps);
+            auto stream = screen(30);
+            ScreenPlayout playout;
+            const ScreenPlayout::Clock::time_point start{};
+            EXPECT_EQ(playout.update(&stream, 0.055, start), 0ms);
+            for (int i = 0; i <= 2 * fps; ++i) {
+                const auto ticks = static_cast<uint32_t>(i * kVideoRtpClockHz / fps);
+                playout.observe(UINT32_MAX - 900 + ticks, start + std::chrono::microseconds(1'000'000 * i / fps));
+            }
+            stream.packets_received = 1300;
+            stream.packets_lost = 8;
+            const auto delay = playout.update(&stream, 0.055, start + 2s);
+            EXPECT_GE(delay, 60ms);
+            EXPECT_LE(delay, 80ms);
+            if (fps == 60)
+                EXPECT_EQ(delay, 72ms);
+            if (fps == 120)
+                EXPECT_EQ(delay, 63ms);
+            if (fps == 240)
+                EXPECT_EQ(delay, 60ms);
+        }
+    }
+
+    TEST(ScreenPlayout, RespondsToLossImmediatelyAndRecoversGradually) {
+        auto stream = screen();
+        ScreenPlayout playout;
+        ScreenPlayout::Clock::time_point now{};
+        EXPECT_EQ(playout.update(&stream, 0.055, now), 0ms);
+        const auto sample = [&](int lost, double rtt = 0.055) {
+            stream.packets_received += 1200;
+            stream.packets_lost += lost;
+            now += 2s;
+            return playout.update(&stream, rtt, now);
+        };
+        EXPECT_EQ(sample(0), 17ms);
+        EXPECT_EQ(sample(3), 44ms);
+        EXPECT_EQ(sample(10, 0.250), 80ms);
+        EXPECT_EQ(sample(-3), 80ms);
+        EXPECT_EQ(sample(0), 70ms);
+        EXPECT_EQ(sample(0), 60ms);
+        for (int i = 0; i < 6; ++i) (void) sample(0);
+        EXPECT_EQ(playout.delay(), 17ms);
+    }
+
+    TEST(ScreenPlayout, ANewBurstRestoresTheUnstableFloorEvenInsideTheDeadband) {
+        auto stream = screen(120);
+        ScreenPlayout playout;
+        const ScreenPlayout::Clock::time_point start{};
+        (void) playout.update(&stream, 0.060, start);
+        stream.packets_received = 1000;
+        stream.packets_lost = 10;
+        EXPECT_EQ(playout.update(&stream, 0.060, start + 2s), 68ms);
+        stream.packets_received += 1000;
+        EXPECT_EQ(playout.update(&stream, 0.060, start + 6s), 58ms);
+        stream.packets_received += 1000;
+        stream.packets_lost += 10;
+        EXPECT_EQ(playout.update(&stream, 0.025, start + 8s), 60ms);
+    }
+
+    TEST(ScreenPlayout, DistinguishesUnsteadyDeliveryFromSourcePauses) {
+        const auto measure = [](bool delayed, bool loss) {
+            ScreenPlayout playout;
+            auto stream = screen(120);
+            ScreenPlayout::Clock::time_point now{};
+            (void) playout.update(&stream, 0.055, now);
+            for (int i = 0; i < 100; ++i) {
+                const auto timestamp = 1500u * i;
+                playout.observe(timestamp,
+                                now + std::chrono::microseconds(i * 1'000'000 / 60) + (delayed && i % 2 ? 12ms : 0ms));
+            }
+            // A static-screen heartbeat, duplicate or restart isn't a missed video deadline.
+            playout.observe(99 * 1500 + 9000, now + 1750ms);
+            playout.observe(99 * 1500 + 9000, now + 1800ms);
+            playout.observe(0, now + 1850ms);
+            stream.packets_received = 1200;
+            stream.packets_lost = loss ? 3 : 0;
+            return playout.update(&stream, 0.055, now + 2s);
+        };
+        EXPECT_EQ(measure(false, true), 44ms);
+        EXPECT_EQ(measure(true, true), 72ms);
+        EXPECT_EQ(measure(true, false), 17ms);
+    }
+
+    TEST(ScreenPlayout, UsesJitterOrRetransmissionsWhenLossIsUnavailable) {
+        auto stream = screen(240);
+        stream.packets_lost_available = false;
+        ScreenPlayout playout;
+        const ScreenPlayout::Clock::time_point start{};
+        (void) playout.update(&stream, std::nullopt, start);
+        stream.jitter_seconds = 0.021;
+        stream.packets_received = 100;
+        EXPECT_EQ(playout.update(&stream, std::nullopt, start + 2s), 60ms);
+        stream.jitter_seconds = 0;
+        stream.packets_received += 100;
+        stream.nack_count += 20;
+        EXPECT_EQ(playout.update(&stream, 0.095, start + 4s), 80ms);
+    }
+
+    TEST(ScreenPlayout, ShortGapsKeepTheFloorButCannotRefreshTheBaseline) {
+        auto stream = screen();
+        ScreenPlayout playout;
+        const ScreenPlayout::Clock::time_point start{};
+        (void) playout.update(&stream, 0.055, start);
+        stream.packets_received = 100;
+        stream.packets_lost = 5;
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 2s), 72ms);
+        EXPECT_EQ(playout.update(nullptr, std::nullopt, start + 4s), 72ms);
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 6s), 72ms);
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 8s), 0ms);
+    }
+
+    TEST(ScreenPlayout, ClearsOnNewStreamCounterResetAndStaleReports) {
+        auto stream = screen();
+        ScreenPlayout playout;
+        const ScreenPlayout::Clock::time_point start{};
+        (void) playout.update(&stream, 0.055, start);
+        stream.packets_received = 100;
+        stream.packets_lost = 5;
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 2s), 72ms);
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 2100ms), 72ms);
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 4s), 72ms);
+        stream.packets_received = 10;
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 6s), 0ms);
+        stream.packets_received = 30;
+        stream.packets_lost += 5;
+        stream.id = "new";
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 8s), 0ms);
+        stream.packets_received = 60;
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 16s), 0ms);
+        stream.packets_received = 90;
+        stream.jitter_seconds = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 18s), 17ms);
+        EXPECT_EQ(playout.update(nullptr, std::nullopt, start + 20s), 17ms);
+        stream.media = InboundAudio{};
+        EXPECT_EQ(playout.update(&stream, 0.055, start + 22s), 0ms);
+    }
+} // namespace

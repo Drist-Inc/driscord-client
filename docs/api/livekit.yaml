@@ -1,0 +1,441 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord LiveKit
+    version: '1.0'
+security:
+  - Bearer: []
+paths:
+    /gateway/livekit/rtc:
+        get:
+            operationId: livekit_rtc
+            description: >
+                WebSocket admission proxy for binary LiveKit v1.13.8 signaling.
+                Send the five-minute API media credential in Authorization Bearer;
+                credentials in query parameters are not accepted or forwarded.
+                Preview credentials admit a separate data-only participant in the
+                reserved preview:<source SID>:<nonce> namespace, with an
+                :<activity ID> suffix for activity video. They cannot publish
+                or subscribe to media, update metadata, or enter normal presence.
+                The source SID, protected source grant and screen track or current
+                activity participation lease are checked
+                at admission and every two seconds while connected. Preview
+                termination removes only its auxiliary identity; loss of the
+                viewer's session or membership revokes the shared durable grant.
+                Admission rechecks the active grant, session, membership and voice
+                channel before connecting to the SFU and after its first response.
+                Connected streams recheck access periodically. Signaling refresh
+                frames contain fresh API media credentials, never internal SFU JWTs.
+                Client metadata updates retain voice/watching attributes and force
+                the protected driscord.grant attribute. Room migration is unsupported.
+                Reconnect requires the current participant's grant and any supplied
+                SID to match. Duplicate reconnect/SID parameters are refused.
+                Frame sizes, client frame rate, send time and concurrent connections
+                are bounded. Close codes are 1008 for invalid client frames, 4003
+                for revoked access, 1012 for shutdown and 1013 for unavailable
+                upstream or transport deadlines. An ordinary normal-call
+                disconnect does not revoke the durable grant; RTP continues
+                directly through LiveKit. Every preview signaling disconnect
+                removes its auxiliary participant without revoking that grant.
+            parameters:
+              - name: auto_subscribe
+                in: query
+                schema: {type: string, maxLength: 128}
+              - name: sdk
+                in: query
+                schema: {type: string, maxLength: 128}
+              - name: version
+                in: query
+                schema: {type: string, maxLength: 128}
+              - name: protocol
+                in: query
+                schema: {type: string, maxLength: 128}
+              - name: reconnect
+                in: query
+                description: Accepts only 0, 1, false or true.
+                schema: {type: string, maxLength: 5}
+              - name: sid
+                in: query
+                schema: {type: string, maxLength: 128}
+            responses:
+                '101':
+                    description: Binary LiveKit signaling WebSocket; media uses the SFU directly.
+                '400':
+                    $ref: '#/components/responses/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+    /servers/{server_id}/channels/{channel_id}/livekit-token:
+        post:
+            operationId: livekit_token
+            description: >
+                A five-minute API media credential for url + /rtc, under
+                /gateway/livekit. It is bound to the live session and a durable
+                grant; session, membership and voice channel are rechecked at
+                admission and while connected. It is not a direct SFU JWT.
+                The signaling proxy replaces every LiveKit refresh token and
+                protects the grant attribute while preserving voice/watching.
+                Resume additionally requires the participant's grant and SID to
+                match this session before forwarding reconnect to the SFU.
+                Revocation denies cached credentials immediately; existing RTP
+                removal uses retryable RoomService compensation and cannot be
+                time bounded during a RoomService outage. All current members may
+                publish all four media sources and room-scoped data messages for
+                stream preview requests and thumbnails. The room is the decimal channel
+                id, identity the decimal user id. Anonymous access is not supported;
+                guest:<opaque id> is reserved for standalone guests and never issued
+                here. Send the token only in Authorization, never in a URL.
+            parameters:
+              - name: server_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+              - name: channel_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+            responses:
+                '200':
+                    description: LiveKit URL and credential; Cache-Control no-store.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveKitToken'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/call:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+        get:
+            operationId: conversation_call_get
+            x-retry-safe: true
+            description: Read the current call, if it has not ended or expired.
+            responses:
+                '200':
+                    description: Current call.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+                '404':
+                    $ref: '#/components/responses/Error'
+        post:
+            operationId: conversation_call_start
+            description: Start or join the current private call in this conversation.
+            responses:
+                '201':
+                    description: Call started.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/calls/{call_id}/accept:
+        post:
+            operationId: conversation_call_accept
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: '#/components/parameters/PrivateCallId'
+            responses:
+                '200':
+                    description: Accepted.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/calls/{call_id}/decline:
+        post:
+            operationId: conversation_call_decline
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: '#/components/parameters/PrivateCallId'
+            responses:
+                '200':
+                    description: Declined.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/calls/{call_id}/leave:
+        post:
+            operationId: conversation_call_leave
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: '#/components/parameters/PrivateCallId'
+            responses:
+                '200':
+                    description: Left the call.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/calls/{call_id}/livekit-token:
+        post:
+            operationId: conversation_call_token
+            x-retry-safe: true
+            description: Issue a private-call media credential; send it only in Authorization to the signaling gateway.
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: '#/components/parameters/PrivateCallId'
+            responses:
+                '200':
+                    description: LiveKit URL and credential; Cache-Control no-store.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveKitToken'
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+
+    /servers/{server_id}/channels/{channel_id}/preview-token:
+        post:
+            operationId: livekit_preview_token
+            description: >
+                Issue an API credential for an on-demand thumbnail connection to
+                another voice room without changing the current call. The viewer
+                must be a current server member with a live session. The source
+                must have the supplied authoritative participant SID, an active
+                protected grant for this room and a published screen-share track.
+                With activity_id, current unexpired participation in that activity
+                replaces the screen-share requirement; the source session family,
+                SID and grant must match that participation. The activity must be
+                open in this channel. The viewer does not join the activity.
+                The reserved auxiliary identity has data-only rights and is omitted
+                from application presence and room timers. The gateway rechecks
+                access and the source every two seconds and replaces SFU refresh
+                tokens with API preview credentials. Frames use directed SFU data
+                packets only after hover demand, capped at 640x360, 15 fps and
+                12 KiB JPEG bytes. No normal audio/video subscription or watching
+                announcement is created. Send the credential only in Authorization.
+            parameters:
+              - name: server_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+              - name: channel_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/LiveKitPreviewRequest'
+            responses:
+                '200':
+                    description: Data-only signaling URL and credential; Cache-Control no-store.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveKitToken'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+    parameters:
+        ConversationId:
+            name: conversation_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ConversationId'
+        PrivateCallId:
+            name: call_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/PrivateCallId'
+    schemas:
+        LiveKitPreviewRequest:
+            type: object
+            additionalProperties: false
+            required: [target_user_id, target_peer_id]
+            properties:
+                target_user_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                target_peer_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/PeerId'
+                activity_id:
+                    type: string
+                    maxLength: 64
+                    pattern: '^[A-Za-z0-9_-]*$'
+                    description: Optional current activity video source; omitted or empty for screen sharing.
+        LiveKitToken:
+            type: object
+            additionalProperties: false
+            required: [url, token]
+            properties:
+                channel_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                    description: Resolved ordinary voice-channel identity for Space admission.
+                url:
+                    type: string
+                    description: API signaling base wss URL ending in /gateway/livekit; the client appends /rtc.
+                token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'
+        LiveKitWebhookEvent:
+            type: object
+            description: LiveKit v1.13.8 WebhookEvent; nested upstream objects are opaque.
+            required: [event]
+            properties:
+                event:
+                    type: string
+                    minLength: 1
+                id:
+                    type: string
+                createdAt:
+                    type: integer
+                    format: int64
+                room:
+                    type: object
+                participant:
+                    type: object
+                track:
+                    type: object
+                egressInfo:
+                    type: object
+                ingressInfo:
+                    type: object
+                job:
+                    type: object
+                numDropped:
+                    type: integer
+                roomEndReason:
+                    oneOf:
+                      - type: string
+                      - type: integer
+        LiveKitRoom:
+            type: object
+            required: [name]
+            properties:
+                name:
+                    type: string
+                sid:
+                    type: string
+                creationTime:
+                    type: integer
+                    format: int64
+                    default: 0
+        LiveKitRooms:
+            type: object
+            properties:
+                rooms:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/LiveKitRoom'
+        LiveKitTrack:
+            type: object
+            properties:
+                source:
+                    oneOf:
+                      - type: string
+                      - type: integer
+                muted:
+                    type: boolean
+                    default: false
+        LiveKitParticipantAttributes:
+            type: object
+            description: Participant activity attributes used by presence; other attributes are ignored here.
+            properties:
+                watching:
+                    type: string
+                    description: JSON array of watched participant SIDs, published by the client.
+                voice:
+                    type: string
+        LiveKitParticipant:
+            type: object
+            required: [sid, identity]
+            properties:
+                sid:
+                    type: string
+                    minLength: 1
+                identity:
+                    type: string
+                joinedAt:
+                    type: integer
+                    format: int64
+                    default: 0
+                joinedAtMs:
+                    type: integer
+                    format: int64
+                    default: 0
+                state:
+                    oneOf:
+                      - type: string
+                      - type: integer
+                tracks:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/LiveKitTrack'
+                attributes:
+                    $ref: '#/components/schemas/LiveKitParticipantAttributes'
+        LiveKitParticipants:
+            type: object
+            properties:
+                participants:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/LiveKitParticipant'

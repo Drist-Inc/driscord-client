@@ -1,0 +1,584 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "common",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.builds/$env{DRISCORD_BUILD_TAG}${presetName}",
+      "warnings": { "dev": false },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER_LAUNCHER": "ccache",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
+        "CMAKE_OBJCXX_COMPILER_LAUNCHER": "ccache"
+      }
+    },
+    {
+      "name": "base",
+      "hidden": true,
+      "inherits": "common",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      },
+      "description": "Clang and lld are not a preference: the pinned Google WebRTC archive is produced by Chromium's clang, and GNU ld does not understand every section it emits. Qt and the WebRTC SDK are found through the environment (CMAKE_PREFIX_PATH, DRISCORD_WEBRTC_SDK_ROOT), so these presets stay identical on a developer box, in the CI image and in the nix dev shell. DRISCORD_BUILD_TAG prefixes the build directory: the nix dev shell sets it to nixos-, which is what keeps two toolchains from fighting over one CMake cache."
+    },
+    {
+      "name": "core-tests",
+      "inherits": "base",
+      "displayName": "Core tests (real Google WebRTC)",
+      "description": "Automatically resolves and verifies the pinned binary WebRTC SDK from local cache, OCI supply, or GitHub Release (or DRISCORD_WEBRTC_SDK_ROOT when set).",
+      "cacheVariables": {
+        "BUILD_CORE": "ON",
+        "BUILD_TESTS": "ON",
+        "BUILD_QT_CLIENT": "OFF"
+      }
+    },
+    {
+      "name": "core-tests-asan",
+      "inherits": "core-tests",
+      "displayName": "Core tests under ASan/UBSan",
+      "description": "Nightly configuration. libwebrtc.a is neither instrumented nor built with RTTI, hence the container-overflow suppression in the test preset and the disabled vptr check in the root CMakeLists.",
+      "cacheVariables": { "DRISCORD_SANITIZE": "address,undefined" }
+    },
+    {
+      "name": "core-tests-tsan",
+      "inherits": "core-tests",
+      "displayName": "Core tests under TSan",
+      "description": "Nightly configuration. libwebrtc.a is not instrumented: TSan sees its locks (pthread, intercepted) but not its memory accesses, so races inside WebRTC go unseen and only our side of each callback is checked. The Qt client is left out for the same reason, more so: QMutex waits on a futex of its own, which TSan cannot see at all.",
+      "cacheVariables": { "DRISCORD_SANITIZE": "thread" }
+    },
+    {
+      "name": "coverage",
+      "inherits": "core-tests",
+      "displayName": "Core tests with llvm-cov instrumentation",
+      "cacheVariables": { "DRISCORD_COVERAGE": "ON" }
+    },
+    {
+      "name": "production-api",
+      "hidden": true,
+      "description": "The deployed server, compiled into every client preset except client-local*. Set here, not in a build tree's cache, so a reconfigure cannot lose it.",
+      "cacheVariables": {
+        "DRISCORD_CLIENT_API_URL": "https://api.driscord.org",
+        "DRISCORD_CLIENT_ENVIRONMENT": "production",
+        "DRISCORD_CLIENT_UPDATE_URL": "https://updates.driscord.org/driscord"
+      }
+    },
+    {
+      "name": "testing-api",
+      "hidden": true,
+      "inherits": "production-api",
+      "description": "The isolated testing API and update project, compiled into testing client bundles.",
+      "cacheVariables": {
+        "DRISCORD_CLIENT_ENVIRONMENT": "testing",
+        "DRISCORD_CLIENT_API_URL": "https://api-testing.driscord.org",
+        "DRISCORD_CLIENT_UPDATE_URL": "https://updates.driscord.org/driscord-testing"
+      }
+    },
+    {
+      "name": "client",
+      "inherits": ["base", "production-api"],
+      "displayName": "Qt/QML client",
+      "cacheVariables": {
+        "BUILD_CORE": "ON",
+        "BUILD_TESTS": "OFF",
+        "BUILD_QT_CLIENT": "ON"
+      }
+    },
+    {
+      "name": "client-tests",
+      "inherits": "client",
+      "displayName": "Qt/QML client + tests",
+      "description": "The application's tests (client/tests/app) alone: the core's GoogleTest suite (client/tests/core) runs in core-tests, not twice.",
+      "cacheVariables": { "BUILD_TESTS": "ON" }
+    },
+    {
+      "name": "linux-release",
+      "inherits": "client",
+      "displayName": "Portable Linux client package",
+      "description": "Builds and packages the client with Qt Deploy and CPack inside the pinned Debian 12 image. Inherits the production endpoints: release bundles are what the update channel serves.",
+      "cacheVariables": {
+        "DRISCORD_ENABLE_PACKAGING": "ON",
+        "QT_ENABLE_VERBOSE_DEPLOYMENT": "ON"
+      }
+    },
+    {
+      "name": "linux-release-testing",
+      "inherits": ["testing-api", "client"],
+      "displayName": "Portable Linux testing client package",
+      "cacheVariables": {
+        "DRISCORD_ENABLE_PACKAGING": "ON",
+        "QT_ENABLE_VERBOSE_DEPLOYMENT": "ON"
+      }
+    },
+    {
+      "name": "web",
+      "inherits": "common",
+      "displayName": "Browser client (HTML and WebAssembly)",
+      "toolchainFile": "$env{EMSCRIPTEN_ROOT}/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "BUILD_CORE": "OFF",
+        "BUILD_WEB_CLIENT": "ON",
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+    {
+      "name": "base-windows",
+      "hidden": true,
+      "inherits": "common",
+      "toolchainFile": "${sourceDir}/cmake/toolchain/windows-clang-cl.cmake",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{DRISCORD_QT_WIN_ROOT}",
+        "QT_HOST_PATH": "$env{QT_HOST_PATH}",
+        "BUILD_CORE": "ON",
+        "BUILD_TESTS": "OFF",
+        "BUILD_QT_CLIENT": "ON"
+      },
+      "description": "Cross build to Windows x64: clang-cl/lld-link/llvm-* from PATH against DRISCORD_MSVC_SYSROOT (see cmake/toolchain/windows-clang-cl.cmake). This preset does not inherit base because it pins clang/clang++. Inputs from the environment, like every other preset: DRISCORD_MSVC_SYSROOT, DRISCORD_QT_WIN_ROOT (Qt msvc2022_64), QT_HOST_PATH (Linux Qt of the same version for moc/rcc/qmlcachegen), DRISCORD_WEBRTC_SDK_ROOT (windows SDK export). The server does not build for Windows; tests need a Windows runtime."
+    },
+    {
+      "name": "client-windows",
+      "inherits": ["base-windows", "production-api"],
+      "displayName": "Qt/QML client (Windows x64 cross)"
+    },
+    {
+      "name": "windows-release",
+      "inherits": "client-windows",
+      "displayName": "Portable Windows client package",
+      "description": "Cross-builds and packages the client as a zip: curated Qt plugin/QML deploy plus a GET_RUNTIME_DEPENDENCIES closure over the staged tree. Also needs DRISCORD_MSVC_REDIST_DIR (Microsoft.VC143.CRT DLLs) for the /MD Qt libraries. Inherits the production endpoints: release bundles are what the update channel serves.",
+      "cacheVariables": {
+        "DRISCORD_ENABLE_PACKAGING": "ON"
+      }
+    },
+    {
+      "name": "windows-release-testing",
+      "inherits": ["testing-api", "client-windows"],
+      "displayName": "Portable Windows testing client package",
+      "cacheVariables": { "DRISCORD_ENABLE_PACKAGING": "ON" }
+    },
+    {
+      "name": "windows-tests",
+      "inherits": "client-windows",
+      "displayName": "Core tests (Windows x64 cross, run via Wine)",
+      "description": "Cross-compiles the non-Qt test tier and registers Wine as the ctest launcher (CMAKE_CROSSCOMPILING_EMULATOR).",
+      "cacheVariables": {
+        "BUILD_TESTS": "ON",
+        "BUILD_QT_CLIENT": "OFF",
+        "CMAKE_CROSSCOMPILING_EMULATOR": "/usr/bin/wine"
+      }
+    },
+    {
+      "name": "base-macos",
+      "hidden": true,
+      "inherits": "common",
+      "toolchainFile": "${sourceDir}/cmake/toolchain/macos-clang.cmake",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{DRISCORD_QT_MAC_ROOT}",
+        "QT_HOST_PATH": "$env{QT_HOST_PATH}",
+        "BUILD_CORE": "ON",
+        "BUILD_TESTS": "OFF",
+        "BUILD_QT_CLIENT": "ON"
+      },
+      "description": "Cross build to macOS arm64: clang/ld64.lld/llvm-* from PATH against DRISCORD_MACOS_SDK (see cmake/toolchain/macos-clang.cmake). This preset does not inherit base because the toolchain file pins the compilers, the sysroot and the deployment target. Inputs from the environment, like every other preset: DRISCORD_MACOS_SDK (an extracted MacOSX<version>.sdk, 15 or newer for ScreenCaptureKit), DRISCORD_QT_MAC_ROOT (Qt macos kit), QT_HOST_PATH (Linux Qt of the same version for moc/rcc/qmlcachegen), DRISCORD_WEBRTC_SDK_ROOT (mac SDK export). The server does not build for macOS, and no test tier runs here: nothing emulates a Mach-O userland the way Wine covers the Windows one."
+    },
+    {
+      "name": "client-macos",
+      "inherits": ["base-macos", "production-api"],
+      "displayName": "Qt/QML client (macOS arm64 cross)"
+    },
+    {
+      "name": "macos-release",
+      "inherits": "client-macos",
+      "displayName": "Portable macOS client package",
+      "description": "Cross-builds and packages the client as a zip holding Driscord.app: curated Qt plugin/QML deploy plus a Mach-O closure that copies the frameworks the bundle reaches and thins them to arm64. Qt frameworks are signed when the kit is built; packaging preserves runtime signatures. Inherits the production endpoints: release bundles are what the update channel serves.",
+      "cacheVariables": {
+        "DRISCORD_ENABLE_PACKAGING": "ON"
+      }
+    },
+    {
+      "name": "macos-release-testing",
+      "inherits": ["testing-api", "client-macos"],
+      "displayName": "Portable macOS testing client package",
+      "cacheVariables": { "DRISCORD_ENABLE_PACKAGING": "ON" }
+    },
+    {
+      "name": "client-android",
+      "inherits": ["common", "production-api"],
+      "displayName": "Qt/QML client (Android arm64-v8a)",
+      "toolchainFile": "${sourceDir}/cmake/toolchain/android-arm64.cmake",
+      "cacheVariables": {
+        "BUILD_CORE": "ON",
+        "BUILD_TESTS": "OFF",
+        "BUILD_QT_CLIENT": "ON",
+        "CMAKE_PREFIX_PATH": "$env{DRISCORD_QT_ANDROID_ROOT}",
+        "QT_HOST_PATH": "$env{QT_HOST_PATH}",
+        "DRISCORD_PROTOC": "$env{DRISCORD_PROTOC}"
+      }
+    },
+    {
+      "name": "client-android-testing",
+      "inherits": ["testing-api", "client-android"],
+      "displayName": "Qt/QML testing client (Android arm64-v8a)"
+    },
+    {
+      "name": "client-tests-testing",
+      "inherits": ["testing-api", "client-tests"],
+      "displayName": "Qt/QML testing client + tests"
+    },
+    {
+      "name": "client-debug",
+      "inherits": "client",
+      "displayName": "Qt/QML client (debug)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "client-local",
+      "inherits": "client",
+      "displayName": "Qt/QML client against a local stack",
+      "description": "For the Go API of the local API server on this machine, port 9003 (scripts/run.sh --local).",
+      "cacheVariables": {
+        "DRISCORD_CLIENT_API_URL": "http://localhost:9003",
+        "DRISCORD_ALLOW_LOCAL_ACTIVITIES": "ON"
+      }
+    },
+    {
+      "name": "client-local-debug",
+      "inherits": "client-local",
+      "displayName": "Qt/QML client against a local stack (debug)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "client-tsan",
+      "inherits": "client",
+      "displayName": "Qt/QML client under TSan",
+      "description": "For scripts/run.sh --tsan: the GUI with our client code instrumented. Qt, libwebrtc.a and the system libraries are not, so a race whose synchronization lives inside Qt (a queued signal, an event posted across threads) can be reported falsely; run.sh sets TSAN_OPTIONS accordingly. Release with line tables: the GUI is slow enough under TSan.",
+      "cacheVariables": { "DRISCORD_SANITIZE": "thread" }
+    },
+    {
+      "name": "client-local-tsan",
+      "inherits": "client-local",
+      "displayName": "Qt/QML client against a local stack under TSan",
+      "description": "client-tsan against the local API server on this machine (scripts/run.sh --local --tsan).",
+      "cacheVariables": { "DRISCORD_SANITIZE": "thread" }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "client-android",
+      "configurePreset": "client-android",
+      "targets": ["apk"]
+    },
+    {
+      "name": "client-android-testing",
+      "configurePreset": "client-android-testing",
+      "targets": ["apk"]
+    },
+    { "name": "core-tests", "configurePreset": "core-tests" },
+    { "name": "core-tests-asan", "configurePreset": "core-tests-asan" },
+    { "name": "core-tests-tsan", "configurePreset": "core-tests-tsan" },
+    { "name": "coverage", "configurePreset": "coverage" },
+    {
+      "name": "client",
+      "configurePreset": "client",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-tests",
+      "configurePreset": "client-tests",
+      "targets": ["all", "driscord_client_qmllint"],
+      "description": "Also lints the client's QML: any qmllint warning fails the build."
+    },
+    {
+      "name": "client-tests-testing",
+      "configurePreset": "client-tests-testing",
+      "targets": ["all", "driscord_client_qmllint"]
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "targets": ["driscord_client", "driscord_launcher"]
+    },
+    {
+      "name": "linux-release-testing",
+      "configurePreset": "linux-release-testing",
+      "targets": ["driscord_client", "driscord_launcher"]
+    },
+    {
+      "name": "web",
+      "configurePreset": "web",
+      "targets": ["driscord_web"]
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-release",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "windows-release-testing",
+      "configurePreset": "windows-release-testing",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "windows-tests",
+      "configurePreset": "windows-tests"
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "macos-release-testing",
+      "configurePreset": "macos-release-testing",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-debug",
+      "configurePreset": "client-debug",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-local",
+      "configurePreset": "client-local",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-local-debug",
+      "configurePreset": "client-local-debug",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-tsan",
+      "configurePreset": "client-tsan",
+      "targets": ["driscord_client"]
+    },
+    {
+      "name": "client-local-tsan",
+      "configurePreset": "client-local-tsan",
+      "targets": ["driscord_client"]
+    }
+  ],
+  "packagePresets": [
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "generators": ["External"]
+    },
+    {
+      "name": "linux-release-testing",
+      "configurePreset": "linux-release-testing",
+      "generators": ["External"]
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-release"
+    },
+    {
+      "name": "windows-release-testing",
+      "configurePreset": "windows-release-testing"
+    },
+    {
+      "name": "macos-release",
+      "configurePreset": "macos-release",
+      "generators": ["ZIP"]
+    },
+    {
+      "name": "macos-release-testing",
+      "configurePreset": "macos-release-testing",
+      "generators": ["ZIP"]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "tests",
+      "hidden": true,
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "tests-no-soak",
+      "hidden": true,
+      "inherits": "tests",
+      "filter": { "exclude": { "label": "soak" } }
+    },
+    {
+      "name": "core-tests",
+      "configurePreset": "core-tests",
+      "inherits": "tests-no-soak",
+      "execution": { "jobs": 6 }
+    },
+    {
+      "name": "windows-tests",
+      "configurePreset": "windows-tests",
+      "description": "The WINEPREFIX stays out of the source tree: its dosdevices/z: links to /, and an IDE search that follows symlinks (VS Code's findFiles) walks the whole filesystem through it. The wine_prefix fixture creates the directory, since Wine refuses to where it does not own the parent (the CI pod's HOME).",
+      "inherits": "tests",
+      "filter": { "include": { "label": "unit" }, "exclude": { "label": "soak" } },
+      "execution": { "jobs": 8 },
+      "environment": {
+        "WINEPREFIX": "$env{HOME}/.wine-driscord-$env{DRISCORD_BUILD_TAG}windows-tests",
+        "DRISCORD_TEST_NO_DESKTOP_CAPTURE": "1"
+      }
+    },
+    {
+      "name": "core-tests-asan",
+      "configurePreset": "core-tests-asan",
+      "inherits": "tests-no-soak",
+      "environment": {
+        "ASAN_OPTIONS": "detect_container_overflow=0",
+        "UBSAN_OPTIONS": "print_stacktrace=1"
+      },
+      "description": "detect_container_overflow is off because the pinned libwebrtc.a is built without ASan; instrumented code inspecting its containers would raise false positives."
+    },
+    {
+      "name": "core-tests-tsan",
+      "configurePreset": "core-tests-tsan",
+      "inherits": "tests-no-soak",
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:suppressions=${sourceDir}/client/tests/core/tsan.supp"
+      },
+      "description": "TSan stops on the first report. The pinned libwebrtc.a is not instrumented; suppressions are in client/tests/core/tsan.supp."
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage",
+      "inherits": "tests-no-soak",
+      "environment": {
+        "LLVM_PROFILE_FILE": "${sourceDir}/.builds/$env{DRISCORD_BUILD_TAG}coverage/profiles/%p.profraw"
+      }
+    },
+    {
+      "name": "client-tests",
+      "configurePreset": "client-tests",
+      "inherits": "tests",
+      "execution": { "jobs": 12 },
+      "environment": {
+        "QT_QPA_PLATFORM": "offscreen",
+        "LP_NUM_THREADS": "1"
+      },
+      "description": "The offscreen platform plugin keeps the QML tests runnable without an X server, which is what a CI container is. LP_NUM_THREADS=1 prevents Mesa llvmpipe thread oversubscription under parallel CTest."
+    },
+    {
+      "name": "client-tests-testing",
+      "configurePreset": "client-tests-testing",
+      "inherits": "tests",
+      "execution": { "jobs": 12 },
+      "environment": {
+        "QT_QPA_PLATFORM": "offscreen",
+        "LP_NUM_THREADS": "1"
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "client-debug",
+      "steps": [
+        { "type": "configure", "name": "client-debug" },
+        { "type": "build", "name": "client-debug" }
+      ]
+    },
+    {
+      "name": "core-tests",
+      "steps": [
+        { "type": "configure", "name": "core-tests" },
+        { "type": "build", "name": "core-tests" },
+        { "type": "test", "name": "core-tests" }
+      ]
+    },
+    {
+      "name": "core-tests-asan",
+      "steps": [
+        { "type": "configure", "name": "core-tests-asan" },
+        { "type": "build", "name": "core-tests-asan" },
+        { "type": "test", "name": "core-tests-asan" }
+      ]
+    },
+    {
+      "name": "core-tests-tsan",
+      "steps": [
+        { "type": "configure", "name": "core-tests-tsan" },
+        { "type": "build", "name": "core-tests-tsan" },
+        { "type": "test", "name": "core-tests-tsan" }
+      ]
+    },
+    {
+      "name": "coverage",
+      "steps": [
+        { "type": "configure", "name": "coverage" },
+        { "type": "build", "name": "coverage" },
+        { "type": "test", "name": "coverage" }
+      ]
+    },
+    {
+      "name": "client",
+      "steps": [
+        { "type": "configure", "name": "client" },
+        { "type": "build", "name": "client" }
+      ]
+    },
+    {
+      "name": "client-tests",
+      "steps": [
+        { "type": "configure", "name": "client-tests" },
+        { "type": "build", "name": "client-tests" },
+        { "type": "test", "name": "client-tests" }
+      ]
+    },
+    {
+      "name": "macos-release",
+      "steps": [
+        { "type": "configure", "name": "macos-release" },
+        { "type": "build", "name": "macos-release" },
+        { "type": "package", "name": "macos-release" }
+      ]
+    },
+    {
+      "name": "macos-release-testing",
+      "steps": [
+        { "type": "configure", "name": "macos-release-testing" },
+        { "type": "build", "name": "macos-release-testing" },
+        { "type": "package", "name": "macos-release-testing" }
+      ]
+    },
+    {
+      "name": "linux-release",
+      "steps": [
+        { "type": "configure", "name": "linux-release" },
+        { "type": "build", "name": "linux-release" },
+        { "type": "package", "name": "linux-release" }
+      ]
+    },
+    {
+      "name": "linux-release-testing",
+      "steps": [
+        { "type": "configure", "name": "linux-release-testing" },
+        { "type": "build", "name": "linux-release-testing" },
+        { "type": "package", "name": "linux-release-testing" }
+      ]
+    },
+    {
+      "name": "windows-release",
+      "steps": [
+        { "type": "configure", "name": "windows-release" },
+        { "type": "build", "name": "windows-release" },
+        { "type": "package", "name": "windows-release" }
+      ]
+    },
+    {
+      "name": "windows-release-testing",
+      "steps": [
+        { "type": "configure", "name": "windows-release-testing" },
+        { "type": "build", "name": "windows-release-testing" },
+        { "type": "package", "name": "windows-release-testing" }
+      ]
+    },
+    {
+      "name": "windows-tests",
+      "steps": [
+        { "type": "configure", "name": "windows-tests" },
+        { "type": "build", "name": "windows-tests" },
+        { "type": "test", "name": "windows-tests" }
+      ]
+    }
+  ]
+}

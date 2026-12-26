@@ -1,0 +1,12 @@
+# Qt's toolchain also loads the NDK toolchain and configures host Qt tools.
+if(NOT DEFINED ENV{DRISCORD_QT_ANDROID_ROOT})
+    message(FATAL_ERROR "Set DRISCORD_QT_ANDROID_ROOT to the Qt Android arm64-v8a kit")
+endif()
+set(QT_HOST_PATH "$ENV{QT_HOST_PATH}" CACHE PATH "Matching host Qt kit")
+set(ANDROID_SDK_ROOT "$ENV{ANDROID_SDK_ROOT}" CACHE PATH "Android SDK")
+set(ANDROID_NDK_ROOT "$ENV{ANDROID_NDK_ROOT}" CACHE PATH "Android NDK")
+set(ANDROID_ABI arm64-v8a CACHE STRING "Android ABI")
+set(ANDROID_PLATFORM android-28 CACHE STRING "Minimum Android API")
+set(ANDROID_STL c++_shared CACHE STRING "Use Qt's shared NDK C++ runtime")
+set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON CACHE BOOL "Support Android 16 KB memory pages")
+include("$ENV{DRISCORD_QT_ANDROID_ROOT}/lib/cmake/Qt6/qt.toolchain.cmake")

@@ -1,0 +1,693 @@
+#include "media/livekit_tracks.hpp"
+
+#include "api/rtp_receiver_interface.h"
+
+#include <algorithm>
+#include <bit>
+#include <cctype>
+#include <cmath>
+#include <limits>
+
+namespace driscord::media {
+    int max_video_bitrate_bps(int width, int height) {
+        const double share = std::min(
+            1.0,
+            double(width) * height / (double(stream_defaults::kCameraMaxWidth) * stream_defaults::kCameraMaxHeight));
+        return static_cast<int>(stream_defaults::kMaxCameraBitrateBps *
+                                std::pow(share, stream_defaults::kVideoBitrateExponent));
+    }
+
+} // namespace driscord::media
+
+namespace driscord::media::detail {
+    namespace {
+        std::string normalized_codec(std::string_view name) {
+            std::string result(name);
+            std::ranges::transform(result, result.begin(), [](unsigned char c) { return std::toupper(c); });
+            return result;
+        }
+
+        std::pair<int, int>
+        layer_size(const livekit_config::Publication& profile, unsigned index, int width, int height) {
+            int alignment = 1;
+            bool powers_of_two = true;
+            for (unsigned i = 0; i < profile.layer_count; ++i) {
+                const double scale = profile.layers[i].scale;
+                const auto integral = static_cast<unsigned>(scale);
+                if (scale != integral || !std::has_single_bit(integral)) {
+                    powers_of_two = false;
+                    break;
+                }
+                alignment = std::max(alignment, static_cast<int>(integral));
+            }
+            if (powers_of_two) {
+                width = width / alignment * alignment;
+                height = height / alignment * alignment;
+            }
+            const double scale = profile.layers[index].scale;
+            return {std::max(2, static_cast<int>(std::round(width / scale))),
+                    std::max(2, static_cast<int>(std::round(height / scale)))};
+        }
+    } // namespace
+
+    bool apply_video_bitrate(const livekit_config::Publication& policy,
+                             int width,
+                             int height,
+                             std::vector<webrtc::RtpEncodingParameters>& encodings,
+                             VideoBitrateMode mode,
+                             std::string_view codec,
+                             const handlers::ChannelMedia& media) {
+        if (codec.empty())
+            codec = policy.codec;
+        const auto screen_codec = normalized_codec(codec) == "H264" ? VideoCodec::H264 : VideoCodec::Av1;
+        const auto& profile = policy;
+        bool capped = false;
+        bool changed = false;
+        std::vector<std::pair<std::optional<int>, std::optional<int>>> previous;
+        if (profile.source == livekit::CAMERA) {
+            for (const auto& encoding : encodings)
+                previous.emplace_back(encoding.min_bitrate_bps, encoding.max_bitrate_bps);
+        }
+        const int ceiling = screen_ceiling_bps(media);
+        for (unsigned i = profile.layer_count; i-- > 0;) {
+            const auto it = std::ranges::find(encodings, profile.layers[i].rid, &webrtc::RtpEncodingParameters::rid);
+            if (it == encodings.end()) {
+                continue;
+            }
+            std::optional<int> max_bitrate_bps;
+            std::optional<int> min_bitrate_bps;
+            if (it->active && (!capped || mode == VideoBitrateMode::Static)) {
+                const auto [layer_width, layer_height] =
+                    profile.source == livekit::SCREEN_SHARE
+                        ? layer_size(profile, i, width, height)
+                        : std::pair{static_cast<int>(width / profile.layers[i].scale),
+                                    static_cast<int>(height / profile.layers[i].scale)};
+                max_bitrate_bps = profile.source == livekit::SCREEN_SHARE
+                                      ? std::min(max_screen_bitrate_bps(
+                                                     layer_width,
+                                                     layer_height,
+                                                     static_cast<int>(it->max_framerate.value_or(kDefaultScreenFps)),
+                                                     screen_codec),
+                                                 ceiling)
+                                      : max_video_bitrate_bps(layer_width, layer_height);
+                capped = true;
+                if (mode == VideoBitrateMode::Static && profile.source == livekit::SCREEN_SHARE)
+                    min_bitrate_bps = max_bitrate_bps;
+            }
+            if (it->min_bitrate_bps != min_bitrate_bps) {
+                it->min_bitrate_bps = min_bitrate_bps;
+                changed = true;
+            }
+            if (it->max_bitrate_bps != max_bitrate_bps) {
+                it->max_bitrate_bps = max_bitrate_bps;
+                changed = true;
+            }
+        }
+        if (profile.source == livekit::CAMERA) {
+            int64_t total = 0;
+            for (const auto& encoding : encodings)
+                if (encoding.active)
+                    total += encoding.max_bitrate_bps.value_or(0);
+            if (total > stream_defaults::kMaxCameraBitrateBps) {
+                for (auto& encoding : encodings) {
+                    if (encoding.active && encoding.max_bitrate_bps) {
+                        encoding.max_bitrate_bps = static_cast<int>(int64_t(*encoding.max_bitrate_bps) *
+                                                                    stream_defaults::kMaxCameraBitrateBps / total);
+                    }
+                }
+            }
+        }
+        if (profile.source == livekit::CAMERA) {
+            changed = false;
+            for (size_t i = 0; i < encodings.size(); ++i)
+                changed |= previous[i] != std::pair{encodings[i].min_bitrate_bps, encodings[i].max_bitrate_bps};
+        }
+        return changed;
+    }
+
+    int audio_bitrate_bps(const livekit_config::Publication& policy, const handlers::ChannelMedia& media) {
+        if (policy.source == livekit::MICROPHONE && media.voice_bitrate > 0)
+            return static_cast<int>(
+                       std::clamp<std::int64_t>(media.voice_bitrate, kMinVoiceBitrateKbps, kMaxVoiceBitrateKbps)) *
+                   1000;
+        if (policy.source == livekit::SCREEN_SHARE_AUDIO && media.stream_audio_bitrate > 0)
+            return static_cast<int>(std::clamp<std::int64_t>(media.stream_audio_bitrate,
+                                                             kMinStreamAudioBitrateKbps,
+                                                             kMaxStreamAudioBitrateKbps)) *
+                   1000;
+        return policy.audio_bitrate_bps;
+    }
+
+    int screen_ceiling_bps(const handlers::ChannelMedia& media) {
+        if (!media.stream_max_bitrate)
+            return std::numeric_limits<int>::max();
+        return static_cast<int>(
+                   std::clamp<std::int64_t>(*media.stream_max_bitrate, kMinStreamBitrateKbps, kMaxStreamBitrateKbps)) *
+               1000;
+    }
+
+    void apply_audio_receive_delay(webrtc::RtpReceiverInterface& receiver,
+                                   const LiveKitTrack* track,
+                                   const handlers::ChannelMedia& media) {
+        if (!track || track->info.source() != livekit::SCREEN_SHARE_AUDIO ||
+            receiver.media_type() != webrtc::MediaType::AUDIO)
+            return;
+
+        std::optional<double> delay;
+        if (media.stream_audio_bitrate == kMaxStreamAudioBitrateKbps)
+            delay = std::chrono::duration<double>(kStereoRedMinimumPlayoutDelay).count();
+        receiver.SetJitterBufferMinimumDelay(delay);
+    }
+
+    void apply_screen_playout_delay(webrtc::RtpReceiverInterface& receiver, std::chrono::milliseconds delay) {
+        if (receiver.media_type() != webrtc::MediaType::VIDEO)
+            return;
+        std::optional<double> seconds;
+        if (delay.count() > 0)
+            seconds = std::chrono::duration<double>(delay).count();
+        receiver.SetJitterBufferMinimumDelay(seconds);
+    }
+
+    bool limit_screen_bitrate(ScreenEncodings encodings, VideoBitrateMode mode, const handlers::ChannelMedia& media) {
+        // apply_video_bitrate already caps each codec individually, including the channel limit.
+        const auto [av1, h264] = encodings;
+        if (!av1 || !h264 || !av1->active || !h264->active)
+            return false;
+        const int av1_bps = av1->max_bitrate_bps.value_or(0);
+        const int h264_bps = h264->max_bitrate_bps.value_or(0);
+        const int ceiling = std::min(screen_ceiling_bps(media), stream_defaults::kMaxDualCodecScreenBitrateBps);
+        const int64_t total = int64_t(av1_bps) + h264_bps;
+        if (total <= ceiling)
+            return false;
+
+        int h264_budget = static_cast<int>(int64_t(h264_bps) * ceiling / total);
+        // The per-codec cap erodes H.264's weighting near 4K120, including slightly cropped windows.
+        if (ceiling == stream_defaults::kMaxDualCodecScreenBitrateBps &&
+            h264_bps == stream_defaults::kMaxScreenBitrateBps)
+            h264_budget = std::max(h264_budget, stream_defaults::kScreenH264Budget4K120Bps);
+        const auto apply = [mode](webrtc::RtpEncodingParameters& encoding, int budget) {
+            encoding.max_bitrate_bps = budget;
+            encoding.min_bitrate_bps = mode == VideoBitrateMode::Static ? std::optional<int>{budget} : std::nullopt;
+        };
+        apply(*av1, ceiling - h264_budget);
+        apply(*h264, h264_budget);
+        return true;
+    }
+
+    bool ScreenVoiceProtection::active() const { return active_; }
+
+    void ScreenVoiceProtection::update(const LiveKitPort::Stats& stats, int budget_bps) {
+        // Only feedback from the SFU about our microphone describes the shared uplink.
+        const auto& outbound = stats.publisher.outbound;
+        const auto mic = std::ranges::find_if(outbound, [&](const auto& stream) {
+            const auto binding = stats.published.find(stream.mid);
+            return stream.audio() && binding != stats.published.end() && binding->second == livekit::MICROPHONE;
+        });
+        if (mic == outbound.end() || !mic->remote_report_time || !mic->remote_fraction_lost)
+            return;
+
+        const auto now = *mic->remote_report_time;
+        if (microphone_id_ != mic->id || mic->packets_sent < packets_) {
+            microphone_id_ = mic->id;
+            report_time_.reset();
+            healthy_since_.reset();
+        }
+        // WebRTC keeps returning the last RTCP report between updates. Repeated
+        // polls and muted intervals must not count towards recovery.
+        if (report_time_ && now <= *report_time_)
+            return;
+        const auto sent = report_time_ ? mic->packets_sent - packets_ : mic->packets_sent;
+        const bool continuous = report_time_ && now - *report_time_ <= kScreenStatsStale && sent > 0;
+        const auto delay = std::chrono::duration<double>(
+            continuous ? (mic->total_packet_send_delay_seconds - send_delay_seconds_) / sent : 0.0);
+        packets_ = mic->packets_sent;
+        send_delay_seconds_ = mic->total_packet_send_delay_seconds;
+        report_time_ = now;
+        // The RTCP fraction already describes a reporting interval, even on the first poll.
+        const auto loss = *mic->remote_fraction_lost;
+        if ((sent > 0 && loss >= livekit_config::kVoiceLossHigh) || delay >= livekit_config::kVoiceSendDelayHigh)
+            active_ = true;
+        if (!continuous) {
+            healthy_since_.reset();
+            return;
+        }
+        const auto capacity = stats.publisher.candidate_pair.available_outgoing_bitrate_bps;
+        if (!active_ || !(loss >= 0 && loss <= livekit_config::kVoiceLossLow) || delay < std::chrono::seconds::zero() ||
+            delay > livekit_config::kVoiceSendDelayLow || (capacity && *capacity < budget_bps)) {
+            healthy_since_.reset();
+            return;
+        }
+        if (!healthy_since_)
+            healthy_since_ = now;
+        else if (now - *healthy_since_ >= livekit_config::kVoiceRecovery) {
+            active_ = false;
+            healthy_since_.reset();
+        }
+    }
+
+    int64_t participant_joined_at_ms(const livekit::ParticipantInfo& participant) {
+        if (participant.joined_at_ms() > 0)
+            return participant.joined_at_ms();
+        if (participant.joined_at() > 0 && participant.joined_at() <= std::numeric_limits<int64_t>::max() / 1000)
+            return participant.joined_at() * 1000;
+        return 0;
+    }
+
+    bool participant_is_older_connection(const livekit::ParticipantInfo& candidate,
+                                         const livekit::ParticipantInfo& current) {
+        return participant_joined_at_ms(candidate) < participant_joined_at_ms(current);
+    }
+
+    const livekit_config::Publication* publication_policy(livekit::TrackSource source) {
+        const auto it = std::ranges::find(livekit_config::kPublications, source, &livekit_config::Publication::source);
+        return it == livekit_config::kPublications.end() ? nullptr : &*it;
+    }
+
+    std::string_view publication_codec(livekit::TrackSource source, VideoCodec screen_codec) {
+        const auto* policy = publication_policy(source);
+        if (!policy) {
+            return {};
+        }
+        if (source == livekit::SCREEN_SHARE && screen_codec == VideoCodec::H264) {
+            return "H264";
+        }
+        return policy->codec;
+    }
+
+    livekit::AddTrackRequest publication_request(livekit::TrackSource source,
+                                                 const std::string& cid,
+                                                 int width,
+                                                 int height,
+                                                 VideoCodec screen_codec,
+                                                 bool h264_backup) {
+        livekit::AddTrackRequest request;
+        const auto* policy = publication_policy(source);
+        if (!policy) {
+            return request;
+        }
+        request.set_cid(cid);
+        request.set_name(cid);
+        request.set_source(source);
+        request.set_type(policy->type);
+        request.set_width(width);
+        request.set_height(height);
+        request.set_disable_dtx(false);
+        request.set_stereo(source == livekit::SCREEN_SHARE_AUDIO);
+        if (source == livekit::SCREEN_SHARE_AUDIO) {
+            request.add_audio_features(livekit::TF_NO_DTX);
+            request.add_audio_features(livekit::TF_STEREO);
+            request.set_disable_dtx(true);
+        }
+        if (policy->type == livekit::VIDEO) {
+            const auto& profile = *policy;
+            auto* codec = request.add_simulcast_codecs();
+            codec->set_codec(std::string(publication_codec(source, screen_codec)));
+            codec->set_cid(cid);
+            codec->set_video_layer_mode(livekit::VideoLayer::ONE_SPATIAL_LAYER_PER_STREAM);
+            for (unsigned i = 0; i < profile.layer_count; ++i) {
+                const auto& layer = profile.layers[i];
+                const auto [layer_width, layer_height] = layer_size(profile, i, width, height);
+                auto* wire = request.add_layers();
+                wire->set_quality(layer.quality);
+                wire->set_rid(std::string(layer.rid));
+                wire->set_spatial_layer(i);
+                wire->set_width(layer_width);
+                wire->set_height(layer_height);
+                *codec->add_layers() = *wire;
+            }
+            if (source == livekit::SCREEN_SHARE && screen_codec == VideoCodec::Av1 && h264_backup) {
+                request.set_backup_codec_policy(livekit::BackupCodecPolicy::SIMULCAST);
+                auto* backup = request.add_simulcast_codecs();
+                backup->set_codec("H264");
+                backup->set_video_layer_mode(livekit::VideoLayer::ONE_SPATIAL_LAYER_PER_STREAM);
+                *backup->mutable_layers() = request.layers();
+            }
+        }
+        return request;
+    }
+
+    livekit::AddTrackRequest
+    publication_backup_request(const std::string& sid, const std::string& cid, int width, int height) {
+        auto request = publication_request(livekit::SCREEN_SHARE, cid, width, height, VideoCodec::H264);
+        request.set_sid(sid);
+        return request;
+    }
+
+    bool subscribed_codec_requested(const livekit::SubscribedQualityUpdate& update, std::string_view codec) {
+        const auto wanted = normalized_codec(codec);
+        return std::ranges::any_of(update.subscribed_codecs(), [&](const auto& subscribed) {
+            return normalized_codec(subscribed.codec()) == wanted &&
+                   std::ranges::any_of(subscribed.qualities(), [](const auto& quality) { return quality.enabled(); });
+        });
+    }
+
+    std::vector<webrtc::RtpEncodingParameters> publication_encodings(livekit::TrackSource source,
+                                                                     int width,
+                                                                     int height,
+                                                                     VideoBitrateMode mode,
+                                                                     int max_fps,
+                                                                     VideoCodec screen_codec,
+                                                                     const handlers::ChannelMedia& media) {
+        const auto* policy = publication_policy(source);
+        if (!policy) {
+            return {};
+        }
+        const auto& profile = *policy;
+        std::vector<webrtc::RtpEncodingParameters> encodings(std::max(1u, profile.layer_count));
+        for (unsigned i = 0; i < encodings.size(); ++i) {
+            auto& encoding = encodings[i];
+            if (source == livekit::SCREEN_SHARE || (source == livekit::CAMERA && max_fps > 0))
+                encoding.max_framerate = max_fps;
+            if (policy->type == livekit::AUDIO) {
+                encoding.max_bitrate_bps = audio_bitrate_bps(*policy, media);
+            }
+            if (profile.layer_count) {
+                const auto& layer = profile.layers[i];
+                if (!layer.rid.empty()) {
+                    encoding.rid = layer.rid;
+                    encoding.scale_resolution_down_by = layer.scale;
+                }
+                encoding.scalability_mode = "L1T1";
+            }
+        }
+        apply_video_bitrate(*policy, width, height, encodings, mode, publication_codec(source, screen_codec), media);
+        return encodings;
+    }
+
+    bool apply_dynacast(const livekit::SubscribedQualityUpdate& update,
+                        const livekit_config::Publication& policy,
+                        std::vector<webrtc::RtpEncodingParameters>& encodings,
+                        std::string_view wanted_codec) {
+        if (wanted_codec.empty()) {
+            wanted_codec = policy.codec;
+        }
+        const auto subscribed = std::ranges::find_if(update.subscribed_codecs(), [&](const auto& codec) {
+            return normalized_codec(codec.codec()) == normalized_codec(wanted_codec);
+        });
+        if (subscribed == update.subscribed_codecs().end()) {
+            return false;
+        }
+        const auto* qualities = &subscribed->qualities();
+        bool changed = false;
+        const auto& profile = policy;
+        for (auto& encoding : encodings) {
+            if (profile.source == livekit::SCREEN_SHARE) {
+                if (encoding.rid == profile.layers[0].rid) {
+                    const bool active =
+                        std::ranges::any_of(*qualities, [](const auto& quality) { return quality.enabled(); });
+                    if (encoding.active != active) {
+                        encoding.active = active;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            for (unsigned i = 0; i < profile.layer_count; ++i) {
+                if (encoding.rid != profile.layers[i].rid) {
+                    continue;
+                }
+                for (const auto& quality : *qualities) {
+                    if (quality.quality() == profile.layers[i].quality && encoding.active != quality.enabled()) {
+                        encoding.active = quality.enabled();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+
+    bool is_preview_identity(std::string_view identity) { return identity.starts_with("preview:"); }
+
+    bool valid_preview_activity(std::string_view activity) {
+        return !activity.empty() && activity.size() <= kRemotePreviewActivityMaxIdBytes &&
+               std::ranges::all_of(activity, [](char c) {
+                   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                          c == '_';
+               });
+    }
+
+    bool
+    preview_identity_targets(std::string_view identity, std::string_view participant_sid, std::string_view activity) {
+        if (!is_preview_identity(identity) || participant_sid.empty())
+            return false;
+        const auto suffix = identity.substr(std::string_view("preview:").size());
+        const auto delimiter = suffix.find(':');
+        if (delimiter == std::string_view::npos || suffix.substr(0, delimiter) != participant_sid)
+            return false;
+        const auto remainder = suffix.substr(delimiter + 1);
+        const auto activity_delimiter = remainder.find(':');
+        if (activity.empty() ? activity_delimiter != std::string_view::npos
+                             : !valid_preview_activity(activity) || activity_delimiter == std::string_view::npos ||
+                                   remainder.substr(activity_delimiter + 1) != activity)
+            return false;
+        const auto nonce = remainder.substr(0, activity_delimiter);
+        return nonce.size() == 32 && std::ranges::all_of(nonce, [](char digit) {
+                   return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+               });
+    }
+
+    std::optional<unsigned> PublisherNegotiation::begin_offer() {
+        if (state_ != State::Stable) {
+            state_ = State::Again;
+            return std::nullopt;
+        }
+        state_ = State::Busy;
+        offer_sent_ = false;
+        answer_pending_ = false;
+        pending_answer_sdp_.clear();
+        return ++offered_;
+    }
+
+    void PublisherNegotiation::include(Offer& publication) const {
+        if (!publication.serial_)
+            publication.serial_ = offered_;
+    }
+
+    void PublisherNegotiation::mark_offer_sent(unsigned serial) {
+        if (expects_local(serial) && !answer_pending_) {
+            offer_sent_ = true;
+        }
+    }
+
+    bool PublisherNegotiation::accepts_answer(unsigned serial, std::string_view sdp) const {
+        if (state_ == State::Stable || !offer_sent_ || answer_pending_) {
+            return false;
+        }
+        if (serial != 0) {
+            return serial == offered_;
+        }
+        return sdp.empty() || std::ranges::find(applied_answer_sdps_, sdp) == applied_answer_sdps_.end();
+    }
+
+    std::optional<unsigned> PublisherNegotiation::accept_answer(unsigned wire_serial, std::string_view sdp) {
+        if (!accepts_answer(wire_serial, sdp)) {
+            return std::nullopt;
+        }
+        answer_pending_ = true;
+        pending_answer_sdp_.assign(sdp);
+        return offered_;
+    }
+
+    bool PublisherNegotiation::expects_local(unsigned serial) const {
+        return state_ != State::Stable && serial != 0 && serial == offered_;
+    }
+
+    PublisherNegotiation::AnswerResult PublisherNegotiation::answer_applied(unsigned serial) {
+        constexpr std::size_t kMaxRememberedAnswers = 32;
+        if (!expects_local(serial) || !answer_pending_) {
+            return AnswerResult::Ignored;
+        }
+        answered_ = offered_;
+        if (!pending_answer_sdp_.empty()) {
+            if (std::ranges::find(applied_answer_sdps_, pending_answer_sdp_) == applied_answer_sdps_.end()) {
+                if (applied_answer_sdps_.size() >= kMaxRememberedAnswers) {
+                    applied_answer_sdps_.pop_front();
+                }
+                applied_answer_sdps_.push_back(std::move(pending_answer_sdp_));
+            }
+        }
+        pending_answer_sdp_.clear();
+        offer_sent_ = false;
+        answer_pending_ = false;
+        const bool again = state_ == State::Again;
+        state_ = State::Stable;
+        return again ? AnswerResult::NegotiateAgain : AnswerResult::Applied;
+    }
+
+    bool PublisherNegotiation::acknowledged(const Offer& publication) const {
+        return publication.serial_ && publication.serial_ <= answered_;
+    }
+
+    void PublisherNegotiation::removing(Offer& publication) const { publication.serial_ = 0; }
+    void PublisherNegotiation::resume() {
+        state_ = State::Stable;
+        offer_sent_ = false;
+        answer_pending_ = false;
+        pending_answer_sdp_.clear();
+    }
+    bool PublisherNegotiation::pending(unsigned serial) const { return offered_ == serial && answered_ < serial; }
+    bool PublisherNegotiation::stable() const { return state_ == State::Stable; }
+    bool PublisherNegotiation::started() const { return offered_ != 0; }
+
+    void SubscriberNegotiation::enqueue(livekit::SessionDescription offer) { pending_.push_back(std::move(offer)); }
+
+    const SubscriberNegotiation::ActiveOffer* SubscriberNegotiation::begin_next() {
+        if (active_ || pending_.empty()) {
+            return nullptr;
+        }
+        active_ = ActiveOffer{
+            .serial = ++serial_,
+            .offer = std::move(pending_.front()),
+        };
+        pending_.pop_front();
+        return &*active_;
+    }
+
+    bool SubscriberNegotiation::expects(std::uint32_t serial) const { return active_ && active_->serial == serial; }
+
+    std::uint32_t SubscriberNegotiation::active_wire_id() const { return active_ ? active_->offer.id() : 0; }
+
+    bool SubscriberNegotiation::complete_active(std::uint32_t serial, livekit::SessionDescription answer) {
+        if (!expects(serial)) {
+            return false;
+        }
+        last_offer_ = std::move(active_->offer);
+        last_answer_ = std::move(answer);
+        active_.reset();
+        return true;
+    }
+
+    bool SubscriberNegotiation::drop_active(std::uint32_t serial) {
+        if (!expects(serial)) {
+            return false;
+        }
+        active_.reset();
+        return true;
+    }
+
+    void SubscriberNegotiation::reset_in_flight() {
+        active_.reset();
+        pending_.clear();
+    }
+
+    void SubscriberNegotiation::reset_all() {
+        reset_in_flight();
+        last_offer_.Clear();
+        last_answer_.Clear();
+    }
+
+    bool SubscriberNegotiation::idle() const { return !active_ && pending_.empty(); }
+
+    const livekit::SessionDescription& SubscriberNegotiation::last_offer() const { return last_offer_; }
+
+    const livekit::SessionDescription& SubscriberNegotiation::last_answer() const { return last_answer_; }
+
+    bool LiveKitTracks::update(const livekit::ParticipantInfo& participant, std::string_view self_sid) {
+        if (participant.sid().empty() || participant.identity().empty() ||
+            is_preview_identity(participant.identity())) {
+            return false;
+        }
+        const auto old = participants_.find(participant.sid());
+        if (old != participants_.end() &&
+            (old->second.identity() != participant.identity() || old->second.version() > participant.version() ||
+             (old->second.state() == livekit::ParticipantInfo::DISCONNECTED &&
+              participant.state() != livekit::ParticipantInfo::DISCONNECTED))) {
+            return false;
+        }
+        if (participant.state() != livekit::ParticipantInfo::DISCONNECTED) {
+            const auto identity = identities_.find(participant.identity());
+            if (identity != identities_.end() && identity->second != participant.sid()) {
+                auto& previous = participants_.at(identity->second);
+                if (participant_is_older_connection(participant, previous))
+                    return false;
+                previous.set_state(livekit::ParticipantInfo::DISCONNECTED);
+                std::erase_if(tracks_,
+                              [&](const auto& entry) { return entry.second.participant_sid == previous.sid(); });
+            }
+            identities_[participant.identity()] = participant.sid();
+        }
+        participants_[participant.sid()] = participant;
+        std::erase_if(tracks_, [&](const auto& entry) { return entry.second.participant_sid == participant.sid(); });
+        if (participant.state() == livekit::ParticipantInfo::DISCONNECTED || participant.sid() == self_sid) {
+            return true;
+        }
+        for (const auto& track : participant.tracks()) {
+            if (!track.sid().empty() && publication_policy(track.source())) {
+                tracks_.insert_or_assign(track.sid(), LiveKitTrack{participant.sid(), participant.identity(), track});
+            }
+        }
+        return true;
+    }
+
+    void LiveKitTracks::watch(std::string identity, bool enabled) {
+        if (enabled) {
+            watched_.insert(std::move(identity));
+        } else {
+            watched_.erase(identity);
+        }
+    }
+
+    bool LiveKitTracks::active(const std::string& identity) const {
+        const auto current = identities_.find(identity);
+        return current != identities_.end() && active(identity, current->second);
+    }
+
+    void LiveKitTracks::watch_video(std::string identity, bool enabled) {
+        if (enabled)
+            video_watched_.insert(std::move(identity));
+        else
+            video_watched_.erase(identity);
+    }
+
+    void LiveKitTracks::set_camera_disabled(std::string identity, bool disabled) {
+        if (disabled)
+            disabled_cameras_.insert(std::move(identity));
+        else
+            disabled_cameras_.erase(identity);
+    }
+
+    bool LiveKitTracks::streaming(const std::string& identity) const {
+        return active(identity) && std::ranges::any_of(tracks_, [&](const auto& entry) {
+                   return entry.second.identity == identity && entry.second.info.source() == livekit::SCREEN_SHARE;
+               });
+    }
+
+    bool LiveKitTracks::active(const std::string& identity, const std::string& participant_sid) const {
+        const auto current = identities_.find(identity);
+        if (current == identities_.end() || current->second != participant_sid)
+            return false;
+        const auto participant = participants_.find(participant_sid);
+        return participant != participants_.end() && participant->second.identity() == identity &&
+               participant->second.state() == livekit::ParticipantInfo::ACTIVE;
+    }
+
+    bool LiveKitTracks::watched(const LiveKitTrack& track) const { return watched_.contains(track.identity); }
+
+    bool LiveKitTracks::wanted(const LiveKitTrack& track) const {
+        if (track.info.source() == livekit::CAMERA)
+            return !disabled_cameras_.contains(track.identity);
+        return track.info.source() == livekit::MICROPHONE || watched(track) ||
+               (track.info.source() == livekit::SCREEN_SHARE && video_watched_.contains(track.identity));
+    }
+
+    const LiveKitTrack* LiveKitTracks::find(const std::string& sid) const {
+        const auto it = tracks_.find(sid);
+        return it == tracks_.end() ? nullptr : &it->second;
+    }
+
+    const LiveKitTrack* LiveKitTracks::resolve(std::span<const std::string> streams,
+                                               const std::string& track_id) const {
+        for (const auto& stream : streams) {
+            const auto separator = stream.find('|');
+            const std::string participant = stream.substr(0, separator);
+            const auto* track = find(separator == std::string::npos ? track_id : stream.substr(separator + 1));
+            if (track && track->participant_sid == participant) {
+                return track;
+            }
+        }
+        return nullptr;
+    }
+
+    const std::map<std::string, LiveKitTrack>& LiveKitTracks::all() const { return tracks_; }
+} // namespace driscord::media::detail

@@ -1,0 +1,204 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord channels
+    description: >
+        A server's channels, changed by any member. A non-member gets 404,
+        so the server's existence is not revealed. Each change answers with the whole Server, a delete with 204;
+        channels are read as part of GET /servers/{server_id}.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /servers/voice-regions:
+        get:
+            operationId: servers_voice_regions_list
+            summary: List configured voice regions
+            description: List voice regions configured by this deployment, sorted by region code. Region URLs are private server configuration.
+            responses:
+                '200':
+                    description: Configured voice regions.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/VoiceRegions'
+                '401':
+                    $ref: '../definitions/common.yaml#/components/responses/Error'
+    /servers/{server_id}/channels:
+        post:
+            operationId: servers_channels_create
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChannelCreate'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}:
+        patch:
+            operationId: servers_channels_patch
+            description: >
+                An omitted field is kept; the kind never changes. `media` replaces
+                the voice channel's media settings as a whole (an omitted cap
+                becomes automatic) and needs manage_channels; a text channel
+                answers 422.
+                Changing the preferred region of an ordinary voice channel
+                restarts the voice room and asks authorized participants to rejoin.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChannelUpdate'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Media settings out of range, or for a text channel.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '503':
+                    description: The region was saved and the voice room restart will be retried.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+        delete:
+            operationId: servers_channels_delete
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            responses:
+                '204':
+                    description: Deleted
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/appearance:
+        patch:
+            operationId: servers_channels_appearance_patch
+            description: Change a channel's appearance. Requires manage_channels.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChannelAppearanceUpdate'
+            responses:
+                '200':
+                    description: Current server document.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+
+    parameters:
+        ServerId:
+            name: server_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        ChannelId:
+            name: channel_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    schemas:
+        Position:
+            type: integer
+            format: int64
+            minimum: 0
+            maximum: 1000000
+            description: Lowest first.
+        ChannelCreate:
+            type: object
+            additionalProperties: false
+            required:
+              - name
+            properties:
+                name:
+                    $ref: '../definitions/common.yaml#/components/schemas/Name'
+                kind:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ChannelKind'
+                    default: voice
+                position:
+                    allOf:
+                      - $ref: '#/components/schemas/Position'
+                    default: 0
+        ChannelUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                name:
+                    $ref: '../definitions/common.yaml#/components/schemas/Name'
+                position:
+                    $ref: '#/components/schemas/Position'
+                media:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelMedia'
+                voice_region:
+                    type: string
+                    pattern: '^[a-z]{2}$'
+                    nullable: true
+                    description: Set the channel region, null selects Auto, and omission keeps the current setting. Only ordinary voice channels accept this field; unsupported deployment regions are rejected.
+        ChannelAppearanceUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: Omitted keeps the accent. Null inherits it from the server.

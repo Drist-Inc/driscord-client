@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121214">
+  <title>Driscord</title>
+  <link rel="icon" href="driscord.svg">
+  <link rel="preload" href="driscord_web.wasm" as="fetch" crossorigin>
+  <link rel="modulepreload" href="app.js">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="extras.css">
+  <link rel="stylesheet" href="conversation.css">
+  <link rel="stylesheet" href="mentions.css">
+  <link rel="stylesheet" href="mobile.css" media="(max-width:820px)">
+  <link rel="stylesheet" href="playback.css">
+  <link rel="stylesheet" href="rooms.css">
+  <link rel="stylesheet" href="keybinds.css">
+  <link rel="stylesheet" href="media-settings.css">
+  <link rel="stylesheet" href="account.css">
+  <script defer src="browser-session.js"></script>
+  <script>
+    window.driscordText = value => value;
+    try {
+        const root = document.documentElement;
+        const theme = localStorage.getItem("driscord-theme");
+        if (theme) root.dataset.theme = theme;
+        if (localStorage.getItem("driscord-language") === "en") root.lang = "en";
+        root.style.zoom = String(Math.max(.75, Math.min(1.5, Number(localStorage.getItem("driscord-scale")) || 1)));
+        const accent = localStorage.getItem("driscord-accent");
+        if (accent) root.style.setProperty("--brand", accent);
+    } catch { /* Storage is optional for the first paint. */ }
+  </script>
+  <script type="module">
+    try {
+        if (document.documentElement.lang === "en") {
+            try {
+                await Promise.race([
+                    import("./english.js"),
+                    new Promise((_, reject) => setTimeout(reject, 1500))
+                ]);
+            } catch {
+                document.documentElement.lang = "ru";
+                window.driscordText = value => value;
+            }
+        }
+        await import("./app.js");
+    } catch {
+        console.error("Driscord could not start");
+        document.getElementById("session-restore").hidden = true;
+        document.getElementById("auth").hidden = false;
+        document.getElementById("login").ariaBusy = "false";
+        const message = document.getElementById("login-error");
+        message.textContent = document.documentElement.lang === "en"
+            ? "Couldn't start Driscord. Reload the page." : "Не удалось запустить Driscord. Обновите страницу.";
+        message.hidden = false;
+    }
+  </script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+    <!-- desktop-icons -->
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 3H4v18h6M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+
+  <div id="notice" role="alert" hidden><button type="button"></button></div>
+  <div id="session-restore" role="progressbar" aria-label="Driscord" aria-busy="true"></div>
+  <noscript>Для работы Driscord включите JavaScript.</noscript>
+  <section id="auth" aria-labelledby="welcome" hidden>
+    <form id="login" aria-busy="true" novalidate>
+      <h1 id="welcome">Добро пожаловать. Снова.</h1>
+      <div class="account-auth-tabs" role="tablist" aria-labelledby="welcome">
+        <button type="button" id="login-tab" role="tab" aria-controls="login-panel" aria-selected="true" disabled>Войти</button>
+        <button type="button" id="register-tab" role="tab" aria-controls="login-panel" aria-selected="false" tabindex="-1" disabled>Зарегистрироваться</button>
+      </div>
+      <fieldset id="login-panel" class="account-auth-panel" role="tabpanel" aria-labelledby="login-tab">
+        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Имя пользователя" aria-label="Имя пользователя" enterkeyhint="next" required>
+        <input id="register-invite" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Код приглашения (необязательно)" aria-label="Код приглашения (необязательно)" enterkeyhint="next" hidden disabled>
+        <input id="register-email" type="email" autocomplete="email" placeholder="Электронная почта (необязательно)" aria-label="Электронная почта (необязательно)" enterkeyhint="next" hidden disabled>
+        <input id="password" type="password" autocomplete="current-password" placeholder="Пароль" aria-label="Пароль" enterkeyhint="go" required>
+        <p id="auth-hint" aria-live="polite" hidden></p>
+        <p id="login-error" role="alert" hidden></p>
+        <button class="primary" type="submit" id="submit" disabled>Войти</button>
+        <button type="button" id="reset-password" disabled>Забыли пароль?</button>
+      </fieldset>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <button id="shade" aria-label="Закрыть список каналов" tabindex="-1"></button>
+    <aside id="sidebar">
+      <div class="server-rail">
+        <button id="home" class="home-button" aria-label="Главная">D</button>
+        <div id="unread-directs"></div>
+        <nav id="servers" aria-label="Серверы"></nav>
+        <div class="server-actions">
+          <button id="create-server" class="rail-action" aria-label="Создать сервер"><svg><use href="#i-plus"/></svg></button>
+          <button id="join-server" class="rail-action" aria-label="Присоединиться к серверу"><svg><use href="#i-link"/></svg></button>
+        </div>
+      </div>
+      <div class="directory">
+        <div class="server-tools">
+          <button id="server-settings" class="icon" title="Настройки сервера" aria-label="Настройки сервера"><svg><use href="#i-settings"/></svg></button>
+          <button id="invite-users" class="icon" title="Пригласить людей" aria-label="Пригласить людей"><svg><use href="#i-plus"/></svg></button>
+        </div>
+        <header><h2 id="server-name">Серверы</h2></header>
+        <nav id="channels" aria-label="Каналы"></nav>
+        <section id="voice-status" hidden>
+          <div class="voice-row" id="stream-row" hidden>
+            <button id="stream-settings" class="icon" title="Настройки трансляции" aria-label="Настройки трансляции"><svg><use href="#i-screen"/></svg></button>
+            <div class="identity"><b id="stream-source">Экран</b><span id="stream-state">В эфире</span></div>
+            <button class="icon" id="stop-stream" title="Остановить трансляцию" aria-label="Остановить трансляцию"><svg><use href="#i-monitor-off"/></svg></button>
+          </div>
+          <div class="voice-row">
+            <button id="voice-stats" class="icon" title="Сведения о голосовом соединении" aria-label="Сведения о голосовом соединении"><svg><use href="#i-signal"/></svg></button>
+            <div class="identity"><b id="call-state" role="status"></b><button id="voice-name"></button></div>
+            <button id="leave" class="icon" aria-label="Отключиться" title="Отключиться"><svg><use href="#i-end"/></svg></button>
+          </div>
+          <div class="controls" hidden>
+            <button id="camera" title="Включить камеру" aria-label="Включить камеру"><svg><use href="#i-camera"/></svg></button>
+            <button id="screen" title="Показать экран" aria-label="Показать экран"><svg><use href="#i-screen"/></svg></button>
+            <button id="activity-picker" title="Активности" aria-label="Активности" aria-controls="activity-dialog" aria-haspopup="dialog" hidden><svg><use href="#i-server-tag-rocket"/></svg></button>
+            <button id="soundboard" title="Саундпад" aria-label="Саундпад"><svg><use href="#i-voice"/></svg></button>
+          </div>
+        </section>
+        <footer id="self-panel">
+          <button id="self-status" title="Открыть профиль" aria-haspopup="menu" popovertarget="self-profile">
+            <span class="avatar" id="avatar"></span>
+            <span class="identity"><b id="name"></b><span id="gateway" role="status"></span></span>
+          </button>
+          <button class="icon" id="mic" title="Микрофон" aria-label="Микрофон"><svg><use href="#i-mic"/></svg></button>
+          <button class="icon" id="deafen" title="Звук" aria-label="Звук"><svg><use href="#i-headphones"/></svg></button>
+          <button id="settings" class="icon" title="Настройки" aria-label="Настройки"><svg><use href="#i-settings"/></svg></button>
+          <button class="icon" id="logout" title="Выйти из аккаунта" aria-label="Выйти из аккаунта"><svg><use href="#i-logout"/></svg></button>
+        </footer>
+      </div>
+      <div id="self-profile" popover role="menu">
+        <div id="self-banner"></div>
+        <div id="self-face" class="avatar"></div>
+        <strong id="self-display"></strong>
+        <span id="self-username"></span>
+        <button id="edit-self" role="menuitem">Изменить профиль</button>
+        <button id="choose-status" role="menuitem" aria-controls="status-menu" aria-haspopup="menu">
+          <span class="presence"></span><span id="selected-status"></span><svg><use href="#i-arrow-right"/></svg>
+        </button>
+        <button id="copy-self-id" role="menuitem">Скопировать ID пользователя</button>
+      </div>
+      <div id="status-menu" popover role="menu"></div>
+    </aside>
+    <main>
+      <section id="call" aria-label="Голосовой канал" hidden>
+        <div class="call-top">
+          <button class="icon" id="call-back" aria-label="Назад"><svg><use href="#i-arrow-left"/></svg></button>
+          <button id="back-to-space" hidden>Назад в Пространство</button>
+          <h2 id="call-title"></h2>
+          <button id="resume" hidden>Включить звук</button>
+          <button id="private-call-chat" aria-controls="chat-pane" hidden>Чат</button>
+          <button id="expand" class="icon" aria-controls="chat-pane" aria-expanded="false" title="Показать чат" aria-label="Показать чат"><svg><use href="#i-chat"/></svg></button>
+          <button id="call-members" class="icon" aria-label="Участники" title="Участники"><svg><use href="#i-users"/></svg></button>
+        </div>
+        <div id="call-backdrop">
+          <div id="call-stage"><div class="call-column-viewport"><div class="call-column-track"><div id="videos"></div><div id="people"></div></div></div></div>
+        </div>
+      </section>
+      <section id="voice-preview" hidden>
+        <header>
+          <button class="icon" id="preview-back" aria-label="Назад"><svg><use href="#i-arrow-left"/></svg></button>
+          <h2></h2>
+          <button class="icon" id="preview-chat" aria-controls="chat-pane" aria-expanded="false" aria-label="Показать чат"><svg><use href="#i-chat"/></svg></button>
+        </header>
+        <div><svg><use href="#i-voice"/></svg><strong></strong><button id="preview-join" class="primary">Присоединиться</button></div>
+      </section>
+      <section id="rooms" hidden></section>
+      <section id="chat-pane">
+        <header>
+          <button id="menu" class="icon" aria-label="Назад"><svg><use href="#i-arrow-left"/></svg></button>
+          <svg class="muted" id="hash"><use href="#i-hash"/></svg>
+          <span id="peer-face" class="avatar" hidden></span>
+          <h2 id="channel-name">Driscord</h2>
+          <span id="peer-tag" class="tag" hidden></span>
+          <span id="chat-subtitle" hidden></span>
+          <div class="header-actions">
+            <button id="alerts" class="icon" title="Уведомления о сообщениях" aria-label="Уведомления о сообщениях"><svg><use href="#i-bell"/></svg></button>
+            <button id="search" class="icon" title="Поиск сообщений (Ctrl+F)" aria-label="Поиск сообщений (Ctrl+F)"><svg><use href="#i-search"/></svg></button>
+            <button id="pins" class="icon" title="Закреплённые сообщения" aria-label="Закреплённые сообщения"><svg><use href="#i-pin"/></svg></button>
+            <button id="members-toggle" class="icon" title="Участники" aria-label="Участники" aria-expanded="true"><svg><use href="#i-users"/></svg></button>
+          </div>
+          <button id="close-voice-chat" class="icon" title="Скрыть чат" aria-label="Скрыть чат"><svg><use href="#i-close"/></svg></button>
+        </header>
+        <div id="history" tabindex="0" aria-label="История сообщений">
+          <button id="older" hidden>Загрузить предыдущие сообщения</button>
+          <div id="intro"><button id="peer-intro" class="avatar" type="button" aria-label="Открыть аватар в просмотрщике" hidden></button><h1 id="greeting"></h1><p class="muted" id="hint"></p></div>
+          <div id="messages" role="log" aria-live="polite"></div>
+        </div>
+        <form id="composer" hidden>
+          <button id="send-text-only" type="button" hidden>Отправить только текст</button>
+          <button id="attach" class="icon" type="button" title="Прикрепить файл" aria-label="Прикрепить файл"><svg><use href="#i-attach"/></svg></button>
+          <textarea id="message" rows="1" aria-label="Сообщение"></textarea>
+          <button id="send" class="primary" type="submit" aria-label="Отправить" title="Отправить" disabled><svg><use href="#i-send"/></svg></button>
+          <button id="emoji" class="icon" type="button" title="Эмодзи" aria-label="Эмодзи"><svg><use href="#i-emoji"/></svg></button>
+        </form>
+      </section>
+    </main>
+    <aside id="members-panel" aria-label="Участники">
+      <header><h2>Участники (<span id="member-count">0</span>)</h2><button id="members-toggle-panel" class="icon" title="Скрыть участников" aria-label="Скрыть участников"><svg><use href="#i-users"/></svg></button></header>
+      <div id="members-list"></div>
+      <div id="group-members-list" hidden></div>
+    </aside>
+  </div>
+</body>
+</html>

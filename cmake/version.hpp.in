@@ -1,0 +1,14 @@
+#pragma once
+
+#cmakedefine01 DRISCORD_VERSION_IS_RELEASE
+#cmakedefine01 DRISCORD_VERSION_IS_TAGGED
+
+namespace driscord {
+inline constexpr char kVersion[] = "@DRISCORD_VERSION_DISPLAY@";
+inline constexpr char kCommit[] = "@DRISCORD_COMMIT@";
+inline constexpr char kVersionCore[] = "@DRISCORD_VERSION_CORE@";
+inline constexpr bool kReleaseVersion = DRISCORD_VERSION_IS_RELEASE;
+// A release or a prerelease tag: kVersion is then the version the update
+// channels list it under.
+inline constexpr bool kTaggedVersion = DRISCORD_VERSION_IS_TAGGED;
+}

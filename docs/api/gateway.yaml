@@ -1,0 +1,606 @@
+openapi: 3.0.3
+info:
+    title: driscord gateway
+    description: >
+        The API's push channel: one WebSocket per signed-in client, JSON text
+        frames, each an object named by its `type` (ClientFrame, ServerFrame).
+        The server opens with `ready` and then pushes whole documents with
+        their versions, so a frame applied twice changes nothing. Our
+        servers' summaries, the users we can see and the voice rooms of our
+        servers come unasked; whole server documents and channel messages
+        arrive for every subscribed server. Close codes: 4001 the access token expired or is invalid,
+        renew it and reconnect; 4003 the session is revoked, log out; 1012
+        the API is restarting, reconnect with backoff; 1013 a queue/frame limit
+        or send deadline was reached, reconnect with backoff for a fresh ready.
+        Session and membership are checked in the database before sending data
+        and every two seconds while idle, independently of notifications. A full
+        ready snapshot is repeated every 30 seconds to recover missed changes.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /gateway:
+        get:
+            operationId: gateway_get
+            description: >
+                The WebSocket upgrade. A frame off its schema closes the socket
+                with 1008. Defaults: 16 KiB and 10 client frames/second; outgoing
+                frames at most 1 MiB, queue at most 64 frames/2 MiB. At most
+                128 sockets per API process and three per session. Upgrade rate
+                is shared across replicas; overflow returns 429 or closes 1013.
+            responses:
+                '101':
+                    description: Switching Protocols; frames follow.
+                '401':
+                    description: No valid access token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    description: Shared upgrade rate exceeded; Retry-After indicates backoff.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '503':
+                    description: Gateway admission, authoritative access checks or the initial voice-presence snapshot are unavailable; the detail identifies the unavailable component. Retry with backoff.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+            description: In the upgrade's `Authorization` header, never the URL.
+
+    schemas:
+        ClientFrame:
+            x-inbound: true
+            oneOf:
+              - $ref: '#/components/schemas/SubscribeFrame'
+              - $ref: '#/components/schemas/TokenFrame'
+              - $ref: '#/components/schemas/ResumeFrame'
+            discriminator:
+                propertyName: type
+                mapping:
+                    subscribe: '#/components/schemas/SubscribeFrame'
+                    token: '#/components/schemas/TokenFrame'
+                    resume: '#/components/schemas/ResumeFrame'
+        ServerFrame:
+            oneOf:
+              - $ref: '#/components/schemas/ReadyFrame'
+              - $ref: '#/components/schemas/UnreadServersFrame'
+              - $ref: '#/components/schemas/ServersFrame'
+              - $ref: '#/components/schemas/ServerDocumentFrame'
+              - $ref: '#/components/schemas/ServerDeletedFrame'
+              - $ref: '#/components/schemas/UserFrame'
+              - $ref: '#/components/schemas/PresenceFrame'
+              - $ref: '#/components/schemas/UserPresenceFrame'
+              - $ref: '#/components/schemas/SessionRevokedFrame'
+              - $ref: '#/components/schemas/ActivityUpdateFrame'
+              - $ref: '#/components/schemas/ConversationFrame'
+              - $ref: '#/components/schemas/ConversationRemovedFrame'
+              - $ref: '#/components/schemas/CallFrame'
+              - $ref: '#/components/schemas/MessageFrame'
+              - $ref: '#/components/schemas/MessageDeletedFrame'
+              - $ref: '#/components/schemas/MessageReadFrame'
+              - $ref: '#/components/schemas/TypingFrame'
+              - $ref: '#/components/schemas/UserPokedFrame'
+              - $ref: '#/components/schemas/SoundboardPlayedFrame'
+              - $ref: '#/components/schemas/SpaceUpdatedFrame'
+              - $ref: '#/components/schemas/SpaceCatalogUpdatedFrame'
+              - $ref: '#/components/schemas/SpaceOccupancyFrame'
+              - $ref: '#/components/schemas/SpaceRosterFrame'
+            discriminator:
+                propertyName: type
+                mapping:
+                    ready: '#/components/schemas/ReadyFrame'
+                    unread_servers: '#/components/schemas/UnreadServersFrame'
+                    servers: '#/components/schemas/ServersFrame'
+                    server: '#/components/schemas/ServerDocumentFrame'
+                    server_deleted: '#/components/schemas/ServerDeletedFrame'
+                    user: '#/components/schemas/UserFrame'
+                    presence: '#/components/schemas/PresenceFrame'
+                    user_presence: '#/components/schemas/UserPresenceFrame'
+                    session_revoked: '#/components/schemas/SessionRevokedFrame'
+                    activity_update: '#/components/schemas/ActivityUpdateFrame'
+                    conversation: '#/components/schemas/ConversationFrame'
+                    conversation_removed: '#/components/schemas/ConversationRemovedFrame'
+                    call: '#/components/schemas/CallFrame'
+                    message: '#/components/schemas/MessageFrame'
+                    message_deleted: '#/components/schemas/MessageDeletedFrame'
+                    message_read: '#/components/schemas/MessageReadFrame'
+                    typing: '#/components/schemas/TypingFrame'
+                    user_poked: '#/components/schemas/UserPokedFrame'
+                    soundboard_played: '#/components/schemas/SoundboardPlayedFrame'
+                    space_updated: '#/components/schemas/SpaceUpdatedFrame'
+                    space_catalog_updated: '#/components/schemas/SpaceCatalogUpdatedFrame'
+                    space_occupancy: '#/components/schemas/SpaceOccupancyFrame'
+                    space_roster: '#/components/schemas/SpaceRosterFrame'
+
+        SoundboardPlayedFrame:
+            type: object
+            additionalProperties: false
+            description: Transient authorized playback, delivered to voice-session holders; never replayed after reconnect. Clients match the exact current call before playing.
+            required: [type, id, server_id, channel_id, user_id, sound_id, expires_at]
+            properties:
+                type: {type: string, enum: [soundboard_played]}
+                id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                user_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                sound_id: {type: integer, format: int64, minimum: 1}
+                expires_at: {type: string, format: date-time}
+
+        SubscribeFrame:
+            type: object
+            additionalProperties: false
+            description: >
+                Replaces the watched server set. With `server_ids`, watches
+                those servers and the non-null selected `server_id`; otherwise
+                watches only `server_id` for compatibility with older clients.
+                Newly watched servers receive `server`, or `server_deleted` if
+                unavailable. An unchanged set does not reload documents. A new
+                socket starts with none. Resynchronization refreshes watched
+                documents and sends only changed versions or read markers.
+            required:
+              - type
+              - server_id
+            properties:
+                space_channel_ids:
+                    type: array
+                    maxItems: 16
+                    uniqueItems: true
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                    description: Explicit detailed Space watches. Omission or an empty list clears detailed watches and receives only compact rosters.
+                type:
+                    type: string
+                    enum:
+                      - subscribe
+                server_id:
+                    type: integer
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                    nullable: true
+                    description: The selected server; null alone unsubscribes from all servers.
+                server_ids:
+                    type: array
+                    maxItems: 1000
+                    uniqueItems: true
+                    description: All watched servers, including servers opened in the background.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        TokenFrame:
+            type: object
+            additionalProperties: false
+            description: A renewed access token, sent before the current one expires.
+            required:
+              - type
+              - access_token
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - token
+                access_token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'
+        ResumeFrame:
+            type: object
+            additionalProperties: false
+            description: >
+                First frame after a reconnect: the server documents held. The
+                server may answer with a whole `ready` regardless.
+            required:
+              - type
+              - servers
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - resume
+                servers:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/HeldVersion'
+        HeldVersion:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - version
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                version:
+                    $ref: '../definitions/common.yaml#/components/schemas/Version'
+
+        ReadyFrame:
+            type: object
+            additionalProperties: false
+            description: Everything we may see; replaces what was held.
+            required:
+              - type
+              - self
+              - servers
+              - presence
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - ready
+                resync_messages:
+                    type: boolean
+                    description: >
+                        When true, cached message histories may have missed
+                        edits or deletions and must be revalidated. Omitted on
+                        ordinary periodic snapshots and server changes.
+                self:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/User'
+                    description: Ours, email included.
+                servers:
+                    type: array
+                    description: Ours, by name.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ServerSummary'
+                presence:
+                    type: array
+                    description: Non-empty rooms of our servers' voice channels, each with its server and channel IDs.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/PresenceRoom'
+                unread_servers:
+                    type: array
+                    description: Full replacement of servers with unread posts or tracked thread replies in visible channels with chat.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                user_presence:
+                    type: array
+                    description: >
+                        Replaces account statuses for ourselves and users sharing a server.
+                        A connected account is online unless invisible; invisible is shown
+                        only to itself and is offline for everyone else. This status is
+                        the same across all servers. Omitted by older servers.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/UserPresence'
+                activities:
+                    type: array
+                    description: Replaces activity availability for visible voice channels; omitted by older servers.
+                    items:
+                        $ref: '#/components/schemas/ActivityUpdateFrame'
+                dms:
+                    type: array
+                    description: >
+                        Replaces our direct conversations, the latest first, at
+                        most 100. Omitted by older servers.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/DirectConversation'
+                conversations:
+                    type: array
+                    description: Replaces our private group conversations, ordered by latest message; omitted by older servers.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+                calls:
+                    type: array
+                    description: Replaces current private calls for conversations we belong to; omitted by older servers.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+        ConversationFrame:
+            type: object
+            additionalProperties: false
+            description: A private group conversation was created or its name or membership changed.
+            required: [type, conversation]
+            properties:
+                type: {type: string, enum: [conversation]}
+                conversation:
+                    $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+        CallFrame:
+            type: object
+            additionalProperties: false
+            description: A private call changed or ended.
+            required: [type, call]
+            properties:
+                type: {type: string, enum: [call]}
+                call:
+                    $ref: '../definitions/common.yaml#/components/schemas/PrivateCall'
+        MessageFrame:
+            type: object
+            additionalProperties: false
+            description: >
+                A message was sent or its text changed; the same id replaces the
+                one held. A direct message goes to both participants on every
+                socket, a channel's only while its server is subscribed and the
+                channel is visible.
+            required:
+              - type
+              - message
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - message
+                message:
+                    $ref: '../definitions/common.yaml#/components/schemas/Message'
+        UnreadServersFrame:
+            type: object
+            additionalProperties: false
+            description: Full replacement of servers with unread posts or tracked thread replies in visible channels with chat.
+            required: [type, server_ids]
+            properties:
+                type:
+                    type: string
+                    enum: [unread_servers]
+                server_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        MessageReadFrame:
+            type: object
+            additionalProperties: false
+            description: Author-only receipt. Mark our written messages through message_id read within exactly this timeline. No reader identity is disclosed. recipient_id is the peer relative to us, including ourselves for Saved Messages.
+            required: [type, message_id]
+            properties:
+                type: {type: string, enum: [message_read]}
+                message_id: {$ref: '../definitions/common.yaml#/components/schemas/MessageId'}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                thread_root_id: {$ref: '../definitions/common.yaml#/components/schemas/MessageId'}
+                recipient_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                conversation_id: {$ref: '../definitions/common.yaml#/components/schemas/ConversationId'}
+        MessageDeletedFrame:
+            type: object
+            additionalProperties: false
+            description: A message is gone, sent as its MessageFrame would be.
+            required:
+              - type
+              - message_id
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - message_deleted
+                message_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+        ActivityUpdateFrame:
+            type: object
+            additionalProperties: false
+            required: [type, server_id, channel_id, activity]
+            properties:
+                type: {type: string, enum: [activity_update]}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                activity:
+                    description: Legacy single-activity projection, selected in registry order. Prefer activities when present.
+                    allOf:
+                      - $ref: 'activities.yaml#/components/schemas/ActivitySummary'
+                    nullable: true
+                activities:
+                    type: array
+                    description: Complete replacement for this channel's open activities, ordered by app_id then activity_id. Empty clears only this channel. New servers always include this field.
+                    items: {$ref: 'activities.yaml#/components/schemas/ActivitySummary'}
+        ServersFrame:
+            type: object
+            additionalProperties: false
+            description: Our server list changed (joined, left, created, renamed, deleted).
+            required:
+              - type
+              - servers
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - servers
+                servers:
+                    type: array
+                    description: All of them, by name.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ServerSummary'
+        ServerDocumentFrame:
+            type: object
+            additionalProperties: false
+            description: The subscribed server, on subscribing and on any change to it.
+            required:
+              - type
+              - server
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - server
+                server:
+                    $ref: '../definitions/common.yaml#/components/schemas/Server'
+                reads:
+                    type: array
+                    description: >
+                        Replaces what we hold for the server's visible text
+                        channels and threads this user opened or replied to.
+                        Entries are ordered by channel_id then thread_root_id,
+                        with the channel entry first. Not part of the document:
+                        it changes without the version. Read changes reach all
+                        this user's subscribed sockets. Omitted by older servers.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/ChannelRead'
+        ServerDeletedFrame:
+            type: object
+            additionalProperties: false
+            description: The server is gone or no longer ours; drop it.
+            required:
+              - type
+              - server_id
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - server_deleted
+                server_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        UserFrame:
+            type: object
+            additionalProperties: false
+            description: A profile we can see changed, ours included.
+            required:
+              - type
+              - user
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - user
+                user:
+                    $ref: '../definitions/common.yaml#/components/schemas/User'
+        PresenceFrame:
+            type: object
+            additionalProperties: false
+            description: A voice room of our servers changed; includes server and channel IDs, and no peers means an empty room.
+            required:
+              - type
+              - room
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - presence
+                room:
+                    $ref: '../definitions/common.yaml#/components/schemas/PresenceRoom'
+        UserPresenceFrame:
+            type: object
+            additionalProperties: false
+            description: >
+                A visible account's connection status changed. Independent of profile
+                versions and voice rooms. Invisible is sent only to the account itself.
+            required:
+              - type
+              - user_id
+              - status
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - user_presence
+                user_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                status:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserStatus'
+        SessionRevokedFrame:
+            type: object
+            additionalProperties: false
+            description: Our session was revoked; log out. The socket then closes with 4003.
+            required:
+              - type
+            properties:
+                type:
+                    type: string
+                    enum:
+                      - session_revoked
+
+        UserPokedFrame:
+            type: object
+            additionalProperties: false
+            description: >
+                An immediate alert sent only to the recipient's ready connections.
+                Never stored, buffered before ready, or replayed on reconnect.
+                Ignore expired alerts and duplicate ids.
+            required: [type, id, user_id, recipient_id, server_id, channel_id, message, expires_at]
+            properties:
+                type: {type: string, enum: [user_poked]}
+                id:
+                    type: string
+                    pattern: '^[a-f0-9]{32}$'
+                user_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                recipient_id: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                message: {type: string, maxLength: 256}
+                expires_at: {$ref: '../definitions/common.yaml#/components/schemas/Timestamp'}
+
+        ConversationRemovedFrame:
+            type: object
+            additionalProperties: false
+            required: [type, conversation_id, version]
+            properties:
+                type: {type: string, enum: [conversation_removed]}
+                conversation_id: {$ref: '../definitions/common.yaml#/components/schemas/ConversationId'}
+                version: {$ref: '../definitions/common.yaml#/components/schemas/Version'}
+
+        TypingFrame:
+            type: object
+            additionalProperties: false
+            description: Transient; expires six seconds after the sender's last activity. Never replayed.
+            required: [type, user_id, expires_at, active]
+            properties:
+                type:
+                    type: string
+                    enum: [typing]
+                user_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                server_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                channel_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                thread_root_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                recipient_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                conversation_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ConversationId'
+                expires_at:
+                    $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+                active:
+                    type: boolean
+
+        SpaceCatalogUpdatedFrame:
+            type: object
+            additionalProperties: false
+            required: [type]
+            properties:
+                type: {type: string, enum: [space_catalog_updated]}
+            description: Published catalog changed. Active Space clients fetch a fresh manifest; server documents and occupancy revisions are unchanged.
+        SpaceUpdatedFrame:
+            type: object
+            additionalProperties: false
+            description: Layout invalidation; clients refetch the current revisioned document.
+            required: [type, server_id, channel_id, revision]
+            properties:
+                patch: {$ref: '../definitions/common.yaml#/components/schemas/SpaceLayoutPatch'}
+                type: {type: string, enum: [space_updated]}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                revision: {type: integer, format: int64, minimum: 1}
+
+        SpaceOccupancyFrame:
+            type: object
+            additionalProperties: false
+            description: Full replacement snapshot; ignore occupancy_revision values older than the last applied.
+            required: [type, server_id, channel_id, occupancy_revision, occupants]
+            properties:
+                base_revision: {type: integer, format: int64, minimum: 0}
+                removed_user_ids: {type: array, maxItems: 128, items: {$ref: '../definitions/common.yaml#/components/schemas/UserId'}}
+                motion: {$ref: '../definitions/common.yaml#/components/schemas/SpaceMotion'}
+                type: {type: string, enum: [space_occupancy]}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                channel_id: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+                occupancy_revision: {type: integer, format: int64, minimum: 0}
+                occupants:
+                    type: array
+                    maxItems: 128
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/SpaceOccupant'}
+
+        SpaceRosterFrame:
+            type: object
+            additionalProperties: false
+            description: Compact replacement summaries for visible Spaces, including before entry. Both revisions must not regress.
+            required: [type, server_id, spaces]
+            properties:
+                type: {type: string, enum: [space_roster]}
+                server_id: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+                spaces:
+                    type: array
+                    maxItems: 200
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/SpaceRoster'}

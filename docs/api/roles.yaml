@@ -1,0 +1,547 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord roles
+    description: Server roles, effective permissions, hierarchy and channel overwrites.
+        Every write is serialized by the Server lock and returns its updated viewer-specific
+        document.
+    version: '1.0'
+security:
+-   Bearer: []
+paths:
+    /servers/{server_id}/roles:
+        get:
+            operationId: servers_roles_list
+            parameters:
+            - &id001
+                name: server_id
+                in: path
+                required: true
+                schema:
+                    $ref: ../definitions/common.yaml#/components/schemas/ServerId
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                uniqueItems: true
+                                items:
+                                    $ref: ../definitions/common.yaml#/components/schemas/ServerRole
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+        post:
+            operationId: servers_roles_create
+            parameters:
+            - *id001
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerRoleCreate'
+    /servers/{server_id}/roles/order:
+        put:
+            operationId: servers_roles_order
+            parameters:
+            - *id001
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerRoleOrder'
+            description: Complete ascending role order, including everyone first.
+                No missing or repeated IDs.
+    /servers/{server_id}/roles/{role_id}:
+        patch:
+            operationId: servers_roles_patch
+            parameters:
+            - *id001
+            - &id002
+                name: role_id
+                in: path
+                required: true
+                schema:
+                    $ref: ../definitions/common.yaml#/components/schemas/RoleId
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerRoleUpdate'
+        delete:
+            operationId: servers_roles_delete
+            parameters:
+            - *id001
+            - *id002
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+    /servers/{server_id}/members/{user_id}/roles/{role_id}:
+        put:
+            operationId: servers_members_roles_put
+            parameters:
+            - *id001
+            - &id003
+                name: user_id
+                in: path
+                required: true
+                schema:
+                    $ref: ../definitions/common.yaml#/components/schemas/UserId
+            - *id002
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Idempotent assignment. Requires manage_roles and strict role
+                and target hierarchy.
+        delete:
+            operationId: servers_members_roles_delete
+            parameters:
+            - *id001
+            - *id003
+            - *id002
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Idempotent assignment. Requires manage_roles and strict role
+                and target hierarchy.
+    /servers/{server_id}/channels/{channel_id}/members:
+        get:
+            operationId: servers_channels_members_list
+            parameters:
+            - *id001
+            - &id004
+                name: channel_id
+                in: path
+                required: true
+                schema:
+                    $ref: ../definitions/common.yaml#/components/schemas/ChannelId
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                uniqueItems: true
+                                items:
+                                    $ref: ../definitions/common.yaml#/components/schemas/ServerMember
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Only members allowed to view this channel. Hidden channels
+                return 404.
+    /servers/{server_id}/channels/{channel_id}/overwrites:
+        get:
+            operationId: servers_channels_overwrites_list
+            parameters:
+            - *id001
+            - *id004
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/ChannelOverwrites
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+    /servers/{server_id}/channels/{channel_id}/overwrites/roles/{role_id}:
+        put:
+            operationId: servers_channels_role_overwrites_put
+            parameters:
+            - *id001
+            - *id004
+            - *id002
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChannelOverwriteUpdate'
+            description: Requires channel manage_channels and server manage_roles;
+                validates target hierarchy and channel-only permissions.
+        delete:
+            operationId: servers_channels_role_overwrites_delete
+            parameters:
+            - *id001
+            - *id004
+            - *id002
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Requires channel manage_channels and server manage_roles;
+                validates target hierarchy and channel-only permissions.
+    /servers/{server_id}/channels/{channel_id}/overwrites/members/{user_id}:
+        put:
+            operationId: servers_channels_member_overwrites_put
+            parameters:
+            - *id001
+            - *id004
+            - *id003
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChannelOverwriteUpdate'
+            description: Requires channel manage_channels and server manage_roles;
+                validates target hierarchy and channel-only permissions.
+        delete:
+            operationId: servers_channels_member_overwrites_delete
+            parameters:
+            - *id001
+            - *id004
+            - *id003
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Requires channel manage_channels and server manage_roles;
+                validates target hierarchy and channel-only permissions.
+    /servers/{server_id}/owner:
+        put:
+            operationId: servers_owner_put
+            parameters:
+            - *id001
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerOwnerUpdate'
+            description: Only the current owner may transfer ownership to an existing
+                member.
+    /servers/{server_id}/permissions/activate:
+        post:
+            operationId: servers_permissions_activate
+            parameters:
+            - *id001
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Server
+                '403':
+                    description: Insufficient permission or role hierarchy
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+                '404':
+                    description: Server, visible channel, member or role not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: ../definitions/common.yaml#/components/schemas/Error
+            description: Only the actual owner may activate roles on a legacy server.
+                Irreversible runtime cutover; deploy role-aware runtimes first.
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+    schemas:
+        ServerRoleCreate:
+            type: object
+            additionalProperties: false
+            required:
+            - name
+            properties:
+                name:
+                    $ref: ../definitions/common.yaml#/components/schemas/Name
+                color: &id005
+                    type: string
+                    nullable: true
+                    pattern: ^#[0-9A-Fa-f]{6}$
+                hoist:
+                    type: boolean
+                    default: false
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: ../definitions/common.yaml#/components/schemas/Permission
+                    maxItems: 16
+        ServerRoleUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                name:
+                    $ref: ../definitions/common.yaml#/components/schemas/Name
+                color: *id005
+                hoist:
+                    type: boolean
+                permissions:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: ../definitions/common.yaml#/components/schemas/Permission
+                    maxItems: 16
+        ServerRoleOrder:
+            type: object
+            additionalProperties: false
+            required:
+            - role_ids
+            properties:
+                role_ids:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: ../definitions/common.yaml#/components/schemas/RoleId
+                    minItems: 1
+                    maxItems: 65
+        ChannelOverwriteUpdate:
+            type: object
+            additionalProperties: false
+            required:
+            - allow
+            - deny
+            properties:
+                allow:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: ../definitions/common.yaml#/components/schemas/Permission
+                    maxItems: 16
+                deny:
+                    type: array
+                    uniqueItems: true
+                    items:
+                        $ref: ../definitions/common.yaml#/components/schemas/Permission
+                    maxItems: 16
+        ServerOwnerUpdate:
+            type: object
+            additionalProperties: false
+            required:
+            - user_id
+            properties:
+                user_id:
+                    $ref: ../definitions/common.yaml#/components/schemas/UserId

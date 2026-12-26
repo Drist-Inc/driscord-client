@@ -1,0 +1,127 @@
+#pragma once
+
+#include "frame_marker.hpp"
+#include "media_dump.hpp"
+
+#include "media/types.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace test_util {
+
+    struct I420Frame {
+        int width = 0;
+        int height = 0;
+        std::vector<uint8_t> y;
+        std::vector<uint8_t> u;
+        std::vector<uint8_t> v;
+
+        [[nodiscard]] int y_stride() const noexcept { return width; }
+        [[nodiscard]] int chroma_stride() const noexcept { return (width + 1) / 2; }
+        [[nodiscard]] driscord::media::DecodedVideoFrameView view() const noexcept;
+    };
+
+    [[nodiscard]] I420Frame copy_i420(const driscord::media::DecodedVideoFrameView& frame);
+
+    [[nodiscard]] I420Frame bgra_to_i420(std::span<const uint8_t> bgra, int width, int height, int stride);
+
+    [[nodiscard]] I420Frame marked_frame(int width, int height, uint32_t frame_index);
+
+    inline constexpr double kPsnrCapDb = 48.0;
+    [[nodiscard]] double i420_psnr(const I420Frame& reference, const driscord::media::DecodedVideoFrameView& received);
+    [[nodiscard]] double i420_ssim(const I420Frame& reference, const driscord::media::DecodedVideoFrameView& received);
+    [[nodiscard]] double i420_content_psnr(const I420Frame& reference,
+                                           const driscord::media::DecodedVideoFrameView& received);
+
+    struct QualitySummary {
+        double psnr_mean = 0.0;
+        double psnr_min = 0.0;
+        double ssim_mean = 0.0;
+        double ssim_min = 0.0;
+    };
+
+    [[nodiscard]] std::optional<QualitySummary> summarize_quality(std::span<const double> psnr,
+                                                                  std::span<const double> ssim);
+
+    class ReferenceFrameStore {
+    public:
+        explicit ReferenceFrameStore(size_t capacity = 120)
+            : capacity_(capacity) {}
+
+        void add(uint32_t frame_index, I420Frame frame, std::chrono::steady_clock::time_point capture_time) {
+            frames_.emplace(frame_index, Entry{std::move(frame), capture_time});
+            while (frames_.size() > capacity_) {
+                frames_.erase(frames_.begin());
+            }
+        }
+
+        struct Entry {
+            I420Frame frame;
+            std::chrono::steady_clock::time_point capture_time;
+        };
+
+        [[nodiscard]] const Entry* find(uint32_t frame_index) const {
+            const auto found = frames_.find(frame_index);
+            return found == frames_.end() ? nullptr : &found->second;
+        }
+
+    private:
+        size_t capacity_;
+        std::map<uint32_t, Entry> frames_;
+    };
+
+    struct VideoQualityReport {
+        size_t compared_frames = 0;
+        size_t undecodable_markers = 0;
+        size_t repeated_markers = 0;
+        double psnr_mean = 0.0;
+        double psnr_min = 0.0;
+        double ssim_mean = 0.0;
+        double ssim_min = 0.0;
+        double content_psnr_min = 0.0;
+        size_t dropped_frames = 0;
+        std::vector<double> e2e_delay_ms;
+    };
+
+    class VideoQualityAccumulator {
+    public:
+        explicit VideoQualityAccumulator(const ReferenceFrameStore& references,
+                                         int reference_width,
+                                         int reference_height)
+            : references_(references)
+            , reference_width_(reference_width)
+            , reference_height_(reference_height) {}
+
+        void enable_dump(const std::filesystem::path& directory, std::string_view label);
+
+        void on_decoded(const driscord::media::DecodedVideoFrameView& frame,
+                        std::chrono::steady_clock::time_point receive_time);
+
+        [[nodiscard]] VideoQualityReport report() const;
+
+    private:
+        const ReferenceFrameStore& references_;
+        int reference_width_;
+        int reference_height_;
+        std::vector<double> psnr_;
+        std::vector<double> content_psnr_;
+        std::vector<double> ssim_;
+        std::vector<double> e2e_delay_ms_;
+        std::optional<uint32_t> min_index_;
+        std::optional<uint32_t> max_index_;
+        size_t unique_indexes_ = 0;
+        std::map<uint32_t, bool> seen_indexes_;
+        size_t undecodable_markers_ = 0;
+        size_t repeated_markers_ = 0;
+        Y4mWriter reference_dump_;
+        Y4mWriter received_dump_;
+    };
+
+} // namespace test_util

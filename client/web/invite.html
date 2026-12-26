@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Driscord</title>
+  <link rel="icon" href="/driscord.svg">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/extras.css">
+  <link rel="modulepreload" href="/settings.js">
+  <script type="module" src="/invite.js"></script>
+</head>
+<body class="invite-page">
+  <main hidden>
+    <div class="invite-brand"><img src="/driscord.svg" alt="" width="24" height="24">Driscord</div>
+    <section id="invite-preview" aria-live="polite"></section>
+    <section id="invite-options" hidden>
+      <a id="open-app" class="primary"></a>
+      <a id="open-web" href="/"></a>
+      <div class="invite-downloads">
+        <a href="/invites/client/latest?platform=windows-amd64">Windows</a>
+        <a href="/invites/client/latest?platform=macos-arm64">macOS</a>
+        <a href="/invites/client/latest?platform=linux-amd64">Linux</a>
+      </div>
+      <div class="invite-copy">
+        <input id="invite-code" readonly spellcheck="false">
+        <button id="copy-code"></button>
+      </div>
+    </section>
+  </main>
+  <noscript>Для открытия приглашения в браузере включите JavaScript.</noscript>
+</body>
+</html>

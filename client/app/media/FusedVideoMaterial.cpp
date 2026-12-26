@@ -1,0 +1,172 @@
+#include "media/FusedVideoMaterial.h"
+
+#include <QSGMaterialShader>
+#include <QtMultimedia/private/qvideotexturehelper_p.h>
+#include <cstring>
+#include <rhi/qrhi.h>
+
+namespace {
+    struct VideoUniformBlock {
+        float qtMatrix[16];
+        float texRect[4];
+        float qtOpacity;
+    };
+    static_assert(sizeof(VideoUniformBlock) == 84);
+
+    QSGMaterialType* materialTypeForVariant(VideoShaderVariant variant) noexcept {
+        static std::array<QSGMaterialType, 21> kTypes;
+        const auto index = static_cast<size_t>(variant);
+        return index < kTypes.size() ? &kTypes[index] : &kTypes[0];
+    }
+
+    class FusedVideoMaterialShader final : public QSGMaterialShader {
+    public:
+        explicit FusedVideoMaterialShader(VideoShaderVariant variant)
+            : m_planeCount(videoShaderPlaneCount(variant)) {
+            ensureVideoShadersInitialized();
+            setShaderFileName(VertexStage, videoVertexShaderPath());
+            setShaderFileName(FragmentStage, videoFragmentShaderPath(variant));
+        }
+
+        bool updateUniformData(RenderState& state, QSGMaterial* newMaterial, QSGMaterial* oldMaterial) override {
+            auto* mat = static_cast<FusedVideoMaterial*>(newMaterial);
+            auto* prev = static_cast<FusedVideoMaterial*>(oldMaterial);
+            QByteArray* buf = state.uniformData();
+            Q_ASSERT(buf->size() >= static_cast<qsizetype>(sizeof(VideoUniformBlock)));
+
+            bool changed = false;
+            if (state.isMatrixDirty()) {
+                const QMatrix4x4 matrix = state.combinedMatrix();
+                std::memcpy(buf->data(), matrix.constData(), 64);
+                changed = true;
+            }
+
+            if (!prev || prev->texRect() != mat->texRect()) {
+                const QRectF r = mat->texRect();
+                const float rectData[4] = {
+                    static_cast<float>(r.x()),
+                    static_cast<float>(r.y()),
+                    static_cast<float>(r.width()),
+                    static_cast<float>(r.height()),
+                };
+                std::memcpy(buf->data() + 64, rectData, 16);
+                changed = true;
+            }
+
+            if (state.isOpacityDirty()) {
+                const float opacity = state.opacity();
+                std::memcpy(buf->data() + 80, &opacity, 4);
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        void updateSampledImage(RenderState& state,
+                                int binding,
+                                QSGTexture** texture,
+                                QSGMaterial* newMaterial,
+                                QSGMaterial* /*oldMaterial*/) override {
+            auto* mat = static_cast<FusedVideoMaterial*>(newMaterial);
+            const int plane = binding - 1;
+            if (plane < 0 || plane >= m_planeCount)
+                return;
+
+            if (!mat->ensureTexturesUploaded(state.rhi(), state.resourceUpdateBatch()))
+                return;
+
+            if (QSGTexture* planeTex = mat->planeTexture(plane))
+                *texture = planeTex;
+        }
+
+    private:
+        int m_planeCount = 0;
+    };
+} // namespace
+
+RhiPlaneTexture::RhiPlaneTexture() {
+    setFiltering(QSGTexture::Linear);
+    setHorizontalWrapMode(QSGTexture::ClampToEdge);
+    setVerticalWrapMode(QSGTexture::ClampToEdge);
+}
+
+void RhiPlaneTexture::setRhiTexture(QRhiTexture* texture) noexcept { m_texture = texture; }
+
+qint64 RhiPlaneTexture::comparisonKey() const { return reinterpret_cast<qintptr>(m_texture); }
+
+QRhiTexture* RhiPlaneTexture::rhiTexture() const { return m_texture; }
+
+QSize RhiPlaneTexture::textureSize() const { return m_texture ? m_texture->pixelSize() : QSize{}; }
+
+bool RhiPlaneTexture::hasAlphaChannel() const { return false; }
+
+bool RhiPlaneTexture::hasMipmaps() const { return false; }
+
+FusedVideoMaterial::FusedVideoMaterial(VideoShaderVariant variant)
+    : m_variant(variant) {
+    if (variant == VideoShaderVariant::Bgra || variant == VideoShaderVariant::Rgba)
+        setFlag(QSGMaterial::Blending, true);
+}
+
+FusedVideoMaterial::~FusedVideoMaterial() = default;
+
+QSGMaterialType* FusedVideoMaterial::type() const { return materialTypeForVariant(m_variant); }
+
+QSGMaterialShader* FusedVideoMaterial::createShader(QSGRendererInterface::RenderMode /*renderMode*/) const {
+    return new FusedVideoMaterialShader(m_variant);
+}
+
+int FusedVideoMaterial::compare(const QSGMaterial* other) const {
+    const auto* rhs = static_cast<const FusedVideoMaterial*>(other);
+    if (m_variant != rhs->m_variant)
+        return m_variant < rhs->m_variant ? -1 : 1;
+    if (m_frameSerial != rhs->m_frameSerial)
+        return m_frameSerial < rhs->m_frameSerial ? -1 : 1;
+    if (m_texRect != rhs->m_texRect)
+        return -1;
+    return 0;
+}
+
+void FusedVideoMaterial::setFrame(const QVideoFrame& frame, uint64_t frameSerial, const QRectF& texRect) {
+    m_frame = frame;
+    m_frameSerial = frameSerial;
+    m_texRect = texRect;
+}
+
+void FusedVideoMaterial::adoptTextures(QVideoFrameTexturesUPtr textures) {
+    m_textures = std::move(textures);
+    m_uploadedSerial = 0;
+}
+
+QVideoFrameTexturesUPtr FusedVideoMaterial::takeTextures() {
+    for (auto& wrapper : m_planeWrappers) wrapper.setRhiTexture(nullptr);
+    m_uploadedSerial = 0;
+    return std::move(m_textures);
+}
+
+bool FusedVideoMaterial::ensureTexturesUploaded(QRhi* rhi, QRhiResourceUpdateBatch* rub) {
+    if (!rhi || !rub || !m_frame.isValid())
+        return false;
+
+    if (m_uploadedSerial == m_frameSerial && m_textures)
+        return true;
+
+    m_textures = QVideoTextureHelper::createTextures(m_frame, *rhi, *rub, m_textures);
+    if (!m_textures) {
+        for (auto& wrapper : m_planeWrappers) wrapper.setRhiTexture(nullptr);
+        return false;
+    }
+
+    const int planes = videoShaderPlaneCount(m_variant);
+    for (int i = 0; i < planes; ++i) m_planeWrappers[i].setRhiTexture(m_textures->texture(static_cast<uint>(i)));
+    for (int i = planes; i < 3; ++i) m_planeWrappers[i].setRhiTexture(nullptr);
+
+    m_uploadedSerial = m_frameSerial;
+    return true;
+}
+
+QSGTexture* FusedVideoMaterial::planeTexture(int plane) noexcept {
+    if (plane < 0 || plane >= 3)
+        return nullptr;
+    return m_planeWrappers[plane].rhiTexture() ? &m_planeWrappers[plane] : nullptr;
+}

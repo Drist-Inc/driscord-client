@@ -1,0 +1,204 @@
+openapi: 3.0.3
+info:
+    title: Driscord soundboard
+    version: '1.0'
+    x-service: rest
+security:
+-   Bearer: []
+paths:
+    /servers/{server_id}/soundboard:
+        get:
+            operationId: soundboard_list
+            parameters:
+            -   name: server_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            responses:
+                '200':
+                    description: Success
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                maxItems: 32
+                                items:
+                                    $ref: '#/components/schemas/SoundboardSound'
+                '403':
+                    description: Permission denied
+                '404':
+                    description: Server, voice channel or sound not found
+        post:
+            operationId: soundboard_create
+            description: Requires manage_server. Up to 32 sounds; canonical PCM is
+                stored atomically with metadata.
+            parameters:
+            -   name: server_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/SoundboardUpload'
+            responses:
+                '201':
+                    description: Success
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/SoundboardSound'
+                '403':
+                    description: Permission denied
+                '404':
+                    description: Server, voice channel or sound not found
+    /servers/{server_id}/soundboard/{sound_id}:
+        get:
+            operationId: soundboard_get
+            parameters:
+            -   name: server_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            -   name: sound_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            responses:
+                '200':
+                    description: Success
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/SoundboardClip'
+                '403':
+                    description: Permission denied
+                '404':
+                    description: Server, voice channel or sound not found
+        delete:
+            operationId: soundboard_delete
+            description: Requires manage_server.
+            parameters:
+            -   name: server_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            -   name: sound_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            responses:
+                '204':
+                    description: Success
+                '403':
+                    description: Permission denied
+                '404':
+                    description: Server, voice channel or sound not found
+    /servers/{server_id}/channels/{channel_id}/soundboard/{sound_id}/play:
+        post:
+            operationId: soundboard_play
+            description: Requires an active voice participant and view_channel/connect/speak.
+                Emits a transient event; never replayed.
+            parameters:
+            -   name: server_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            -   name: channel_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            -   name: sound_id
+                in: path
+                required: true
+                schema:
+                    type: integer
+                    format: int64
+                    minimum: 1
+            responses:
+                '204':
+                    description: Success
+                '403':
+                    description: Permission denied
+                '404':
+                    description: Server, voice channel or sound not found
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+    schemas:
+        SoundboardSound:
+            type: object
+            additionalProperties: false
+            required:
+            - id
+            - name
+            - samples
+            properties:
+                id:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                samples:
+                    type: integer
+                    minimum: 1
+                    maximum: 960000
+        SoundboardClip:
+            type: object
+            additionalProperties: false
+            required:
+            - pcm
+            properties:
+                pcm:
+                    type: string
+                    minLength: 4
+                    maxLength: 2560000
+                    description: Base64 mono signed PCM16 little-endian, 48000 Hz;
+                        at most 20 seconds.
+        SoundboardUpload:
+            type: object
+            additionalProperties: false
+            required:
+            - name
+            - pcm
+            properties:
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                pcm:
+                    type: string
+                    minLength: 4
+                    maxLength: 2560000

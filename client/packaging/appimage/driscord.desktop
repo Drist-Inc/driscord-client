@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Driscord
+Exec=driscord
+Icon=driscord
+StartupWMClass=driscord_client
+Categories=Network;InstantMessaging;
+Terminal=false

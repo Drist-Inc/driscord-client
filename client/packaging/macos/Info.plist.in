@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>@DRISCORD_CLIENT_APP_NAME@</string>
+	<key>CFBundleExecutable</key>
+	<string>driscord_client</string>
+	<key>CFBundleIconFile</key>
+	<string>driscord</string>
+	<key>CFBundleIdentifier</key>
+	<string>@DRISCORD_CLIENT_APPLICATION_ID@</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>@DRISCORD_CLIENT_APP_NAME@</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@DRISCORD_VERSION_CORE@</string>
+	<key>CFBundleVersion</key>
+	<string>@DRISCORD_VERSION_CORE@</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>@DRISCORD_CLIENT_APPLICATION_ID@.invite</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>@DRISCORD_CLIENT_INVITE_SCHEME@</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.social-networking</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>@DRISCORD_MAC_PRINCIPAL_CLASS@</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Driscord sends your microphone to the voice channel you join.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Driscord sends your camera to the voice channel when you turn it on.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Driscord shares system audio together with your screen when you ask it to.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Driscord streams the screen or window you choose to share.</string>
+</dict>
+</plist>

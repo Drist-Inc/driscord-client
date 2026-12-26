@@ -1,0 +1,125 @@
+#pragma once
+
+#include "wait_helpers.hpp"
+
+#include "media/stats.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace test_util {
+
+    inline double concealment_rate(const driscord::media::InboundAudio& audio) {
+        if (audio.total_samples_received == 0) {
+            return 0.0;
+        }
+        return static_cast<double>(audio.concealed_samples) / static_cast<double>(audio.total_samples_received);
+    }
+
+    inline double concealment_rate(const driscord::media::InboundRtpStream& stream) {
+        const auto* audio = stream.audio();
+        return audio != nullptr ? concealment_rate(*audio) : 0.0;
+    }
+
+    inline double harmonic_framerate(const driscord::media::InboundVideo& v) {
+        if (v.total_squared_inter_frame_delay_seconds <= 0.0) {
+            return 0.0;
+        }
+        return v.total_inter_frame_delay_seconds / v.total_squared_inter_frame_delay_seconds;
+    }
+
+    inline std::optional<double> playout_skew_ms(const driscord::media::InboundRtpStream& audio,
+                                                 const driscord::media::InboundRtpStream& video) {
+        if (!audio.estimated_playout_timestamp_ms || !video.estimated_playout_timestamp_ms) {
+            return std::nullopt;
+        }
+        return *audio.estimated_playout_timestamp_ms - *video.estimated_playout_timestamp_ms;
+    }
+
+    inline double percentile(std::vector<double> values, double p) {
+        if (values.empty()) {
+            return 0.0;
+        }
+        std::sort(values.begin(), values.end());
+        const double clamped = std::clamp(p, 0.0, 100.0);
+        const auto rank = static_cast<size_t>(std::ceil(clamped / 100.0 * static_cast<double>(values.size())));
+        return values[rank == 0 ? 0 : rank - 1];
+    }
+
+    template<typename Stats, typename Session>
+    std::vector<Stats> sample_stats(Session& session,
+                                    size_t count,
+                                    std::chrono::milliseconds period = std::chrono::milliseconds{1000},
+                                    std::chrono::milliseconds timeout = kDefaultTimeout) {
+        std::vector<Stats> samples;
+        samples.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            auto collector = std::make_shared<EventCollector<Stats>>();
+            if (!session.get_stats([collector](Stats stats) { collector->push(std::move(stats)); })) {
+                break;
+            }
+            if (!collector->wait_for_count(1, timeout)) {
+                break;
+            }
+            samples.push_back(collector->snapshot().front());
+            if (i + 1 < count) {
+                std::this_thread::sleep_for(period);
+            }
+        }
+        return samples;
+    }
+
+    enum class GateMode
+    {
+        Enforce,
+        Soft,
+    };
+
+    inline GateMode quality_gate_mode() {
+        const char* value = std::getenv("DRISCORD_QUALITY_ENFORCE");
+        if (value != nullptr && std::string_view{value} == "soft") {
+            return GateMode::Soft;
+        }
+        return GateMode::Enforce;
+    }
+
+    namespace detail {
+
+        inline bool
+        report_gate(std::string_view name, double value, std::string_view cmp, double threshold, bool pass) {
+            const GateMode mode = quality_gate_mode();
+            std::printf("{\"gate\":\"%.*s\",\"value\":%.6f,\"cmp\":\"%.*s\","
+                        "\"threshold\":%.6f,\"pass\":%s,\"mode\":\"%s\"}\n",
+                        static_cast<int>(name.size()),
+                        name.data(),
+                        value,
+                        static_cast<int>(cmp.size()),
+                        cmp.data(),
+                        threshold,
+                        pass ? "true" : "false",
+                        mode == GateMode::Soft ? "soft" : "enforce");
+            std::fflush(stdout);
+            return pass || mode == GateMode::Soft;
+        }
+
+    } // namespace detail
+
+    inline bool gate_le(std::string_view name, double value, double threshold) {
+        return detail::report_gate(name, value, "<=", threshold, value <= threshold);
+    }
+
+    inline bool gate_ge(std::string_view name, double value, double threshold) {
+        return detail::report_gate(name, value, ">=", threshold, value >= threshold);
+    }
+
+} // namespace test_util

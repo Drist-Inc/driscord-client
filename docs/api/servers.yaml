@@ -1,0 +1,1206 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord servers
+    description: >
+        Servers, members and invites. A non-member gets 404 for private server
+        resources. An authenticated user can search public server handles and
+        join a server while it has a username. Servers use server permissions
+        and role hierarchy.
+        Every change answers with the whole Server, a delete, leave or kick with 204.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /servers/{server_id}/channels/{channel_id}/poke:
+        post:
+            operationId: poke_user
+            description: >
+                Alert another member currently active in this voice channel.
+                The sender must see the channel and neither account may block
+                the other. The sender need not be connected to voice. Limited
+                to one attempt per five seconds per sender across replicas.
+                Best effort, not stored, never retried or replayed.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - name: channel_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/PokeUserRequest'
+            responses:
+                '204':
+                    description: Accepted for immediate delivery to connected target sessions.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+    /servers:
+        get:
+            operationId: servers_list
+            description: Ours, by name.
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '../definitions/common.yaml#/components/schemas/ServerSummary'
+
+        post:
+            operationId: servers_create
+            description: >
+                We own it and are its first member. It starts with a `general`
+                text channel, its system channel, and a `general` voice channel.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerCreate'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+
+    /servers/{server_id}:
+        get:
+            operationId: servers_get
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    $ref: '#/components/responses/Error'
+        patch:
+            operationId: servers_patch
+            description: Requires manage_server. An omitted field is kept. Applying `channel_media_template` to existing channels also requires manage_channels on every ordinary voice channel; the update is all-or-nothing.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerUpdate'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Invalid server settings, media settings, or a system channel that is not a text channel of this server.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+        delete:
+            operationId: servers_delete
+            description: Takes its channels, members and invites along.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '204':
+                    description: Deleted
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/appearance:
+        patch:
+            operationId: servers_appearance_patch
+            description: Change the server's appearance. Requires manage_server.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerAppearanceUpdate'
+            responses:
+                '200':
+                    description: Current server document.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+    /servers/search:
+        post:
+            operationId: servers_search
+            x-retry-safe: true
+            description: >
+                Authenticated prefix search over public usernames. Returns at
+                most 20 servers ordered by username. Private servers are omitted.
+                Underscores match literally. Returns no members, channels or permissions.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ServerSearch'
+            responses:
+                '200':
+                    description: Matching public servers.
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                maxItems: 20
+                                items:
+                                    $ref: '#/components/schemas/PublicServer'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/join:
+        post:
+            operationId: servers_join
+            x-retry-safe: true
+            description: >
+                Join a public server without an invite while its username is set.
+                Uses the ordinary user/server membership quotas. An existing member
+                receives the current Server without a second membership or announcement,
+                including after the server becomes private.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: Joined, or already a member.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    description: Absent server, or a private server for a non-member.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '409':
+                    description: User server quota or server member quota reached.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /servers/{server_id}/avatar:
+        put:
+            operationId: servers_avatar_put
+            description: >
+                Needs manage_server. The limits and normalization of
+                PUT /users/me/avatar apply. The image is published before the
+                Server commits it; the avatar it replaces is no longer served.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: 'users.yaml#/components/schemas/AvatarUpload'
+                        encoding:
+                            file:
+                                contentType: image/jpeg, image/png, image/gif, image/webp
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '400':
+                    description: Empty, malformed or truncated image; invalid multipart.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '413':
+                    description: File over 5 MiB, too many decoded pixels or multipart headers too large.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '415':
+                    description: Unsupported MIME type or actual image format does not match it.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    description: Animation or image decoding deadline exceeded.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '401':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '408':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/avatar/{revision}:
+        get:
+            operationId: servers_avatar_revision_get
+            description: >
+                The Server's current normalized PNG, identified by its SHA-256, no
+                token. A URL always returns the same bytes; a replaced avatar and
+                a deleted Server return 404.
+            security: []
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - name: revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+            responses:
+                '200':
+                    description: OK
+                    headers:
+                        Cache-Control:
+                            schema:
+                                type: string
+                                enum:
+                                  - public, max-age=31536000, immutable
+                    content:
+                        image/png:
+                            schema:
+                                $ref: 'users.yaml#/components/schemas/Image'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/leave:
+        post:
+            operationId: servers_leave
+            description: The creator cannot.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '204':
+                    description: Left
+                '400':
+                    description: We own it.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/members/{user_id}:
+        delete:
+            operationId: servers_members_kick
+            description: >
+                Requires kick_members and a strictly higher role than the target on
+                role-enabled servers. The owner bypasses role hierarchy. Legacy
+                members may kick other members. Self and owner kicks are forbidden.
+                Removes membership and revokes voice and preview access atomically.
+                The user may rejoin with an invite; a kick does not ban them.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - name: user_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+            responses:
+                '204':
+                    description: Kicked.
+                '403':
+                    description: Missing permission, protected target or insufficient role hierarchy.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '404':
+                    description: No such server or target membership, or caller is not a member.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+        post:
+            operationId: servers_members_add
+            description: Any member.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - name: user_id
+                in: path
+                required: true
+                schema:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    description: No such server, or no such user.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '409':
+                    description: Already a member.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /servers/{server_id}/invites:
+        get:
+            operationId: servers_invites_list
+            description: Requires manage_invites. Invitations, newest first, including their public creators. Expired and exhausted invitations remain visible until revoked. Preserves the legacy invitation projection.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '#/components/schemas/ServerInvite'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+        post:
+            operationId: servers_invites_create
+            description: Requires create_invite. Each request creates a new invitation lasting 30 days, with unlimited uses and no target channel. Preserves the legacy invitation projection.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '201':
+                    description: Created invitation.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ServerInvite'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/configured:
+        post:
+            operationId: servers_invites_create_configured
+            description: Requires create_invite. Appearance fields additionally require manage_invites. Creates a configured invite with immutable expiry, use limit, and target.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/InviteCreateOptions'
+            responses:
+                '201':
+                    description: Created invitation.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ConfiguredServerInvite'
+                '400':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/own/details:
+        get:
+            operationId: servers_invites_own_detailed
+            description: Requires current server membership. Returns the caller's invitations, newest first.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: The caller's invitations.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ServerInviteCollection'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/details:
+        get:
+            operationId: servers_invites_list_detailed
+            description: Requires manage_invites. Returns all invitations, newest first.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: All invitations.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ServerInviteCollection'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/own:
+        get:
+            operationId: servers_invites_own
+            description: Requires current server membership. Returns the caller's newest active invitation, or null when none exists, without creating one. Preserves the legacy invitation projection.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: The current invitation, without creating one.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/OwnServerInvite'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/{code}:
+        delete:
+            operationId: servers_invites_delete
+            description: A current member may revoke their own invitation without create_invite or manage_invites. Requires manage_invites to revoke another creator's invitation. Revocation removes the invitation and permanently reserves its code.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/InviteCode'
+            responses:
+                '204':
+                    description: Revoked
+                '404':
+                    description: No such server, or no such invite to it.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /invites/{code}/preview:
+        get:
+            operationId: invites_preview
+            security: []
+            description: >
+                Public information for an active invite. Reads the server name,
+                description and member/online counts without accepting the invite.
+                Member profiles, channels, roles and internal IDs are not exposed.
+            parameters:
+              - $ref: '#/components/parameters/InviteCode'
+            responses:
+                '200':
+                    description: Public invite preview.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/InvitePreview'
+                '404':
+                    description: Invalid, expired, exhausted, unknown or revoked invite code. Error codes are invite_invalid, invite_expired or invite_exhausted.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Error'
+                '503':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invite-template:
+        get:
+            operationId: servers_invites_get_template
+            description: Requires manage_invites. Returns this server's default appearance for invitation links.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: The server's invitation template.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/InviteTemplate'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+        patch:
+            operationId: servers_invites_update_template
+            description: Requires manage_invites. Null clears a default. Links with no per-link value inherit the current default.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/InviteAppearanceUpdate'
+            responses:
+                '204':
+                    description: Template updated.
+                '400':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invite-template/cover:
+        get:
+            operationId: servers_invites_get_template_cover
+            description: Requires manage_invites. Returns the current invitation template cover.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '200':
+                    description: The template cover rendered as PNG.
+                    content:
+                        image/png:
+                            schema:
+                                type: string
+                                format: binary
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+        put:
+            operationId: servers_invites_upload_template_cover
+            description: Requires manage_invites. Uploads a bounded image as the default cover for invitations with no own cover.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [file]
+                            properties:
+                                file:
+                                    type: string
+                                    format: binary
+            responses:
+                '204':
+                    description: Template cover uploaded.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: servers_invites_delete_template_cover
+            description: Requires manage_invites. Clears the default invitation cover.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+            responses:
+                '204':
+                    description: Template cover cleared.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/{code}/appearance:
+        patch:
+            operationId: servers_invites_update_appearance
+            description: Requires manage_invites. Updates the greeting and accent for an existing invitation. Null clears a value and restores inheritance.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/InviteCode'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/InviteAppearanceUpdate'
+            responses:
+                '204':
+                    description: Appearance updated.
+                '400':
+                    $ref: '#/components/responses/Error'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/invites/{code}/cover:
+        put:
+            operationId: servers_invites_upload_cover
+            description: Requires manage_invites. Uploads a bounded image as the cover for an existing invitation.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/InviteCode'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [file]
+                            properties:
+                                file:
+                                    type: string
+                                    format: binary
+            responses:
+                '204':
+                    description: Cover uploaded.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: servers_invites_delete_cover
+            description: Requires manage_invites. Removes an invitation's own cover and restores inheritance of the server's invitation template cover.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/InviteCode'
+            responses:
+                '204':
+                    description: Cover removed.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /invites/{code}/cover/{revision}:
+        get:
+            operationId: invites_get_cover
+            security: []
+            description: Public only while the corresponding invitation is active and available. The current revision is immutable.
+            parameters:
+              - $ref: '#/components/parameters/InviteCode'
+              - name: revision
+                in: path
+                required: true
+                schema:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+            responses:
+                '200':
+                    description: Invitation cover image.
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /invites/{code}/accept:
+        post:
+            operationId: invites_accept
+            description: Joins the invite's server using the same validity and usage enforcement as contextual acceptance. An active invitation for an existing member is a no-op. Returns the server document in its legacy top-level shape.
+            parameters:
+              - $ref: '#/components/parameters/InviteCode'
+            responses:
+                '200':
+                    description: The joined server.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Server'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /invites/{code}/accept-context:
+        post:
+            operationId: invites_accept_context
+            description: Joins the invite's server and returns its configured target channel when present.
+            parameters:
+              - $ref: '#/components/parameters/InviteCode'
+            responses:
+                '200':
+                    description: The joined server and optional target channel.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ContextualInviteAcceptance'
+                '404':
+                    description: Invalid, expired or exhausted invite; error codes are invite_invalid, invite_expired or invite_exhausted.
+                    $ref: '#/components/responses/Error'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+
+    parameters:
+        ServerId:
+            name: server_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        InviteCode:
+            name: code
+            in: path
+            required: true
+            schema:
+                $ref: '#/components/schemas/InviteCode'
+
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    schemas:
+        PokeUserRequest:
+            type: object
+            additionalProperties: false
+            required: [user_id]
+            properties:
+                user_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                message:
+                    type: string
+                    maxLength: 256
+        ServerCreate:
+            type: object
+            additionalProperties: false
+            required:
+              - name
+            properties:
+                name:
+                    $ref: '../definitions/common.yaml#/components/schemas/Name'
+                description:
+                    $ref: '../definitions/common.yaml#/components/schemas/Description'
+                username:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ServerUsername'
+                    nullable: true
+                    description: Public handle; omitted or null creates a private server. Already taken is 409.
+        ServerUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                name:
+                    $ref: '../definitions/common.yaml#/components/schemas/Name'
+                description:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/Description'
+                    nullable: true
+                    description: Null clears it.
+                username:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ServerUsername'
+                    nullable: true
+                    description: Needs manage_server. Null makes the server invite-only; omitted keeps it. Already taken is 409.
+                system_channel_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                    nullable: true
+                    description: >
+                        A text channel of this server to post members' joins, leaves
+                        and kicks to, or null to post them nowhere. Another
+                        server's or a voice channel is 422.
+                tag:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ServerTag'
+                    nullable: true
+                    description: >
+                        Needs manage_server. Null disables the tag; omitted keeps it.
+                        Changing text clears members' selections until they reapply.
+                        Icon or color changes retain their selections.
+                channel_media_template:
+                    $ref: '#/components/schemas/ServerChannelMediaTemplateUpdate'
+                afk_timeout_minutes:
+                    type: integer
+                    minimum: 1
+                    maximum: 4320
+                    description: >-
+                        Requires manage_server. Minutes before a voice participant is
+                        considered AFK. The default is 4320 minutes (72 hours). Omitted keeps the current value.
+        ServerChannelMediaTemplateUpdate:
+            type: object
+            additionalProperties: false
+            required:
+              - media
+            properties:
+                media:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelMedia'
+                apply_to_existing:
+                    type: boolean
+                    description: >-
+                        Also replace media settings of existing ordinary voice channels.
+                        Requires manage_channels on every such channel.
+        ServerAppearanceUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: Omitted keeps the accent. Null resets it to the client's default.
+        ServerSearch:
+            type: object
+            additionalProperties: false
+            required:
+              - query
+            properties:
+                query:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                    pattern: '^[a-z0-9_]{1,32}$'
+                    description: Username prefix without @.
+        PublicServer:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+              - username
+              - description
+              - avatar_url
+              - member_count
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                name:
+                    type: string
+                username:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerUsername'
+                description:
+                    type: string
+                    nullable: true
+                avatar_url:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AvatarUrl'
+                    nullable: true
+                member_count:
+                    type: integer
+                    minimum: 0
+        InvitePreview:
+            type: object
+            additionalProperties: false
+            required:
+              - server_name
+              - server_description
+              - avatar_url
+              - member_count
+              - online_count
+            properties:
+                server_name:
+                    type: string
+                server_description:
+                    type: string
+                    nullable: true
+                avatar_url:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AvatarUrl'
+                    nullable: true
+                    description: Of the server.
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                    description: The server's public accent, or null for the client's default. Optional on older APIs.
+                appearance_effect:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: The effective invitation effect after applying the server template.
+                appearance_frame:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: The effective invitation frame after applying the server template.
+                appearance_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: The effective invitation font after applying the server template.
+                greeting:
+                    type: string
+                    nullable: true
+                    description: Invitation-specific greeting, if configured.
+                cover_url:
+                    type: string
+                    nullable: true
+                    description: Cover URL available only while this invitation remains active.
+                member_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                online_count:
+                    type: integer
+                    format: int64
+                    minimum: 0
+        OwnServerInvite:
+            type: object
+            additionalProperties: false
+            required:
+              - invite
+            properties:
+                invite:
+                    allOf:
+                      - $ref: '#/components/schemas/ServerInvite'
+                    nullable: true
+        InviteCreateOptions:
+            type: object
+            additionalProperties: false
+            properties:
+                lifetime:
+                    type: string
+                    enum: [30m, 1h, 6h, 12h, 1d, 7d, 14d, 30d, never]
+                    default: 30d
+                    description: Null is invalid. Omitted lifetime defaults to 30 days.
+                max_uses:
+                    type: string
+                    nullable: true
+                    pattern: '^[1-9][0-9]*$'
+                    description: Canonical positive decimal string; omitted or null means unlimited.
+                target_channel_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                    nullable: true
+                    description: Omitted or null means no target channel.
+                greeting:
+                    type: string
+                    maxLength: 280
+                    description: Optional invite-specific greeting. Requires manage_invites.
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    description: Optional invite-specific accent. Requires manage_invites.
+                appearance_effect:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: An effect from the customization catalog. A value requires manage_invites.
+                appearance_frame:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: A frame from the customization catalog. A value requires manage_invites.
+                appearance_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: A font from the customization catalog. A value requires manage_invites.
+        InviteAppearanceUpdate:
+            type: object
+            additionalProperties: false
+            properties:
+                greeting:
+                    type: string
+                    nullable: true
+                    maxLength: 280
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                appearance_effect:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Omit to leave the effect unchanged or send null to clear it.
+                appearance_frame:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Omit to leave the frame unchanged or send null to clear it.
+                appearance_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: Omit to leave the font unchanged or send null to clear it.
+        InviteTemplate:
+            type: object
+            additionalProperties: false
+            properties:
+                greeting:
+                    type: string
+                    maxLength: 280
+                appearance_accent:
+                    $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                appearance_effect:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                appearance_frame:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                appearance_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                cover_revision:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+        ConfiguredServerInvite:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - creator_id
+              - created_at
+              - expires_at
+              - max_uses
+              - uses_count
+              - target_channel_id
+              - status
+              - usage_count_since
+            properties:
+                code:
+                    $ref: '#/components/schemas/InviteCode'
+                creator_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                created_at:
+                    $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+                creator:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/User'
+                    description: Public creator profile, even after leaving the server. Email and visibility are omitted.
+                expires_at:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+                    nullable: true
+                max_uses:
+                    type: string
+                    nullable: true
+                    pattern: '^[1-9][0-9]*$'
+                uses_count:
+                    type: string
+                    pattern: '^(0|[1-9][0-9]*)$'
+                    description: Exact nonnegative decimal string.
+                target_channel_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                    nullable: true
+                status:
+                    type: string
+                    enum: [active, expired, exhausted]
+                usage_count_since:
+                    $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+                greeting:
+                    type: string
+                    nullable: true
+                    description: Invitation-specific greeting.
+                appearance_accent:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AppearanceAccent'
+                    nullable: true
+                cover_url:
+                    type: string
+                    nullable: true
+                    description: Current cover URL; it stops resolving after replacement or revocation.
+                appearance_effect:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Effect selected for this link. Omission or null inherits the server template.
+                appearance_frame:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/CustomizationItemId'
+                    nullable: true
+                    description: Frame selected for this link. Omission or null inherits the server template.
+                appearance_font:
+                    type: string
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/DisplayNameFont'
+                    nullable: true
+                    description: Font selected for this link. Omission or null inherits the server template.
+        ServerInviteCollection:
+            type: object
+            additionalProperties: false
+            required: [items, server_time]
+            properties:
+                items:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/ConfiguredServerInvite'
+                server_time:
+                    $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+        ContextualInviteAcceptance:
+            type: object
+            additionalProperties: false
+            required: [server, target_channel_id]
+            properties:
+                server:
+                    $ref: '../definitions/common.yaml#/components/schemas/Server'
+                target_channel_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                    nullable: true
+        ServerInvite:
+            type: object
+            additionalProperties: false
+            required:
+              - code
+              - creator_id
+              - created_at
+            properties:
+                code:
+                    $ref: '#/components/schemas/InviteCode'
+                creator_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                created_at:
+                    $ref: '../definitions/common.yaml#/components/schemas/Timestamp'
+                creator:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/User'
+                    description: Public creator profile, even after leaving the server. Email and visibility are omitted.
+        InviteCode:
+            type: string
+            minLength: 8
+            maxLength: 8
+            pattern: '^[A-Za-z0-9]{8}$'

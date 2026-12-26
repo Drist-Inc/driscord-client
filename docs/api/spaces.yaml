@@ -1,0 +1,217 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord server Spaces
+    description: >
+        Persistent grid scene documents and server-authoritative occupancy for
+        space channels. Layout writes are revision-checked and require
+        edit_spaces for canvas changes and manage_space_rooms for room changes. Occupancy changes do not change server document versions.
+    version: '1.0'
+security:
+  - Bearer: []
+paths:
+    /servers/{server_id}/channels/{channel_id}/space/commands:
+        post:
+            operationId: servers_channels_space_commands
+            x-retry-safe: true
+            description: Atomically commit a bounded edit batch with a durable request receipt. Revision and catalog must match.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceEditRequest'}
+            responses:
+                '200':
+                    description: Canonical changes relative to the requested revision.
+                    content:
+                        application/json:
+                            schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceLayoutPatch'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/preview:
+        post:
+            operationId: servers_channels_space_preview
+            x-retry-safe: true
+            description: Evaluate a bounded edit batch without saving it. Revision and catalog must match.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceEditRequest'}
+            responses:
+                '200':
+                    description: Canonical changes relative to the requested revision.
+                    content:
+                        application/json:
+                            schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceLayoutPatch'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/enter:
+        post:
+            operationId: servers_channels_space_enter
+            description: Restores the last free cell, otherwise uses the nearest free spawn cell. An explicit target places only in that exact room and floor. Automatic resume preserves a live placement and returns 404 if another session owns it.
+            requestBody:
+                required: false
+                content:
+                    application/json:
+                        schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceEnterRequest'}
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            responses:
+                '200':
+                    description: Full replacement occupancy snapshot.
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/SpaceOccupancy'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/move:
+        post:
+            operationId: servers_channels_space_move
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceMoveRequest'}
+            responses:
+                '200':
+                    description: Full replacement occupancy snapshot.
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/SpaceOccupancy'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/occupancy:
+        get:
+            operationId: servers_channels_space_occupancy_get
+            description: Read a current occupancy baseline without joining or moving.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            responses:
+                '200':
+                    description: Full occupancy baseline.
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/SpaceOccupancy'}
+                '404': {$ref: '#/components/responses/Error'}
+        delete:
+            operationId: servers_channels_space_occupancy_delete
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            responses:
+                '200':
+                    description: Full replacement occupancy snapshot after leaving.
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/SpaceOccupancy'}
+                '404': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/occupancy/heartbeat:
+        post:
+            operationId: servers_channels_space_occupancy_heartbeat
+            description: Renews the current session's lease and optionally updates its announced voice state, including in quiet rooms.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            requestBody:
+                required: false
+                content:
+                    application/json:
+                        schema: {$ref: '../definitions/common.yaml#/components/schemas/SpaceHeartbeatRequest'}
+            responses:
+                '204': {description: Lease renewed.}
+                '404': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/rooms/{room_id}/preview-token:
+        post:
+            operationId: space_room_preview_token
+            description: >
+                Issues the existing narrowly scoped data-only preview credential for a
+                source in this exact Space room's managed ordinary voice channel.
+                Requires access to the parent Space and its voice room, but does not
+                require occupying that room or change the current call. The source,
+                screen track or activity participation and preview lifecycle checks
+                are identical to the ordinary preview endpoint. Quiet rooms refuse
+                previews. The response channel_id is the resolved voice channel.
+            parameters:
+              - {$ref: '#/components/parameters/ServerId'}
+              - {$ref: '#/components/parameters/ChannelId'}
+              - name: room_id
+                in: path
+                required: true
+                schema: {type: integer, minimum: 1, maximum: 2147483647}
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: './livekit.yaml#/components/schemas/LiveKitPreviewRequest'}
+            responses:
+                '200':
+                    description: Data-only signaling URL and credential for this room; Cache-Control no-store.
+                    content:
+                        application/json:
+                            schema: {$ref: './livekit.yaml#/components/schemas/LiveKitToken'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '429': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/rooms/{room_id}/livekit-token:
+        post:
+            operationId: space_room_token
+            description: >
+                Issues a LiveKit grant for the caller's current innermost occupied
+                voice room or the global default voice room, resolving its managed
+                ordinary voice channel. The global room is available to an active
+                occupant anywhere in this Space without changing their location.
+                The response channel_id is that voice channel's ID; the path
+                channel_id remains the parent Space. Ordinary token and preview
+                endpoints cannot join these managed channels.
+            parameters:
+              - {$ref: '#/components/parameters/ServerId'}
+              - {$ref: '#/components/parameters/ChannelId'}
+              - name: room_id
+                in: path
+                required: true
+                schema: {type: integer, minimum: 1, maximum: 2147483647}
+            responses:
+                '200':
+                    description: Short-lived LiveKit credentials for this room.
+                    content:
+                        application/json:
+                            schema: {$ref: './livekit.yaml#/components/schemas/LiveKitToken'}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+
+components:
+    securitySchemes:
+        Bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    parameters:
+        ServerId:
+            name: server_id
+            in: path
+            required: true
+            schema: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}
+        ChannelId:
+            name: channel_id
+            in: path
+            required: true
+            schema: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema: {$ref: '../definitions/common.yaml#/components/schemas/Error'}
+    schemas:
+        SpaceOccupancy:
+            type: object
+            additionalProperties: false
+            required: [occupancy_revision, occupants]
+            properties:
+                motion: {$ref: '../definitions/common.yaml#/components/schemas/SpaceMotion'}
+                occupancy_revision: {type: integer, format: int64, minimum: 0}
+                occupants:
+                    type: array
+                    maxItems: 128
+                    items: {$ref: '../definitions/common.yaml#/components/schemas/SpaceOccupant'}

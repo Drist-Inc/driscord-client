@@ -1,0 +1,35 @@
+info:
+  x-cpp-only: true
+components:
+  schemas:
+    ObjectChoice:
+      type: object
+      required:
+      - value
+      properties:
+        value:
+          $ref: '#/components/schemas/ObjectUnion'
+    ObjectUnion:
+      oneOf:
+      - type: object
+        required:
+        - number
+        properties:
+          number:
+            type: integer
+      - type: object
+        required:
+        - text
+        properties:
+          text:
+            type: string
+    DataChoice:
+      oneOf:
+      - type: integer
+      - type: number
+      - type: array
+        items:
+          $ref: '#/components/schemas/ObjectChoice'
+      - type: string
+        enum:
+        - fixed

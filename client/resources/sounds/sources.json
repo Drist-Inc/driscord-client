@@ -1,0 +1,115 @@
+{
+  "copyright": "Discord Inc. These audio assets are not covered by the repository MIT license.",
+  "source_index": "https://github.com/0b0t-org/discord-application-sounds/blob/main/discord%20sounds%20Name%20ID%20Url.txt",
+  "preparation": "Decoded MP3 to mono 16-bit PCM at the original 44100 Hz. Trimmed trailing silence with a 20 ms margin and applied 3 ms edge fades. No pitch or tempo changes.",
+  "sounds": [
+    {
+      "file": "call_calling.wav",
+      "asset_name": "call_calling.mp3",
+      "url": "https://discord.com/assets/5146737af413d88e.mp3",
+      "source_sha256": "c3999dbbbea7fca113d6f396b81d6054dd2dd6df79f442b62dfb74afddd36934",
+      "wav_sha256": "633c052572d3b1dec29f82bb03e90794be7bdaf2571d9ec5939389110b5301a1",
+      "sample_rate_hz": 44100,
+      "frames": 106607,
+      "preparation": "Decoded the original stereo MP3 to mono 16-bit PCM at 44100 Hz. No trimming, fades, pitch, or tempo changes."
+    },
+    {
+      "file": "call_ringing.wav",
+      "asset_name": "call_ringing.mp3",
+      "url": "https://www.discord.com/assets/c2a7111bb44b8da0.mp3",
+      "source_sha256": "a2365a04f839099538271d06889147475ceef0845f8cc010425618f5dc412880",
+      "wav_sha256": "f0876785f45f20f2efaa9c5e247829746719eb36282282104031bc7e99b390ac",
+      "sample_rate_hz": 44100,
+      "frames": 235140,
+      "preparation": "Decoded the 5.331973-second stereo MP3 to mono 16-bit PCM at 44100 Hz. No trimming, fades, pitch, or tempo changes."
+    },
+    {
+      "file": "user_join.wav",
+      "url": "https://www.discord.com/assets/b135ff6c8e091b43.mp3",
+      "source_sha256": "d30746caf3e4675ae0d822d51461a9ad24832afa1e20179c3c2fc7b50b911a26",
+      "wav_sha256": "915cbdb5a0b001adbd0b678547965412eee270626b32ac854befd429b288bc7b",
+      "sample_rate_hz": 44100,
+      "frames": 47109
+    },
+    {
+      "file": "user_leave.wav",
+      "url": "https://www.discord.com/assets/7b9a183742515fc2.mp3",
+      "source_sha256": "9fd71c2d8112c82a7fb316602bb1645bc65f5edfa260110bbaae80090fbe9df0",
+      "wav_sha256": "84aef7353c253767c849ae43bc54be6d7cd7a1957863cf9124648d7c9fb6c654",
+      "sample_rate_hz": 44100,
+      "frames": 40923
+    },
+    {
+      "file": "stream_user_joined.wav",
+      "url": "https://www.discord.com/assets/3d2af2764581bb2e.mp3",
+      "source_sha256": "3b51208e7559fc5b16a297cd8d882648fa7534adf706dfbd529c39266d132213",
+      "wav_sha256": "a4878b94c25b32351e08b159bbc63099c1571eafceadde97a49a36ea6bc49f32",
+      "sample_rate_hz": 44100,
+      "frames": 53269
+    },
+    {
+      "file": "stream_user_left.wav",
+      "url": "https://www.discord.com/assets/24ae9dc0184bd570.mp3",
+      "source_sha256": "be2f1374b1ec8137eaa7e11357aafe12a3f3e09c0ed759b5d11043e723992061",
+      "wav_sha256": "78ef4488c6711ff3092a9b80af10846cb68e85b2cb2725232e2e936f3d133907",
+      "sample_rate_hz": 44100,
+      "frames": 45788
+    },
+    {
+      "file": "stream_started.wav",
+      "url": "https://www.discord.com/assets/abe52a3c92953edb.mp3",
+      "source_sha256": "b5cb29d5d5cc0e8e22fa014bac4a1c2d601f6890ae6db1c18d4b6310283a3271",
+      "wav_sha256": "000835528751a50200403d1cb87c124c6bdca25378e12dccaca0c011d721b374",
+      "sample_rate_hz": 44100,
+      "frames": 75600
+    },
+    {
+      "file": "stream_ended.wav",
+      "url": "https://www.discord.com/assets/cbff07b5a83e0321.mp3",
+      "source_sha256": "a724e183167405783122b997def6b3e6f53020957031224b27c434d6df8ef75f",
+      "wav_sha256": "403214bd8b489a9ba164489e1dda9256cabf380bb736a554f6cf18a594b86240",
+      "sample_rate_hz": 44100,
+      "frames": 60041
+    },
+    {
+      "file": "mute.wav",
+      "url": "https://www.discord.com/assets/2d3b4ba32c34c862.mp3",
+      "source_sha256": "f6194168829b0701e8b40817d5173afed4b3b1e0b5074ab82ca31d97e4cb65c1",
+      "wav_sha256": "49822f7c34fea2849514c04131ded199120d752f18605575081bcc88772b0f2d",
+      "sample_rate_hz": 44100,
+      "frames": 19002
+    },
+    {
+      "file": "unmute.wav",
+      "url": "https://www.discord.com/assets/e74c4a06134a20e4.mp3",
+      "source_sha256": "1572881f90703c1e0cd138fe7486d2e53c0ac5d8509cade32029fb31650b9304",
+      "wav_sha256": "c027c86bf496e66a3b2e3c03cea3eee05a53504e49a4755b2f61406d6735c32c",
+      "sample_rate_hz": 44100,
+      "frames": 19101
+    },
+    {
+      "file": "deafen.wav",
+      "url": "https://www.discord.com/assets/529ff198eac567af.mp3",
+      "source_sha256": "dee4468bbafb321b159dcab42f52d1fbfb1d01358437e0a3088c3345979211b8",
+      "wav_sha256": "e45ae5f414942c8bba8390dc46f7eb7e54ff83bf791e561c2241ac48dabda787",
+      "sample_rate_hz": 44100,
+      "frames": 28474
+    },
+    {
+      "file": "undeafen.wav",
+      "url": "https://www.discord.com/assets/b150f03c89944403.mp3",
+      "source_sha256": "690b64977594baa41c7978d76259224f67799ba337df2d1045dce970ef82b243",
+      "wav_sha256": "822ee953b5ce2c7779e890a546b7bba1218a825d24bd9c1972085a59246a5223",
+      "sample_rate_hz": 44100,
+      "frames": 31011
+    },
+    {
+      "file": "message.wav",
+      "url": "https://www.discord.com/assets/3ed22d14f3c30bc4.mp3",
+      "source_sha256": "31ad0482eee7770597b8aa723a80fd041ade0b076679b12293664f1f1777211b",
+      "wav_sha256": "c4c281c4236a34eb7060d295fd8f42ff13db49f78ffa4decc6a803e89164ecb4",
+      "sample_rate_hz": 44100,
+      "frames": 16047
+    }
+  ]
+}

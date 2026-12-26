@@ -1,0 +1,464 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord auth
+    description: >
+        Register, sign-in, refresh and password reset need no access token. Protected paths take
+        the access token (30 min) as `Authorization: Bearer` and answers 401
+        without a valid one; the refresh token (7 days) goes only to
+        /auth/refresh and /auth/logout. JSON replies are Cache-Control:
+        no-store; a request off its schema gets 422.
+    version: '1.0'
+
+security: []
+
+paths:
+    /auth/client-compatibility:
+        get:
+            operationId: auth_client_compatibility
+            description: >
+                Public startup policy for this API origin. An empty minimum_version
+                permits all builds. max_age_seconds expresses the policy's freshness
+                for the requesting client. The optional X-Driscord-Client-Platform
+                and X-Driscord-Client-Version headers describe startup checks
+                for aggregate diagnostics and do not affect the response.
+            responses:
+                '200':
+                    description: Current client compatibility policy.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ClientCompatibility'
+
+    /auth/register:
+        post:
+            operationId: auth_register
+            description: >
+                Username uses the same Unicode and whitespace rules as sign-in.
+                Reserved service names return 422 with code username_reserved
+                and a localized message asking the user to choose another name.
+                X-Driscord-Client-Version is required when this API has a configured
+                minimum build.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RegisterRequest'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TokenPair'
+                '403':
+                    description: >
+                        Unknown or spent registration invite (code invite_spent), or
+                        daily open registration quota exhausted when no invite was
+                        supplied (code invite_required).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '409':
+                    description: Username or email taken.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    description: Invalid request fields or a reserved username.
+                    content:
+                        application/json:
+                            schema:
+                                oneOf:
+                                  - $ref: '../definitions/common.yaml#/components/schemas/ValidationError'
+                                  - $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '426':
+                    $ref: '#/components/responses/UpdateRequired'
+
+    /auth/login:
+        post:
+            operationId: auth_login
+            description: >
+                Sign-in accepts case variants of a username when they identify a
+                single account. If accounts differ only by case, use the exact
+                spelling of the account's username. X-Driscord-Client-Version is
+                required when this API has a configured minimum build.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/LoginRequest'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TokenPair'
+                '401':
+                    description: Unknown user or wrong password, indistinguishable.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '426':
+                    $ref: '#/components/responses/UpdateRequired'
+
+    /auth/password/reset/recovery-code:
+        post:
+            operationId: auth_password_reset_recovery_code
+            description: Resets the password using the saved recovery code and revokes all active sessions.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RecoveryCodeResetRequest'
+            responses:
+                '204':
+                    description: Password reset. Sign in with the new password.
+                '400':
+                    $ref: '#/components/responses/InvalidRecoveryProof'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/RetryLater'
+
+    /auth/password/reset/email/request:
+        post:
+            operationId: auth_password_reset_email_request
+            description: Requests a code for the current verified email, with the same accepted response for all valid addresses.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/EmailResetRequest'
+            responses:
+                '202':
+                    description: Request accepted. A code can only be sent to a confirmed address.
+                    headers:
+                        Retry-After:
+                            description: Seconds before another email code request for this address.
+                            schema:
+                                type: integer
+                                minimum: 1
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/RetryLater'
+                '503':
+                    $ref: '#/components/responses/EmailUnavailable'
+
+    /auth/password/reset/email/confirm:
+        post:
+            operationId: auth_password_reset_email_confirm
+            description: Resets the password using a short-lived email code and revokes all active sessions.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/EmailResetConfirmRequest'
+            responses:
+                '204':
+                    description: Password reset. Sign in with the new password.
+                '400':
+                    $ref: '#/components/responses/InvalidRecoveryProof'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '429':
+                    $ref: '#/components/responses/RetryLater'
+
+    /auth/refresh:
+        post:
+            operationId: auth_refresh
+            description: >
+                Renews a live session and returns access and refresh JWTs. The refresh
+                token keeps its sid and jti. Save the returned JWT for its extended exp.
+                Earlier JWTs remain usable until their own expiry or session revocation.
+                Concurrent requests and retries do not invalidate each other.
+                X-Driscord-Client-Version is required when this API has a configured
+                minimum build. An update-required response leaves the refresh token intact.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RefreshRequest'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TokenPair'
+                '401':
+                    description: Invalid, expired, mismatched, revoked, not a refresh token, or the account is gone.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+                '426':
+                    $ref: '#/components/responses/UpdateRequired'
+
+    /auth/change-password:
+        post:
+            operationId: auth_change_password
+            description: >
+                Replaces the current user's password, clears outstanding recovery
+                proofs, revokes every other session and unlinks Telegram. The
+                authenticated session and its access and refresh tokens remain valid.
+            security:
+              - Bearer: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChangePasswordRequest'
+            responses:
+                '204':
+                    description: Password changed.
+                '401':
+                    description: No valid access token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '403':
+                    description: The current password is incorrect.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+
+    /auth/logout:
+        post:
+            operationId: auth_logout
+            description: >
+                Revokes the refresh token's session. Its access tokens immediately
+                fail new REST and media checks; gateway sockets close with 4003
+                after a database recheck even when the notification was lost.
+            security:
+              - Bearer: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/LogoutRequest'
+            responses:
+                '204':
+                    description: Revoked
+                '401':
+                    description: No valid access token.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/Invalid'
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+
+    responses:
+        UpdateRequired:
+            description: The request did not report a supported client version.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/ClientUpdateRequired'
+        InvalidRecoveryProof:
+            description: The code or identifier is invalid, expired or already used. Error code invalid_recovery_proof.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        RetryLater:
+            description: Request limit exceeded. Retry-After gives the remaining wait in seconds.
+            headers:
+                Retry-After:
+                    schema:
+                        type: integer
+                        minimum: 1
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        EmailUnavailable:
+            description: Email delivery is unavailable.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        Invalid:
+            description: Off its schema.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/ValidationError'
+
+    schemas:
+        ClientCompatibility:
+            type: object
+            additionalProperties: false
+            required: [minimum_version, revision, max_age_seconds]
+            properties:
+                minimum_version:
+                    type: string
+                    maxLength: 64
+                    description: Minimum supported version using the updater's SemVer format, or empty if disabled.
+                revision:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                    description: Compatibility policy revision.
+                max_age_seconds:
+                    type: integer
+                    minimum: 1
+                    description: Number of seconds the client may reuse this policy.
+        ClientUpdateRequired:
+            type: object
+            additionalProperties: false
+            required: [detail, code, message, minimum_version]
+            properties:
+                detail:
+                    type: string
+                code:
+                    type: string
+                    description: Machine-readable code client_update_required.
+                message:
+                    type: string
+                minimum_version:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+        RegisterRequest:
+            type: object
+            additionalProperties: false
+            required:
+              - username
+              - password
+            properties:
+                username:
+                    $ref: '../definitions/common.yaml#/components/schemas/Username'
+                email:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/Email'
+                    description: Optional; the account has no email without it.
+                password:
+                    $ref: '../definitions/common.yaml#/components/schemas/NewPassword'
+                invite_code:
+                    type: string
+                    maxLength: 64
+                    x-strip: true
+                    description: >
+                        Optional when daily open registration slots remain; required
+                        once the daily open quota is exhausted. Each invite allows
+                        the number of sign-ups fixed at its creation.
+        LoginRequest:
+            type: object
+            additionalProperties: false
+            required:
+              - username
+              - password
+            properties:
+                username:
+                    $ref: '../definitions/common.yaml#/components/schemas/Username'
+                password:
+                    $ref: '../definitions/common.yaml#/components/schemas/Password'
+        RecoveryCodeResetRequest:
+            type: object
+            additionalProperties: false
+            required: [username, recovery_code, new_password]
+            properties:
+                username:
+                    $ref: '../definitions/common.yaml#/components/schemas/Username'
+                recovery_code:
+                    $ref: '../definitions/common.yaml#/components/schemas/SavedRecoveryCode'
+                new_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/NewPassword'
+        EmailResetRequest:
+            type: object
+            additionalProperties: false
+            required: [email]
+            properties:
+                email:
+                    $ref: '../definitions/common.yaml#/components/schemas/Email'
+        EmailResetConfirmRequest:
+            type: object
+            additionalProperties: false
+            required: [email, code, new_password]
+            properties:
+                email:
+                    $ref: '../definitions/common.yaml#/components/schemas/Email'
+                code:
+                    $ref: '../definitions/common.yaml#/components/schemas/EmailRecoveryCode'
+                new_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/NewPassword'
+        ChangePasswordRequest:
+            type: object
+            additionalProperties: false
+            required:
+              - current_password
+              - new_password
+            properties:
+                current_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/Password'
+                new_password:
+                    $ref: '../definitions/common.yaml#/components/schemas/NewPassword'
+        LogoutRequest:
+            type: object
+            additionalProperties: false
+            required:
+              - refresh_token
+            properties:
+                refresh_token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'
+        RefreshRequest:
+            type: object
+            additionalProperties: false
+            required:
+              - refresh_token
+            properties:
+                refresh_token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'
+                rotation_id:
+                    type: string
+                    description: Legacy refresh field. Validated when present and otherwise ignored.
+                    minLength: 32
+                    maxLength: 32
+                    pattern: '^[0-9a-f]{32}$'
+        TokenPair:
+            type: object
+            additionalProperties: false
+            description: The account is GET /users/{user_id}; refresh by the access token's `exp`.
+            required:
+              - user_id
+              - access_token
+              - refresh_token
+            properties:
+                user_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                    description: Whose tokens.
+                access_token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'
+                refresh_token:
+                    $ref: '../definitions/common.yaml#/components/schemas/Token'

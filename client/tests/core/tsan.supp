@@ -1,0 +1,54 @@
+# Google WebRTC (libwebrtc.a) is not instrumented. TSan sees its locks, but
+# neither its atomics nor its plain accesses, only the frees and memcpys its
+# interceptors catch; so wherever WebRTC hands an object between threads
+# without a lock, the next access looks unsynchronized. The entries below name
+# the frame such a report must contain, never a frame our code runs under:
+# a callback of ours under webrtc::Thread or a SafeTask is still checked.
+#
+# Reference counts: the last DecRef and the delete it leads to run inside the
+# archive, so a decrement our code made earlier (inlined from the SDK's
+# header) races with nothing TSan can see.
+race:rtc_base/ref_counter.h
+# Releasing a scoped_refptr reads the object WebRTC deletes on another thread
+# once its own count reaches zero; only the release itself, not what it calls.
+race_top:api/scoped_refptr.h
+# I420 pool buffers are released after the encoder's last reference. Its
+# uninstrumented DecRef hides the ordering with libvpx's final frame copy.
+race:webrtc::RefCountedObject<webrtc::I420Buffer>::~RefCountedObject
+# Buffers the archive frees or zero-fills on one of its threads and hands to
+# another (a decoded AudioFrame reaches our sinks that way).
+race:webrtc::CopyOnWriteBuffer::~CopyOnWriteBuffer
+race:webrtc::AudioFrame::data_view
+# The same for buffers the network thread appends to or clears after handing
+# a reference to another thread (a data channel message reaches our observer
+# that way): the reference count that orders them lives in the archive.
+race:webrtc::CopyOnWriteBuffer::Append
+race:webrtc::CopyOnWriteBuffer::Clear
+# A muted AudioFrame's data() is the archive's shared zero buffer, a
+# function-local static the first caller allocates and zero-fills; another
+# thread reaching it later passes the static's guard by a plain load in
+# uninstrumented code, which TSan does not see as an acquire. Seen as the
+# encoder queue's first muted frame against the playout thread's resampler
+# (test_media_client_ordering, dummy ADM).
+race:webrtc::AudioFrame::data()
+# BoringSSL's lazily created static locks: a WebRTC thread of one runtime
+# allocates the lock and publishes it through the archive's own atomics, a
+# thread of another runtime then takes it. Seen with two WebRtcRuntime
+# instances in one process (test_livekit_integration).
+race:bssl::StaticMutex::LockRead
+# The DNS resolver's shared state: the resolver thread unlocks its mutex after
+# posting the result, and the network thread destroys it once the last
+# reference, counted by the archive's atomics, is gone. Our callback only runs
+# later from the posted task, never under this frame.
+race:webrtc::AsyncDnsResolver::StateImpl::PostToCallbackTaskQueue
+# libsrtp's global state, initialized lazily by the first session that sets a
+# key; another runtime's session reaches it through the archive's atomics.
+race:webrtc::SrtpSession::SetKey
+#
+# glib is not instrumented (used by WebRTC's PipeWire/portal desktop capture),
+# and its locks are futexes TSan cannot see.
+called_from_lib:libglib-2.0.so.0
+#
+# PulseAudio, as Google WebRTC's audio device opens it: the race lies between
+# libpulse's own threads, its allocation and its mutex.
+race:libpulse

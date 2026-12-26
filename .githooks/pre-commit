@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+STAGED=()
+while IFS= read -r -d '' path; do
+    case "$path" in
+        shared/*|client/*)
+            case "$path" in
+                *.cpp|*.hpp|*.h) STAGED+=("$path") ;;
+            esac
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if (( ${#STAGED[@]} == 0 )); then
+    exit 0
+fi
+
+if ! CLANG_FORMAT="$("$ROOT/scripts/clang-format.sh" --print-path)"; then
+    echo "pre-commit: clang-format 22.1.8 is required; see scripts/clang-format.sh" >&2
+    exit 1
+fi
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+FORMATTED=()
+for path in "${STAGED[@]}"; do
+    git show ":$path" >"$TMP/staged"
+    "$CLANG_FORMAT" --assume-filename="$ROOT/$path" <"$TMP/staged" >"$TMP/formatted"
+    if cmp -s "$TMP/staged" "$TMP/formatted"; then
+        continue
+    fi
+    mode="$(git ls-files --stage -- "$path" | cut -d' ' -f1)"
+    blob="$(git hash-object -w --path="$path" "$TMP/formatted")"
+    git update-index --cacheinfo "$mode,$blob,$path"
+    if cmp -s "$TMP/staged" "$ROOT/$path"; then
+        cp "$TMP/formatted" "$ROOT/$path"
+    else
+        echo "pre-commit: $path has unstaged edits; only its staged part was rewritten" >&2
+    fi
+    FORMATTED+=("$path")
+done
+
+if (( ${#FORMATTED[@]} > 0 )); then
+    printf 'pre-commit: formatted %s\n' "${FORMATTED[@]}" >&2
+fi

@@ -1,0 +1,28 @@
+#pragma once
+
+#include "api/video_codecs/sdp_video_format.h"
+#include "api/video_codecs/video_decoder_factory.h"
+#include "api/video_codecs/video_encoder_factory.h"
+
+#include <memory>
+
+namespace hwvideo {
+    struct NvencApi;
+    struct NvencDevice;
+} // namespace hwvideo
+
+namespace driscord::media::detail {
+    using ::hwvideo::NvencApi;
+    using ::hwvideo::NvencDevice;
+    class HardwareEncoding;
+    bool h264_hardware_format(const webrtc::SdpVideoFormat& format);
+    bool nvenc_encodes(const NvencDevice& device, const webrtc::SdpVideoFormat& format);
+    bool builtin_offers_h264();
+    [[nodiscard]] bool prefers_h264_receive(bool hardware_av1, bool hardware_h264);
+    [[nodiscard]] bool prefers_h264_receive(HardwareEncoding& hardware);
+    std::unique_ptr<webrtc::VideoEncoderFactory>
+    create_video_encoder_factory(std::shared_ptr<HardwareEncoding> hardware);
+    std::unique_ptr<webrtc::VideoDecoderFactory>
+    create_video_decoder_factory(std::shared_ptr<HardwareEncoding> hardware);
+    std::unique_ptr<webrtc::VideoEncoderFactory> create_video_encoder_factory(std::shared_ptr<NvencApi> api);
+} // namespace driscord::media::detail

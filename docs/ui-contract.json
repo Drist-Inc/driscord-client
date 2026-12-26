@@ -1,0 +1,356 @@
+{
+  "schemaVersion": 1,
+  "sourceOfTruth": "client/qml/Theme.qml",
+  "palettes": ["dark", "light", "amoled", "contrast"],
+  "colors": {
+    "bgPrimary":       { "dark": "#1a1a1e", "light": "#f5f6fb", "amoled": "#0b0b0d", "contrast": "#000000" },
+    "bgSecondary":     { "dark": "#121214", "light": "#ebeef6", "amoled": "#000000", "contrast": "#000000" },
+    "bgTertiary":      { "dark": "#121214", "light": "#e7eaf4", "amoled": "#000000", "contrast": "#000000" },
+    "bgFloating":      { "dark": "#202024", "light": "#ffffff", "amoled": "#101014", "contrast": "#151515" },
+    "bgCard":          { "dark": "#202024", "light": "#ffffff", "amoled": "#121215", "contrast": "#111111" },
+    "bgDeepest":       { "dark": "#0b0b0d", "light": "#d6dbea", "amoled": "#000000", "contrast": "#000000" },
+    "bgHover":         { "dark": "#242428", "light": "#e2e6f3", "amoled": "#18181d", "contrast": "#262626" },
+    "bgSelected":      { "dark": "#2c2c30", "light": "#d9def0", "amoled": "#212128", "contrast": "#333333" },
+    "railIcon":        { "dark": "#303033", "light": "#d9dfee", "amoled": "#242429", "contrast": "#303030" },
+    "divider":         { "dark": "#29292d", "light": "#cbd0df", "amoled": "#24242a", "contrast": "#777777" },
+    "chartGrid":       { "dark": "#232327", "light": "#d1d6e6", "amoled": "#24242a", "contrast": "#888888" },
+    "textOnAccent":    { "dark": "#ffffff", "light": "#ffffff", "amoled": "#ffffff", "contrast": "#ffffff" },
+    "textStrong":      { "dark": "#fbfbfb", "light": "#141525", "amoled": "#fbfbfb", "contrast": "#ffffff" },
+    "textNormal":      { "dark": "#dbdcde", "light": "#25283a", "amoled": "#dbdcde", "contrast": "#ffffff" },
+    "textMuted":       { "dark": "#a2a3a9", "light": "#4d5267", "amoled": "#a2a3a9", "contrast": "#ededed" },
+    "textFaint":       { "dark": "#81828a", "light": "#62697e", "amoled": "#81828a", "contrast": "#cfcfcf" },
+    "textDim":         { "dark": "#6d6e76", "light": "#697088", "amoled": "#81828a", "contrast": "#bfbfbf" },
+    "linkHover":       { "dark": "#a8c0ff", "light": "#263493", "amoled": "#a8c0ff", "contrast": "#e1eaff" },
+    "focusRing":       { "dark": "#00a8fc", "light": "#1638c9", "amoled": "#00a8fc", "contrast": "#ffe478" },
+    "neutral":         { "dark": "#35353a", "light": "#dfe3f0", "amoled": "#27272e", "contrast": "#292929" },
+    "neutralHover":    { "dark": "#424248", "light": "#d0d6e8", "amoled": "#323238", "contrast": "#414141" },
+    "danger":          { "dark": "#da373c", "light": "#b21b24", "amoled": "#da373c", "contrast": "#b92932" },
+    "dangerHover":     { "dark": "#c03537", "light": "#a51a22", "amoled": "#c03537", "contrast": "#a51a22" },
+    "dangerActive":    { "dark": "#a1282c", "light": "#87151d", "amoled": "#a1282c", "contrast": "#87151d" },
+    "red":             { "dark": "#ed4245", "light": "#a52230", "amoled": "#ed4245", "contrast": "#ff7378" },
+    "green":           { "dark": "#23a559", "light": "#187044", "amoled": "#23a559", "contrast": "#4deeab" },
+    "yellow":          { "dark": "#faa61a", "light": "#7a4a05", "amoled": "#faa61a", "contrast": "#ffd969" },
+    "fuchsia":         { "dark": "#eb459e", "light": "#eb459e", "amoled": "#eb459e", "contrast": "#eb459e" },
+    "dangerSoft":      { "dark": "#33ed4245", "light": "#33ed4245", "amoled": "#33ed4245", "contrast": "#33ed4245" },
+    "dangerSoftHover": { "dark": "#4ded4245", "light": "#4ded4245", "amoled": "#4ded4245", "contrast": "#4ded4245" },
+    "dangerText":      { "dark": "#ff8e91", "light": "#a52230", "amoled": "#ff6b6e", "contrast": "#ff9196" },
+    "scrim":           { "dark": "#aa000000", "light": "#aa000000", "amoled": "#aa000000", "contrast": "#aa000000" },
+    "modalScrim":      { "dark": "#99000000", "light": "#99000000", "amoled": "#99000000", "contrast": "#99000000" },
+    "overlayPanel":    { "dark": "#b3000000", "light": "#b3000000", "amoled": "#b3000000", "contrast": "#b3000000" },
+    "overlayBorder":   { "dark": "#22ffffff", "light": "#22ffffff", "amoled": "#22ffffff", "contrast": "#22ffffff" },
+    "overlayGrid":     { "dark": "#18ffffff", "light": "#18ffffff", "amoled": "#18ffffff", "contrast": "#18ffffff" },
+    "chartBackground": { "dark": "#b3000000", "light": "#b3000000", "amoled": "#b3000000", "contrast": "#b3000000" },
+    "cropShade":       { "dark": "#a6000000", "light": "#a6000000", "amoled": "#a6000000", "contrast": "#a6000000" },
+    "popup":           { "dark": "#242429", "light": "#ffffff", "amoled": "#121217", "contrast": "#141414" },
+    "popupBorder":     { "dark": "#2f2f34", "light": "#cbd0df", "amoled": "#333339", "contrast": "#848484" },
+    "dropShadow":      { "dark": "#000000", "light": "#000000", "amoled": "#000000", "contrast": "#000000" },
+    "callBackground":  { "dark": "#000000", "light": "#000000", "amoled": "#000000", "contrast": "#000000" },
+    "monitorCasing":   { "dark": "#14171e", "light": "#14171e", "amoled": "#14171e", "contrast": "#14171e" },
+    "monitorBack":     { "dark": "#050607", "light": "#050607", "amoled": "#050607", "contrast": "#050607" },
+    "monitorOutline":  { "dark": "#444a59", "light": "#444a59", "amoled": "#444a59", "contrast": "#444a59" },
+    "monitorStand":    { "dark": "#666e7c", "light": "#666e7c", "amoled": "#666e7c", "contrast": "#666e7c" },
+    "monitorIndicator":{ "dark": "#b9d9dc", "light": "#b9d9dc", "amoled": "#b9d9dc", "contrast": "#b9d9dc" },
+    "scrollThumb":     { "dark": "#323237", "light": "#9198b0", "amoled": "#373740", "contrast": "#959595" },
+    "scrollTrack":     { "dark": "#141417", "light": "#e1e4ef", "amoled": "#07070a", "contrast": "#000000" },
+    "mask":            { "dark": "#ffffff", "light": "#ffffff", "amoled": "#ffffff", "contrast": "#ffffff" },
+    "replySpine":      { "dark": "#4e5058", "light": "#848da8", "amoled": "#52535e", "contrast": "#a8a8a8" },
+    "brand":           { "dark": "#5865f2", "light": "#434ec2", "amoled": "#5865f2", "contrast": "#5546d1" }
+  },
+  "contrastRules": {
+    "pairs": [
+      { "id": "textStrong-on-bgPrimary", "foreground": "textStrong", "background": "bgPrimary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textStrong-on-bgSecondary", "foreground": "textStrong", "background": "bgSecondary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textStrong-on-bgCard", "foreground": "textStrong", "background": "bgCard", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textStrong-on-bgFloating", "foreground": "textStrong", "background": "bgFloating", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textStrong-on-popup", "foreground": "textStrong", "background": "popup", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textNormal-on-bgPrimary", "foreground": "textNormal", "background": "bgPrimary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textNormal-on-bgSecondary", "foreground": "textNormal", "background": "bgSecondary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textNormal-on-bgCard", "foreground": "textNormal", "background": "bgCard", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textNormal-on-bgFloating", "foreground": "textNormal", "background": "bgFloating", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textNormal-on-popup", "foreground": "textNormal", "background": "popup", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textMuted-on-bgPrimary", "foreground": "textMuted", "background": "bgPrimary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textMuted-on-bgSecondary", "foreground": "textMuted", "background": "bgSecondary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textMuted-on-bgCard", "foreground": "textMuted", "background": "bgCard", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textMuted-on-bgFloating", "foreground": "textMuted", "background": "bgFloating", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "textMuted-on-popup", "foreground": "textMuted", "background": "popup", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-primary-rest", "foreground": "textOnAccent", "background": "brand", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-neutral-rest", "foreground": "textStrong", "background": "neutral", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-neutral-hover", "foreground": "textStrong", "background": "neutralHover", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-neutral-pressed", "foreground": "textStrong", "background": "bgSelected", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-secondary-rest-card", "foreground": "textNormal", "background": "bgCard", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-secondary-rest-primary", "foreground": "textNormal", "background": "bgPrimary", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-secondary-pressed", "foreground": "textNormal", "background": "bgHover", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-secondary-hover", "foreground": "textStrong", "background": "neutral", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-rest", "foreground": "dangerText", "background": "neutral", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-hover", "foreground": "dangerText", "background": "neutralHover", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-pressed", "foreground": "dangerText", "background": "bgSelected", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-on-card", "foreground": "dangerText", "background": "bgCard", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-solid-rest", "foreground": "textOnAccent", "background": "danger", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-solid-hover", "foreground": "textOnAccent", "background": "dangerHover", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "button-danger-solid-active", "foreground": "textOnAccent", "background": "dangerActive", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "railIcon-strong", "foreground": "textStrong", "background": "railIcon", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] },
+      { "id": "railIcon-normal", "foreground": "textNormal", "background": "railIcon", "minRatio": 4.5, "palettes": ["dark", "light", "amoled", "contrast"] }
+    ],
+    "surfaceLuminanceRules": [
+      {
+        "id": "light-theme-light-neutral-surfaces",
+        "palette": "light",
+        "tokens": ["neutral", "neutralHover", "railIcon"],
+        "minRelativeLuminance": 0.55
+      }
+    ]
+  },
+  "derivedColors": {
+    "brandHover":  { "dark": "#4752c4", "lightDarkerFactor": 1.22 },
+    "brandActive": { "dark": "#3c45a5", "lightDarkerFactor": 1.45 },
+    "link":        { "dark": "#5865f2", "contrast": "#b6c7ff" },
+    "linkText":    { "dark": "#7c88ff" }
+  },
+  "palettesLists": {
+    "avatarPalette":   ["#5865f2", "#3ba55c", "#faa61a", "#ed4245", "#eb459e", "#9b59b6"],
+    "serverTagColors": ["#5865f2", "#3ba55c", "#faa61a", "#ed4245", "#eb459e", "#00a8fc", "#9b59b6", "#f0b232"]
+  },
+  "spacing": {
+    "space2": 2,
+    "space4": 4,
+    "space8": 8,
+    "space12": 12,
+    "space16": 16,
+    "space24": 24,
+    "space32": 32
+  },
+  "radii": {
+    "radiusSmall": 4,
+    "radiusControl": 8,
+    "radiusSurface": 12,
+    "radiusComposer": 22
+  },
+  "typography": {
+    "fontXxs": 9,
+    "fontXs": 10,
+    "fontSm": 11,
+    "fontCaption": 12,
+    "fontBody": 13,
+    "fontMd": 14,
+    "fontLg": 15,
+    "fontXl": 16,
+    "fontTitle": 18,
+    "fontH1": 22,
+    "fontDisplay": 28,
+    "fontLogo": 48
+  },
+  "dimensions": {
+    "controlHeight": 40,
+    "controlHeightCompact": 32,
+    "channelHeight": 32,
+    "memberHeight": 32,
+    "headerHeight": 48,
+    "navigationHeaderHeight": 56,
+    "railWidth": 72,
+    "serverIconSize": 40,
+    "membersPanelWidth": 240,
+    "touchTarget": 48,
+    "mobileAvatarSize": 52,
+    "mobileRowHeight": 80,
+    "popupOutlineWidth": { "dark": 1, "light": 1, "amoled": 0, "contrast": 0 }
+  },
+  "animations": {
+    "animFast": 60,
+    "animNormal": 100,
+    "animSlow": 160,
+    "scrollDuration": 200,
+    "animAttentionHold": 900,
+    "animAttentionFade": 600,
+    "animSceneFloor": 450,
+    "animAmbient": 8000,
+    "animAmbientSlow": 11000,
+    "surfaceStartScale": 0.95
+  },
+  "windowAndPanels": {
+    "desktopInitialWidth": 1100,
+    "desktopInitialHeight": 700,
+    "desktopMinimumWidth": 1061,
+    "desktopMinimumHeight": 500,
+    "sidebarDefaultWidth": 240,
+    "sidebarMinimumWidth": 160,
+    "sidebarMaximumWidth": 360,
+    "membersPanelWidth": 240,
+    "voiceChatDefaultWidth": 360
+  },
+  "breakpoints": {
+    "settingsCompactWidth": {
+      "px": 700,
+      "qml": "client/qml/settings/SettingsDialog.qml",
+      "webTs": "client/web/settings.ts",
+      "webCssContainer": {
+        "file": "client/web/extras.css",
+        "px": 698,
+        "reason": "2px inset dialog outline inside CSS container query"
+      }
+    },
+    "serverSettingsCompactWidth": {
+      "px": 700,
+      "qml": "client/qml/servers/ServerSettingsDialog.qml",
+      "webCssContainer": {
+        "file": "client/web/account.css",
+        "px": 698,
+        "reason": "2px inset dialog outline inside CSS container query"
+      }
+    },
+    "dialogCompactHeight": {
+      "px": 580,
+      "qml": [
+        "client/qml/servers/ServerSettingsDialog.qml",
+        "client/qml/servers/ChannelSettingsDialog.qml"
+      ],
+      "webCssContainers": [
+        { "file": "client/web/account.css", "px": 580, "context": "channel-dialog" },
+        { "file": "client/web/account.css", "px": 578, "context": "server-settings", "reason": "2px inset dialog outline" },
+        { "file": "client/web/extras.css", "px": 578, "context": "settings-search", "reason": "2px inset dialog outline" }
+      ]
+    },
+    "channelSettingsCompactWidth": {
+      "px": 600,
+      "qml": "client/qml/servers/ChannelSettingsDialog.qml",
+      "webCssContainer": {
+        "file": "client/web/account.css",
+        "px": 600
+      }
+    },
+    "profileAppearanceTwoColumnWidth": {
+      "px": 680,
+      "qml": "client/qml/settings/ProfileAppearanceSettingsPage.qml",
+      "webCssContainer": {
+        "file": "client/web/extras.css",
+        "px": 680
+      }
+    },
+    "accountSecurityThreeColumnWidth": {
+      "px": 620,
+      "qml": "client/qml/settings/AccountSettingsPage.qml",
+      "webCssContainer": {
+        "file": "client/web/extras.css",
+        "px": 620
+      }
+    },
+    "incomingCallNarrowWidth": {
+      "px": 400,
+      "qml": "client/qml/session/MainScreen.qml",
+      "webCssContainer": {
+        "file": "client/web/extras.css",
+        "px": 400
+      }
+    },
+    "webMobileLayoutMaxWidth": {
+      "px": 820,
+      "webMediaFiles": [
+        "client/web/app.css",
+        "client/web/mobile.css",
+        "client/web/conversation.css",
+        "client/web/extras.css",
+        "client/web/media-settings.css",
+        "client/web/space.css"
+      ],
+      "intentionalDifference": "Browser switches to mobile layout dynamically via @media (max-width: 820px); desktop Qt uses Platform.isMobile with desktop minimumWidth 1061."
+    }
+  },
+  "webParity": {
+    "stageScript": "client/web/stage.mjs",
+    "themeInjectionFile": "client/web/app.css",
+    "themeInjectionMarker": "/* desktop-theme */",
+    "cssColorMap": {
+      "base": "bgPrimary",
+      "panel": "bgSecondary",
+      "tertiary": "bgTertiary",
+      "card": "bgCard",
+      "line": "divider",
+      "muted": "textMuted",
+      "dim": "textDim",
+      "brand": "brand",
+      "green": "green",
+      "hover": "bgHover",
+      "selected": "bgSelected",
+      "scroll-track": "scrollTrack",
+      "scroll-thumb": "scrollThumb",
+      "neutral": "neutral",
+      "neutral-hover": "neutralHover",
+      "link-hover": "linkHover",
+      "danger": "danger",
+      "danger-text": "dangerText",
+      "text-on-accent": "textOnAccent",
+      "danger-soft": "dangerSoft",
+      "danger-soft-hover": "dangerSoftHover",
+      "scrim": "scrim",
+      "modal-scrim": "modalScrim",
+      "overlay-panel": "overlayPanel",
+      "overlay-border": "overlayBorder",
+      "deepest": "bgDeepest",
+      "call-background": "callBackground",
+      "crop-shade": "cropShade",
+      "chart-grid": "chartGrid",
+      "fuchsia": "fuchsia",
+      "monitor-casing": "monitorCasing",
+      "monitor-back": "monitorBack",
+      "monitor-outline": "monitorOutline",
+      "monitor-stand": "monitorStand",
+      "monitor-indicator": "monitorIndicator",
+      "focus-ring": "focusRing",
+      "popup-border": "popupBorder",
+      "reply-spine": "replySpine",
+      "strong": "textStrong",
+      "faint": "textFaint",
+      "normal": "textNormal",
+      "floating": "bgFloating",
+      "popup": "popup",
+      "red": "red",
+      "yellow": "yellow",
+      "rail": "railIcon"
+    },
+    "cssSizeMap": {
+      "rail-width": "railWidth",
+      "icon-size": "serverIconSize",
+      "members-width": "membersPanelWidth",
+      "row-height": "channelHeight",
+      "header-height": "navigationHeaderHeight",
+      "composer-radius": "radiusComposer",
+      "control-compact": "controlHeightCompact",
+      "control-height": "controlHeight",
+      "control-radius": "radiusControl",
+      "surface-radius": "radiusSurface",
+      "small-radius": "radiusSmall",
+      "font-md": "fontMd",
+      "font-body": "fontBody",
+      "font-sm": "fontSm",
+      "font-xl": "fontXl",
+      "font-h1": "fontH1",
+      "font-caption": "fontCaption",
+      "font-xs": "fontXs",
+      "font-title": "fontTitle",
+      "font-lg": "fontLg",
+      "space-24": "space24"
+    },
+    "cssSpacingTokens": [2, 4, 8, 12, 16, 32],
+    "intentionalDifferences": [
+      {
+        "id": "web-responsive-mobile-breakpoint",
+        "detail": "Browser switches to mobile screens at @media (max-width: 820px); desktop Qt selects mobile screens from Platform.isMobile and clamps desktop windows to minimumWidth 1061."
+      },
+      {
+        "id": "css-container-dialog-outline-offset",
+        "detail": "CSS @container queries on .server-dialog and #preferences use 698px/578px rather than QML 700/580 because the 2px inset dialog outline reduces the container inner box."
+      },
+      {
+        "id": "css-eight-digit-hex-alpha-order",
+        "detail": "Qt encodes 8-digit hex colors as #AARRGGBB while CSS uses #RRGGBBAA; client/web/stage.mjs converts them during web staging."
+      },
+      {
+        "id": "web-header-height-alias",
+        "detail": "client/web/stage.mjs maps --header-height to Theme.navigationHeaderHeight (56px) rather than Theme.headerHeight (48px) because browser page headers use the 56px navigation height."
+      },
+      {
+        "id": "qml-only-overlay-and-shadow-colors",
+        "detail": "Theme.qml tokens overlayGrid, chartBackground, dropShadow, mask, dangerHover, and dangerActive are used by desktop QML/Canvas widgets and are not injected into client/web/app.css by stage.mjs."
+      }
+    ]
+  }
+}

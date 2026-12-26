@@ -1,0 +1,209 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord Space resources
+    version: '1.0'
+security:
+  - Bearer: []
+paths:
+    /servers/{server_id}/channels/{channel_id}/space/manifest:
+        get:
+            operationId: servers_channels_space_manifest
+            description: An authorized layout snapshot and its style catalog, with names in the request's Accept-Language. Includes collection availability metadata. Only required hashes need downloading. All camera views are included. Swap the displayed layout only after its required resources are ready.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}]
+            responses:
+                '200': {description: Resource manifest., content: {application/json: {schema: {$ref: '#/components/schemas/SpaceResourcePack'}}}}
+                '404': {$ref: '#/components/responses/Error'}
+                '503': {$ref: '#/components/responses/Error'}
+    /servers/{server_id}/channels/{channel_id}/space/catalog:
+        get:
+            operationId: servers_channels_space_catalog
+            description: All published styles for the selected collection and placed items. Requires Edit Spaces. The collection defaults to `preview-version`.
+            parameters: [{$ref: '#/components/parameters/ServerId'}, {$ref: '#/components/parameters/ChannelId'}, {$ref: '#/components/parameters/Pack'}]
+            responses:
+                '200': {description: Complete style pack., content: {application/json: {schema: {$ref: '#/components/schemas/SpaceResourcePack'}}}}
+                '403': {$ref: '#/components/responses/Error'}
+                '404': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+    /gateway/spaces/images/batch:
+        post:
+            operationId: gateway_spaces_images_batch
+            x-retry-safe: true
+            description: DSI1 followed by repeated raw SHA256 (32 bytes), big-endian uint32 PNG length, PNG bytes; zero length means missing. Authenticated, no-store, at most 64 distinct hashes. The client verifies lengths, metadata and SHA256 before atomic publication.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/SpaceImageBatchRequest'}
+            responses:
+                '200': {description: Bounded image stream., content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+                '401': {$ref: '#/components/responses/Error'}
+components:
+    securitySchemes:
+        Bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    parameters:
+        ServerId: {name: server_id, in: path, required: true, schema: {$ref: '../definitions/common.yaml#/components/schemas/ServerId'}}
+        ChannelId: {name: channel_id, in: path, required: true, schema: {$ref: '../definitions/common.yaml#/components/schemas/ChannelId'}}
+        Pack: {name: pack, in: query, required: false, description: Collection whose complete resources should be downloaded. Defaults to preview-version., schema: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', default: preview-version}}
+    responses:
+        Error: {description: Refused., content: {application/json: {schema: {$ref: '../definitions/common.yaml#/components/schemas/Error'}}}}
+    schemas:
+        SpaceResourcePackInfo:
+            type: object
+            additionalProperties: false
+            required: [id, name, available]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                name: {type: string, minLength: 1, maxLength: 64}
+                available: {type: boolean, description: Whether the current server permits downloading this collection.}
+        SpaceImageBatchRequest:
+            type: object
+            additionalProperties: false
+            required: [hashes]
+            properties:
+                hashes: {type: array, minItems: 1, maxItems: 64, uniqueItems: true, items: {type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$'}}
+        SpaceResourceSprite:
+            type: object
+            additionalProperties: false
+            required: [hash, width, height, pivot_x, pivot_y]
+            properties:
+                hash: {type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$'}
+                width: {type: integer, minimum: 1, maximum: 2048}
+                height: {type: integer, minimum: 1, maximum: 2048}
+                pivot_x: {type: number, minimum: -4096, maximum: 4096}
+                pivot_y: {type: number, minimum: -4096, maximum: 4096}
+        SpaceResourceScreen:
+            type: object
+            additionalProperties: false
+            required: [id, quad]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48}
+                quad: {type: array, minItems: 4, maxItems: 4, items: {type: array, minItems: 2, maxItems: 2, items: {type: number, minimum: -4096, maximum: 4096}}}
+                depth: {type: array, minItems: 4, maxItems: 4, items: {type: number, minimum: -131072, maximum: 131072}}
+        SpaceResourceView:
+            type: object
+            additionalProperties: false
+            required: [variant, facing, mirrored, image, screens]
+            properties:
+                variant: {type: string, minLength: 1, maxLength: 48}
+                facing: {type: integer, minimum: 0, maximum: 3}
+                mirrored: {type: boolean}
+                image: {$ref: '#/components/schemas/SpaceResourceSprite'}
+                coverage: {$ref: '#/components/schemas/SpaceResourceSprite'}
+                shadow: {$ref: '#/components/schemas/SpaceResourceSprite'}
+                screens: {type: array, maxItems: 4, items: {$ref: '#/components/schemas/SpaceResourceScreen'}}
+        SpaceResourceSlot:
+            type: object
+            additionalProperties: false
+            required: [id, kind, at]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48}
+                kind: {type: string, minLength: 1, maxLength: 48}
+                at: {type: array, minItems: 3, maxItems: 3, items: {type: number, minimum: -256, maximum: 256}}
+                render_coverage:
+                    description: Extra cells for draw grouping while occupied, relative to the parent item's anchor at facing 0.
+                    type: array
+                    maxItems: 64
+                    items: {type: array, minItems: 2, maxItems: 2, items: {type: integer, minimum: -8, maximum: 8}}
+        SpaceStyleViews:
+            type: object
+            additionalProperties: false
+            required: [style, views]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 48}
+                views: {type: array, minItems: 1, maxItems: 136, items: {$ref: '#/components/schemas/SpaceResourceView'}}
+        SpaceStylePatterns:
+            type: object
+            additionalProperties: false
+            required: [style, patterns]
+            properties:
+                style: {type: string, minLength: 1, maxLength: 48}
+                patterns: {type: array, minItems: 1, maxItems: 14, items: {$ref: '#/components/schemas/SpaceResourcePattern'}}
+        SpaceResourceItem:
+            type: object
+            additionalProperties: false
+            required: [id, asset, name, category, placement, footprint, supports, fits, blocks_avatars, mirrorable, views, monitor_width, monitor_diagonal]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48}
+                pack_id: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                asset: {type: integer, minimum: 0, maximum: 4095}
+                name: {type: string, minLength: 1, maxLength: 64, description: "Display name in the request's Accept-Language, English when the catalog has none for it."}
+                category: {type: string, minLength: 1, maxLength: 48}
+                category_name: {type: string, minLength: 1, maxLength: 64, description: "Category label in the same language; a category without a label keeps its id. Older servers omit it."}
+                placement: {type: string, enum: [floor, attachment, wall]}
+                wall_kind: {type: string, enum: [decoration, window, door]}
+                span: {type: integer, enum: [1]}
+                wall_min_height: {type: integer, minimum: 0, maximum: 32}
+                wall_max_height: {type: integer, minimum: 0, maximum: 32}
+                wall_aperture: {type: array, minItems: 4, maxItems: 4, items: {type: integer, minimum: 0, maximum: 32}, description: '[alongMin, zMin, alongMax, zMax] in sixteenths relative to the wall-edge centre; present only for windows and doors.'}
+                footprint: {type: array, maxItems: 64, items: {type: array, minItems: 2, maxItems: 2, items: {type: integer, minimum: -8, maximum: 8}}}
+                render_coverage:
+                    description: Extra cells for draw grouping only, relative to the floor item's anchor at facing 0.
+                    type: array
+                    maxItems: 64
+                    items: {type: array, minItems: 2, maxItems: 2, items: {type: integer, minimum: -8, maximum: 8}}
+                wall_clearance:
+                    description: Additional floor cells covered by the item for wall clearance only, relative to its anchor at facing 0.
+                    type: array
+                    maxItems: 64
+                    items: {type: array, minItems: 2, maxItems: 2, items: {type: integer, minimum: -8, maximum: 8}}
+                supports: {type: array, maxItems: 16, items: {$ref: '#/components/schemas/SpaceResourceSlot'}}
+                fits: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 48}}
+                blocks_avatars: {type: boolean}
+                mirrorable: {type: boolean}
+                monitor_width: {type: integer, minimum: 0, maximum: 8}
+                monitor_diagonal: {type: boolean}
+                views: {type: array, maxItems: 136, items: {$ref: '#/components/schemas/SpaceResourceView'}}
+                style_views: {type: array, maxItems: 7, items: {$ref: '#/components/schemas/SpaceStyleViews'}}
+        SpaceResourcePattern:
+            type: object
+            additionalProperties: false
+            required: [id, weight, texture]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48}
+                weight: {type: integer, minimum: 1, maximum: 65535}
+                texture: {$ref: '#/components/schemas/SpaceResourceSprite'}
+        SpaceResourceGround:
+            type: object
+            additionalProperties: false
+            required: [id, terrain, name, category, thickness, pattern, emissive, translucent, patterns, preview]
+            properties:
+                id: {type: string, minLength: 1, maxLength: 48}
+                pack_id: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                terrain: {type: integer, minimum: 0, maximum: 4095}
+                wall_finish: {type: boolean, description: This terrain is a wall finish and should not appear in the floor palette.}
+                name: {type: string, minLength: 1, maxLength: 64, description: "Display name in the request's Accept-Language, English when the catalog has none for it."}
+                category: {type: string, minLength: 1, maxLength: 48}
+                category_name: {type: string, minLength: 1, maxLength: 64, description: "Category label in the same language; a category without a label keeps its id. Older servers omit it."}
+                thickness: {type: integer, minimum: 1, maximum: 64}
+                pattern: {type: string, enum: [fixed, cycle, random]}
+                emissive: {type: boolean}
+                translucent: {type: boolean}
+                patterns: {type: array, minItems: 1, maxItems: 14, items: {$ref: '#/components/schemas/SpaceResourcePattern'}}
+                style_patterns: {type: array, maxItems: 7, items: {$ref: '#/components/schemas/SpaceStylePatterns'}}
+                preview: {$ref: '#/components/schemas/SpaceResourceSprite'}
+        SpaceResourceImage:
+            type: object
+            additionalProperties: false
+            required: [hash, bytes]
+            properties:
+                hash: {type: string, minLength: 64, maxLength: 64}
+                bytes: {type: integer, minimum: 1, maximum: 1048576}
+        SpaceResourcePack:
+            type: object
+            additionalProperties: false
+            required: [revision, document, catalog, style, styles, scale, required, images, items, ground]
+            properties:
+                navigation: {type: array, maxItems: 9, items: {$ref: '../definitions/common.yaml#/components/schemas/SpaceNavigationFloor'}}
+                packs: {type: array, items: {$ref: '#/components/schemas/SpaceResourcePackInfo'}}
+                selected_pack: {type: string, minLength: 1, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                revision: {type: integer, format: int64, minimum: 0}
+                document: {$ref: '../definitions/common.yaml#/components/schemas/SpaceDocument'}
+                catalog: {type: string, minLength: 1, maxLength: 64}
+                style: {type: string, minLength: 1, maxLength: 48}
+                styles: {type: array, minItems: 1, maxItems: 8, items: {type: string, minLength: 1, maxLength: 48}}
+                scale: {type: integer, enum: [2]}
+                required: {type: array, maxItems: 16384, uniqueItems: true, items: {type: string, minLength: 64, maxLength: 64}}
+                images: {type: array, maxItems: 16384, items: {$ref: '#/components/schemas/SpaceResourceImage'}}
+                items: {type: array, maxItems: 4096, items: {$ref: '#/components/schemas/SpaceResourceItem'}}
+                ground: {type: array, maxItems: 4096, items: {$ref: '#/components/schemas/SpaceResourceGround'}}

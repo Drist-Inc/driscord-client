@@ -1,0 +1,52 @@
+#voice-status.connected #voice-stats[aria-expanded=true] { background:var(--hover); }
+.voice-stats-popup {
+    position:absolute; z-index:40; left:8px; bottom:calc(100% + 8px); width:calc(100% - 16px);
+    display:flex; flex-direction:column; gap:8px; padding:12px;
+    border:0; border-radius:var(--surface-radius,12px);
+    background:var(--popup); color:var(--normal); box-shadow:inset 0 0 0 var(--popup-outline) var(--popup-border),0 6px 24px #0005;
+    transform-origin:center bottom; outline:none; max-height:calc(100dvh - 200px); overflow:auto;
+}
+.voice-stats-popup[hidden] { display:none !important; }
+.voice-stats-title { flex:none; color:var(--strong); font-size:var(--font-md,14px); font-weight:600; line-height:19px; }
+.voice-stats-chart-card {
+    flex:none; height:72px; padding:8px; overflow:hidden;
+    border-radius:var(--control-radius,8px); background:var(--tertiary);
+}
+#voice-status .voice-stats-chart { display:block; width:100%; height:56px; overflow:hidden; color:var(--brand); }
+.voice-stats-grid line { stroke:var(--chart-grid); stroke-width:1; }
+.voice-stats-axis { stroke:none; fill:var(--dim); font:9px "Segoe UI",sans-serif; text-anchor:start; }
+.voice-stats-rows { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.voice-stats-row { display:flex; align-items:baseline; justify-content:space-between; gap:12px; min-width:0; min-height:16px; }
+.voice-stats-row[hidden] { display:none !important; }
+.voice-stats-label { min-width:0; color:var(--muted); font-size:var(--font-caption,12px); line-height:16px; }
+.voice-stats-value {
+    position:relative; display:block; min-width:0; max-width:58%; overflow:hidden;
+    color:var(--strong); font-size:var(--font-caption,12px); font-weight:600; line-height:16px;
+    text-align:right; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums;
+}
+.voice-stats-value.has-flag { padding-right:20px; }
+.voice-stats-flag {
+    position:absolute; top:0; right:0; display:block; width:16px; height:16px;
+    font-size:16px; font-weight:400; line-height:16px; text-align:center;
+}
+.voice-stats-flag .emoji-art { display:block; }
+.voice-stats-flag .emoji-art-fallback { visibility:hidden; }
+#voice-status .voice-stats-flag .emoji-art-svg { width:16px; height:16px; }
+.voice-stats-value.is-warning { color:var(--yellow,#faa61a); }
+.voice-stats-divider { flex:none; width:100%; height:1px; margin:0; border:0; background:var(--line); }
+.voice-stats-hint,.voice-stats-secure {
+    margin:0; color:var(--faint); font-size:var(--font-sm); line-height:15px; overflow-wrap:anywhere;
+}
+.voice-stats-secure { color:var(--green,#43b581); }
+
+@media (prefers-reduced-motion:no-preference) {
+    body:not(.reduced-motion) .voice-stats-popup {
+        opacity:0; scale:var(--surface-start);
+        transition:opacity var(--anim-fast) var(--ease-exit),scale var(--anim-fast) var(--ease-exit),
+            display var(--anim-fast) allow-discrete;
+    }
+    body:not(.reduced-motion) .voice-stats-popup:not([hidden]) {
+        opacity:1; scale:none; transition-duration:var(--anim-normal); transition-timing-function:var(--ease-standard);
+        @starting-style { opacity:0; scale:var(--surface-start); }
+    }
+}

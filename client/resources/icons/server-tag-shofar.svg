@@ -1,0 +1,21 @@
+﻿
+<!-- Third-party source and license: server-tag-shofar.svg
+Source: https://unpkg.com/@iconoven/svg@1.0.1/round/shofar.svg
+License: MIT-IconOven
+
+IconOven Icons: Free (MIT)
+
+Scope: the Stroke style of every IconOven icon, round and sharp corners, and
+the free IconOven packages. The other 12 styles are Pro (see https://iconoven.com/licence/icons).
+Brand logos are not covered here; they carry their own licence.
+
+MIT License
+
+Copyright (c) 2026 Appic Marketing LLC (IconOven)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 18.5c6 .25 10.5-2.5 12.75-8.25L17 5.5l4.25 1.25-1.5 5.25C17 19 11 21.5 2.75 21Z" fill="none" stroke="white" stroke-width="1.5"/><path d="M16 9.75l4 1.25M13.75 14l3.75 1.75" fill="none" stroke="white" stroke-width="1.5"/></svg>

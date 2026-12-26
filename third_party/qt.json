@@ -1,0 +1,20 @@
+{
+  "repository": "Drist-Inc/qt",
+  "release": "v6.11.3-driscord.1",
+  "revision": "9937c0e452b444773169419977982638e2dffa11",
+  "version": "6.11.3",
+  "targets": {
+    "linux": {
+      "sha256": "4fbc451b4873a3335d4433ecd85ecf78f429dd856ffbb988353a833148bd4d96"
+    },
+    "windows": {
+      "sha256": "589c3a14a79a31e3c39603289a09271d438395fc99515a9414855acab72a32c3"
+    },
+    "mac": {
+      "sha256": "972cf2c716d5f329b89f6eea77ae69f7600e011408208cabe9f7252b6791300c"
+    },
+    "android": {
+      "sha256": "e8354fd7b424d6011fa7be38d3138c34956a03e327033ae7c5b0c98e0a45675f"
+    }
+  }
+}

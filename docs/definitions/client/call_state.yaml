@@ -1,0 +1,168 @@
+info:
+  x-cpp-only: true
+  x-cpp-json: false
+  x-cpp-namespace: driscord::call
+  x-cpp-includes: []
+components:
+  schemas:
+    CallId:
+      description: Identifier of a client call.
+      x-cpp-type: std::uint64_t
+    Retry:
+      description: Reason for joining or rejoining a call.
+      type: string
+      enum:
+      - FirstJoin
+      - Lost
+      - ServerRestarting
+      - ServerUnavailable
+      - Refused
+      - NetworkChanged
+      - TokenUnavailable
+    EndReason:
+      description: Reason a call ended.
+      type: string
+      enum:
+      - Left
+      - SessionReplaced
+      - Disconnected
+      - NoLongerAllowed
+      - TokenUnavailable
+      - Afk
+    Connecting:
+      description: First connection attempt.
+      type: object
+      required:
+      - why
+      - attempt
+      properties:
+        why:
+          $ref: '#/components/schemas/Retry'
+          default: FirstJoin
+        attempt:
+          x-cpp-type: int
+          default: 0
+    Connected:
+      description: Call transport is connected.
+      type: object
+    Reconnecting:
+      description: Replacement connection attempt.
+      type: object
+      required:
+      - why
+      - attempt
+      properties:
+        why:
+          $ref: '#/components/schemas/Retry'
+          default: Lost
+        attempt:
+          x-cpp-type: int
+          default: 0
+    Ended:
+      description: Call has ended.
+      type: object
+      required:
+      - why
+      properties:
+        why:
+          $ref: '#/components/schemas/EndReason'
+          default: Left
+        server_reason:
+          x-cpp-type: int
+    Phase:
+      description: Current connection phase.
+      oneOf:
+      - $ref: '#/components/schemas/Connecting'
+      - $ref: '#/components/schemas/Connected'
+      - $ref: '#/components/schemas/Reconnecting'
+      - $ref: '#/components/schemas/Ended'
+    NoFocus:
+      description: No participant or stream is focused.
+      type: object
+    ParticipantFocus:
+      description: Focused participant.
+      type: object
+      required:
+      - key
+      properties:
+        key: &id001
+          type: string
+    StreamFocusPhase:
+      description: Availability of the focused stream.
+      type: string
+      enum:
+      - Live
+      - Ended
+    StreamFocus:
+      description: Focused stream and its availability.
+      type: object
+      required:
+      - key
+      - phase
+      properties:
+        key: *id001
+        phase:
+          $ref: '#/components/schemas/StreamFocusPhase'
+          default: Live
+      x-cpp-aliases:
+        Phase:
+          $ref: '#/components/schemas/StreamFocusPhase'
+    Focus:
+      description: Current participant or stream focus.
+      oneOf:
+      - $ref: '#/components/schemas/NoFocus'
+      - $ref: '#/components/schemas/ParticipantFocus'
+      - $ref: '#/components/schemas/StreamFocus'
+    RttSample:
+      description: Timestamped RTT observation.
+      type: object
+      required:
+      - at_ms
+      properties:
+        at_ms: &id003
+          type: integer
+          default: 0
+        rtt_ms: &id002
+          x-cpp-type: int
+    CallStatsSnapshot:
+      description: Published call statistics and recent RTT history.
+      type: object
+      required:
+      - history
+      - packets_lost
+      - remote_tracks
+      - screen_encoder
+      - screen_encoder_hardware
+      - voice_server_region
+      - connection_server_name
+      - connection_region
+      - connection_server_index
+      properties:
+        avg_rtt_ms: *id002
+        last_rtt_ms: *id002
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/RttSample'
+        packets_lost: *id003
+        remote_tracks:
+          x-cpp-type: std::size_t
+          default: 0
+        screen_encoder:
+          type: string
+          default: ''
+        screen_encoder_hardware:
+          type: boolean
+          default: false
+        voice_server_region:
+          type: string
+          default: ''
+        connection_server_name:
+          type: string
+          default: ''
+        connection_region:
+          type: string
+          default: ''
+        connection_server_index:
+          x-cpp-type: int
+          default: 0

@@ -1,0 +1,48 @@
+/* Mobile MessageMenu.qml geometry and controls. */
+.web-panel.message-context.chat-actions.touch {
+    width:248px; padding:4px; gap:0;
+}
+.web-panel.message-context.chat-actions.show-reactions.touch { width:264px; padding:4px; gap:0; }
+.chat-actions.touch .quick-reactions { gap:0; }
+.chat-actions.touch .quick-reactions button {
+    flex:1 1 40px; min-width:40px; height:40px; min-height:40px; padding:0;
+    border-radius:var(--control-radius); font-size:var(--font-title);
+}
+.chat-actions.touch .quick-reactions button:last-child { flex:1 1 40px; }
+.chat-actions.touch .quick-reactions button:hover:not(:active,.pressed):not(:focus-visible) {
+    background:transparent; color:var(--normal);
+}
+.chat-actions.touch .quick-reactions button:is(:active,.pressed,:focus-visible) { background:var(--hover); }
+.chat-actions.message-context.touch > button {
+    min-height:40px; height:auto; gap:8px; padding:0 8px;
+    font:400 var(--font-md)/normal "Segoe UI",sans-serif; border-radius:var(--control-radius);
+}
+.chat-actions.message-context.touch > button span {
+    white-space:normal; overflow-wrap:anywhere; text-overflow:clip;
+}
+.chat-actions.message-context.touch > button svg { width:16px; height:16px; }
+.chat-actions.message-context.touch > button:is(:focus,:active,.pressed):enabled {
+    background:var(--brand); color:var(--text-on-accent);
+}
+.chat-actions.message-context.touch > button:is(:focus,:active,.pressed):enabled svg { color:currentColor; }
+.chat-actions.message-context.touch > button:hover:not(:focus):not(:active,.pressed):enabled {
+    background:transparent; color:var(--normal);
+}
+.chat-actions.message-context.touch > button:hover:not(:focus):not(:active,.pressed):enabled svg { color:var(--muted); }
+.chat-actions.touch .reaction-people button:hover:not(:focus):not(:active,.pressed) {
+    background:transparent; color:var(--normal);
+}
+.chat-actions.touch .reaction-people button:is(:active,.pressed) { background:var(--neutral-hover); color:var(--normal); }
+.chat-actions.touch .reaction-people button:focus-visible { background:var(--hover); }
+.chat-actions.message-context.touch > button.delete-message { color:var(--danger-text); }
+.chat-actions.message-context.touch > button.delete-message:hover:not(:focus):not(:active,.pressed):enabled {
+    background:transparent; color:var(--danger-text);
+}
+.chat-actions.message-context.touch > button.delete-message:hover:not(:focus):not(:active,.pressed):enabled svg {
+    color:var(--danger-text);
+}
+.chat-actions.message-context.touch > button.delete-message:is(:focus,:active,.pressed):enabled {
+    background:var(--danger); color:var(--text-on-accent);
+}
+.chat-actions.message-context.touch > hr { margin:4px 0; }
+.chat-actions.message-context.touch > time { font:var(--font-caption)/16px "Segoe UI",sans-serif; margin:4px 8px; }

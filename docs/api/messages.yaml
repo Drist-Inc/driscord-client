@@ -1,0 +1,1267 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord messages
+    description: >
+        Text messages in a server's text channels and standalone voice channels,
+        direct conversations of two users, and private group conversations.
+        Voice channel chat uses the channel's existing permissions and is available
+        before joining voice. Chats support search, pins and ephemeral typing. A message is plain text
+        of at most 4000 characters, with up to ten attachments uploaded
+        beforehand. A non-member of the server, and anyone but the two of a
+        direct conversation, gets 404; a member lacking the permission gets 403.
+        Two messages a second per user, across everything they write to. New,
+        changed and deleted messages are pushed by the gateway; a client that
+        was away reads the newest page again. Attachment bytes are never public:
+        every download carries the token and is checked like a read. Each user
+        keeps up to 1000 saved GIFs, uploaded from a file, starred from a message
+        or imported by the Telegram bot, and sends one as an attachment of a new message.
+        A written channel message can start a thread. Its replies reuse these
+        operations with thread_root_id and the parent channel's permissions.
+        Deleting the root deletes the whole thread. Channel unread marks track
+        top-level posts independently of tracked threads. Opening a thread or
+        replying in it tracks its unread replies for that user.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /users/me/messages/forward:
+        post:
+            operationId: messages_forward
+            description: >
+                Atomically forward 1–50 written messages from one readable place
+                into a writable destination, oldest first. Text, attachments and
+                original author metadata are copied; replies, threads, pins and
+                reactions are not. Files survive deletion of the source. A source
+                outside the stated place is 404. Service messages are 422.
+                Destination attachments require attach_files. Peer DMs honor
+                blocks; user_id equal to our own selects Saved Messages.
+                A batch consumes one forwarding rate allowance. A repeated
+                request creates another batch; never automatically replay it.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageForward'
+            responses:
+                '201':
+                    description: All messages forwarded, in source ID order.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/MessageForwardResult'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+    /servers/{server_id}/channels/{channel_id}/messages/browse:
+        post:
+            operationId: channel_messages_browse
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageBrowse'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/MessagePage'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/messages/{message_id}/pin:
+        put:
+            operationId: channel_messages_pin
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/MessageId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessagePin'
+            responses:
+                '204':
+                    description: Updated
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/typing:
+        put:
+            operationId: channel_typing
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TypingAction'
+            responses:
+                '204':
+                    description: Updated
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/messages/browse:
+        post:
+            operationId: dm_messages_browse
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageBrowse'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/MessagePage'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/messages/{message_id}/pin:
+        put:
+            operationId: dm_messages_pin
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/MessageId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessagePin'
+            responses:
+                '204':
+                    description: Updated
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/typing:
+        put:
+            operationId: dm_typing
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TypingAction'
+            responses:
+                '204':
+                    description: Updated
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/messages/history:
+        post:
+            operationId: channel_messages_list
+            x-retry-safe: true
+            description: Needs view_channel on a text channel or a standalone voice channel. Newest first.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageHistory'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/MessagePage'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/messages:
+        post:
+            operationId: channel_messages_create
+            description: >
+                Needs send_messages, and attach_files when it has attachments.
+                Not replayed: a second send is a second message.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageCreate'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Neither text nor attachments, or an attachment that is not ours or is already sent.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /servers/{server_id}/channels/{channel_id}/messages/{message_id}:
+        patch:
+            operationId: channel_messages_patch
+            description: >
+                The author changes the text; the attachments stay. A system
+                message (`kind`) or forwarded message is not edited: 403.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/MessageId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageUpdate'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: An empty text on a message without attachments.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+        delete:
+            operationId: channel_messages_delete
+            description: >
+                The author, or a member with manage_messages; a system message
+                (`kind`) only the latter. Deleting a thread root deletes all
+                replies in that thread. Its attachments are erased.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/MessageId'
+            responses:
+                '204':
+                    description: Deleted
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/messages/{message_id}/reactions/{emoji}:
+        put:
+            operationId: channel_message_reaction_put
+            description: >
+                We put the emoji on the message; again is a no-op. Needs
+                send_messages. Shares a budget of four reactions a second with
+                removing them.
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/MessageId'
+              - $ref: '#/components/parameters/Emoji'
+            responses:
+                '204':
+                    description: Put
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Not an emoji of the API's list.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+        delete:
+            operationId: channel_message_reaction_delete
+            description: We take our emoji off; a missing one is a no-op.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/MessageId'
+              - $ref: '#/components/parameters/Emoji'
+            responses:
+                '204':
+                    description: Removed
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Not an emoji of the API's list.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /servers/{server_id}/channels/{channel_id}/read:
+        put:
+            operationId: channel_read_put
+            description: >
+                Everything up to this message is read by us; never moves back.
+                With thread_root_id, tracks and marks only that thread. The
+                root itself is a valid initial cursor, including an empty
+                thread. Thread reads never move the parent channel cursor.
+                The message id is a watermark and may name a deleted reply;
+                only the thread root must still exist. The cursor is clamped
+                to the latest remaining reply or the root and never moves back.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ReadMarker'
+            responses:
+                '204':
+                    description: Kept
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /servers/{server_id}/channels/{channel_id}/attachments/{attachment_id}:
+        get:
+            operationId: channel_attachment_get
+            description: >
+                The stored file of an attachment of a message in this channel;
+                needs view_channel. Always `application/octet-stream` with
+                `Content-Disposition: attachment` and `nosniff`, whatever its kind.
+                Streamed from a seekable file. A `Range: bytes=start-end` header
+                returns 206; open-ended and suffix byte ranges also work. A range
+                starting beyond the file returns 416 with `Content-Range: bytes */size`.
+                HEAD uses the same authorization and headers without a response body.
+                Every request, including each range, needs the Bearer header.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '206':
+                    $ref: '#/components/responses/File'
+                '416':
+                    $ref: '#/components/responses/RangeNotSatisfiable'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /servers/{server_id}/channels/{channel_id}/attachments/{attachment_id}/preview:
+        get:
+            operationId: channel_attachment_preview_get
+            description: >
+                A reduced still made by the server for an image or GIF, the first frame of an animation or video,
+                or the album cover of an audio file. The side limit is 720 pixels for a still and 256 for an album cover.
+                The response is PNG for a picture with transparency and JPEG otherwise.
+                A video can have a preview even when its dimensions are absent from the message.
+                Returns 404 when a preview is unavailable.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /servers/{server_id}/channels/{channel_id}/attachments/{attachment_id}/gif:
+        post:
+            operationId: channel_attachment_gif_create
+            description: >
+                Saves a `gif` or `animation` attachment of a message in this
+                channel to our GIFs; needs view_channel. The saved GIF shares
+                the stored file and outlives the message. Saving the same
+                attachment again returns the GIF already saved.
+            parameters:
+              - $ref: '#/components/parameters/ServerId'
+              - $ref: '#/components/parameters/ChannelId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/Gif'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    $ref: '#/components/responses/GifsFull'
+                '422':
+                    description: The attachment is neither a `gif` nor an `animation`.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /users/{user_id}/dm/messages/history:
+        post:
+            operationId: dm_messages_list
+            x-retry-safe: true
+            description: >
+                Our conversation with this user, newest first; empty before the
+                first message. Using your own user ID opens Saved Messages, private to
+                your account. Still readable while one of the two blocks the other.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageHistory'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/MessagePage'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/messages:
+        post:
+            operationId: dm_messages_create
+            description: >
+                The first message starts the conversation; any account can be
+                written to, including your own account (Saved Messages).
+                Refused with 403 while either of the two blocks the
+                other; the answer does not say who.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageCreate'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Neither text nor attachments, or an attachment that is not ours or is already sent.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/{user_id}/dm/messages/{message_id}:
+        patch:
+            operationId: dm_messages_patch
+            description: The author changes the text; the attachments stay.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/MessageId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/MessageUpdate'
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: An empty text on a message without attachments.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+        delete:
+            operationId: dm_messages_delete
+            description: Only the author. Its attachments are erased.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/MessageId'
+            responses:
+                '204':
+                    description: Deleted
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/messages/{message_id}/reactions/{emoji}:
+        put:
+            operationId: dm_message_reaction_put
+            description: >
+                We put the emoji on the message; again is a no-op. Refused like
+                a message while either of us blocks the other. Shares the
+                reaction budget.
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/MessageId'
+              - $ref: '#/components/parameters/Emoji'
+            responses:
+                '204':
+                    description: Put
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Not an emoji of the API's list.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+        delete:
+            operationId: dm_message_reaction_delete
+            description: We take our emoji off; a missing one is a no-op.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/MessageId'
+              - $ref: '#/components/parameters/Emoji'
+            responses:
+                '204':
+                    description: Removed
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Not an emoji of the API's list.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/{user_id}/dm/read:
+        put:
+            operationId: dm_read_put
+            description: Everything up to this message is read by us; never moves back.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ReadMarker'
+            responses:
+                '204':
+                    description: Kept
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/{user_id}/dm/attachments/{attachment_id}:
+        get:
+            operationId: dm_attachment_get
+            description: >
+                As in a channel, for a message of our conversation with this user.
+                Streams the seekable file and supports `Range` byte requests with
+                206 and `Content-Range`, or 416 with `Content-Range: bytes */size`
+                when the range starts beyond the file. HEAD returns headers without
+                a body. Each request requires the Bearer header and current access
+                to this conversation; credentials are never placed in the URL.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '206':
+                    $ref: '#/components/responses/File'
+                '416':
+                    $ref: '#/components/responses/RangeNotSatisfiable'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/{user_id}/dm/attachments/{attachment_id}/preview:
+        get:
+            operationId: dm_attachment_preview_get
+            description: As in a channel, for a message of our conversation with this user.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/{user_id}/dm/attachments/{attachment_id}/gif:
+        post:
+            operationId: dm_attachment_gif_create
+            description: As in a channel, for a message of our conversation with this user.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+              - $ref: '#/components/parameters/AttachmentId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/Gif'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    $ref: '#/components/responses/GifsFull'
+                '422':
+                    description: The attachment is neither a `gif` nor an `animation`.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+
+    /users/me/attachments:
+        post:
+            operationId: attachments_create
+            description: >
+                One file of at most 50 MiB, ours until a message takes it; one
+                never sent is erased after an hour. A live session, the upload
+                rate and the day's quota are checked before the body is read, so
+                the request must state its Content-Length. The kind comes from
+                the bytes. Metadata is removed from every JPEG and PNG, keeping
+                the orientation; a picture within the pixel limit also gets a
+                preview. An audio file keeps its tags; its title, artist and
+                album cover are read from them.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: '#/components/schemas/AttachmentUpload'
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Attachment'
+                '400':
+                    description: Empty file or invalid multipart.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '411':
+                    description: No Content-Length.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '413':
+                    description: File over 50 MiB, or over what is left of the day's quota.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/me/log-reports:
+        post:
+            operationId: log_reports_create
+            description: >
+                Upload driscord-logs.zip, a diagnostic ZIP of at most 300 MiB.
+                Entries are limited to client logs, collection status and Driscord
+                crash reports; no extraction is performed. Uses the ordinary
+                authenticated upload rate, daily quota, transfer slots and unsent
+                attachment lifetime. Ordinary attachments retain their own limit.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            required: [file]
+                            properties:
+                                file:
+                                    type: string
+                                    format: binary
+                                    description: driscord-logs.zip diagnostic archive, at most 300 MiB.
+            responses:
+                '201':
+                    description: Created
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Attachment'
+                '400':
+                    description: Empty file or invalid multipart.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '422':
+                    description: Invalid report filename or diagnostic ZIP (log_report_invalid).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '411':
+                    description: No Content-Length.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '413':
+                    description: File over 300 MiB, or over what is left of the day's quota.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/me/gifs:
+        post:
+            operationId: upload_gif
+            description: >
+                Uploads a GIF or MP4 directly into our saved list. The kind comes
+                from the bytes. An MP4 needs a decodable video stream; audio,
+                subtitles, other streams and source metadata are removed before storage. The result
+                is an animation that clients play silently in a loop. The same
+                50 MiB file limit, Content-Length requirement, upload admission,
+                daily quota and private file access apply as for attachments.
+                A second upload creates another saved GIF.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            $ref: '#/components/schemas/GifUpload'
+            responses:
+                '201':
+                    $ref: '#/components/responses/Gif'
+                '400':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    $ref: '#/components/responses/GifsFull'
+                '411':
+                    $ref: '#/components/responses/Error'
+                '413':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    description: Not a valid GIF or MP4 animation.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+        get:
+            operationId: gifs_list
+            description: >
+                Our saved GIFs, the last used first. Saving a GIF again, importing
+                it again or sending it makes it the most recent.
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                maxItems: 1000
+                                items:
+                                    $ref: '#/components/schemas/SavedGif'
+
+    /users/me/gifs/{gif_id}:
+        get:
+            operationId: gif_get
+            description: >
+                The stored file of a saved GIF, served like an attachment.
+            parameters:
+              - $ref: '#/components/parameters/GifId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+        delete:
+            operationId: gif_delete
+            description: Forgets a saved GIF; messages that sent it keep their attachment.
+            parameters:
+              - $ref: '#/components/parameters/GifId'
+            responses:
+                '204':
+                    description: Deleted
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/gifs/{gif_id}/preview:
+        get:
+            operationId: gif_preview_get
+            description: The still of a saved GIF, as for an attachment.
+            parameters:
+              - $ref: '#/components/parameters/GifId'
+            responses:
+                '200':
+                    $ref: '#/components/responses/File'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: '#/components/responses/Slow'
+
+    /users/me/blocks:
+        get:
+            operationId: blocks_list
+            description: The users we block.
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+
+    /users/{user_id}/block:
+        put:
+            operationId: block_put
+            description: >
+                Neither of us can send the other a direct message from now on;
+                what was said stays readable. The other user is not told.
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            responses:
+                '204':
+                    description: Blocked, or already was.
+                '404':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: block_delete
+            parameters:
+              - $ref: '#/components/parameters/UserId'
+            responses:
+                '204':
+                    description: Not blocked by us any more.
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+
+    parameters:
+        ServerId:
+            name: server_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+        ChannelId:
+            name: channel_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+        UserId:
+            name: user_id
+            in: path
+            required: true
+            description: The other participant.
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/UserId'
+        MessageId:
+            name: message_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+        AttachmentId:
+            name: attachment_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/AttachmentId'
+        GifId:
+            name: gif_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/GifId'
+        Emoji:
+            name: emoji
+            in: path
+            required: true
+            description: The emoji itself, percent-encoded as UTF-8.
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ReactionEmoji'
+
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        Slow:
+            description: Over the rate; Retry-After says when to try again.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        Gif:
+            description: Saved
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/SavedGif'
+        GifsFull:
+            description: We already keep 1000 saved GIFs.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+        File:
+            description: Full file (200) or the requested byte range (206).
+            headers:
+                Cache-Control:
+                    schema:
+                        type: string
+                        enum:
+                          - private, no-store
+                Accept-Ranges:
+                    schema:
+                        type: string
+                        enum:
+                          - bytes
+                Content-Length:
+                    schema:
+                        type: integer
+                        minimum: 0
+                Content-Range:
+                    description: On a single-range 206, bytes start-end/size.
+                    schema:
+                        type: string
+            content:
+                application/octet-stream:
+                    schema:
+                        $ref: '#/components/schemas/Bytes'
+        RangeNotSatisfiable:
+            description: The requested byte range does not overlap the file.
+            headers:
+                Content-Range:
+                    description: bytes */size, with the full file size.
+                    schema:
+                        type: string
+            content:
+                text/plain:
+                    schema:
+                        type: string
+
+    schemas:
+        MessageLocation:
+            type: object
+            additionalProperties: false
+            description: Exactly one of a server_id/channel_id pair, a peer user_id (including ourselves), or a private group conversation_id. Forwarded messages become top-level posts.
+            properties:
+                server_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ServerId'
+                channel_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ChannelId'
+                user_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                conversation_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/ConversationId'
+        MessageForward:
+            type: object
+            additionalProperties: false
+            required: [source, destination, message_ids]
+            properties:
+                source:
+                    $ref: '#/components/schemas/MessageLocation'
+                destination:
+                    $ref: '#/components/schemas/MessageLocation'
+                message_ids:
+                    type: array
+                    minItems: 1
+                    maxItems: 50
+                    uniqueItems: true
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+        MessageForwardResult:
+            type: object
+            additionalProperties: false
+            required: [messages]
+            properties:
+                messages:
+                    type: array
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/Message'
+        MessageBrowse:
+            type: object
+            additionalProperties: false
+            description: Search or pinned messages, newest first. Around returns the target and older context; mutually exclusive with query/pinned/before.
+            properties:
+                thread_root_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: Channel thread to browse; omitted for top-level posts. Not allowed in DMs.
+                query:
+                    type: string
+                    maxLength: 256
+                pinned:
+                    type: boolean
+                around:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                before:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                limit:
+                    type: integer
+                    minimum: 1
+                    maximum: 50
+                    default: 50
+        MessagePin:
+            type: object
+            additionalProperties: false
+            required: [pinned]
+            properties:
+                pinned:
+                    type: boolean
+        TypingAction:
+            type: object
+            additionalProperties: false
+            required: [active]
+            properties:
+                thread_root_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: Channel thread where typing occurs; omitted for the channel. Not allowed in DMs.
+                active:
+                    type: boolean
+        MessageHistory:
+            type: object
+            additionalProperties: false
+            properties:
+                thread_root_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: Returns only this root's replies, newest first. Omitted for top-level posts. Not allowed in DMs.
+                before:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: Only older messages; omitted for the newest page.
+                limit:
+                    type: integer
+                    minimum: 1
+                    maximum: 50
+                    default: 50
+        MessagePage:
+            type: object
+            additionalProperties: false
+            required:
+              - messages
+              - has_more
+            properties:
+                messages:
+                    type: array
+                    description: Newest first.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/Message'
+                has_more:
+                    type: boolean
+                    description: Older messages exist beyond this page.
+        MessageCreate:
+            type: object
+            additionalProperties: false
+            description: Text, attachments or both.
+            required:
+              - content
+            properties:
+                thread_root_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: >
+                        Written top-level message in this channel. First
+                        reply starts its thread. Cannot be changed by an edit.
+                        Nested threads and DM threads are not allowed.
+                content:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageContent'
+                attachment_ids:
+                    type: array
+                    maxItems: 10
+                    uniqueItems: true
+                    description: Uploaded by us and not sent yet.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/AttachmentId'
+                reply_to_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: >
+                        An earlier message of the same timeline or conversation
+                        that this one answers; 422 when there is no such
+                        message there. A thread reply may also quote its root.
+                        Cannot be changed by an edit.
+                gif_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/GifId'
+                    description: >
+                        One of our saved GIFs, sent as one more attachment
+                        sharing its stored file; counts towards the ten and
+                        needs attach_files like any attachment. 404 when it is
+                        not ours.
+                reply_quote:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                    description: >
+                        Selected text from the written message identified by
+                        reply_to_id. Whitespace is normalized for comparison.
+                        The fragment is saved with the reply. An invalid
+                        fragment or a quote without reply_to_id returns 422.
+        MessageUpdate:
+            type: object
+            additionalProperties: false
+            required:
+              - content
+            properties:
+                content:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageContent'
+        ReadMarker:
+            type: object
+            additionalProperties: false
+            required:
+              - message_id
+            properties:
+                message_id:
+                    $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                thread_root_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/MessageId'
+                    description: A channel thread only; omitted for channel, direct and private conversation reads.
+        AttachmentUpload:
+            type: object
+            additionalProperties: false
+            required:
+              - file
+            properties:
+                file:
+                    type: string
+                    format: binary
+                    description: Anything; up to 50 MiB.
+        GifUpload:
+            type: object
+            additionalProperties: false
+            required:
+              - file
+            properties:
+                file:
+                    type: string
+                    format: binary
+                    description: A GIF or MP4, detected from the bytes; up to 50 MiB.
+        SavedGif:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - kind
+              - size
+            properties:
+                id:
+                    $ref: '../definitions/common.yaml#/components/schemas/GifId'
+                kind:
+                    type: string
+                    enum:
+                      - gif
+                      - animation
+                size:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                width:
+                    type: integer
+                    minimum: 1
+                    description: With height, present exactly when the GIF has a preview.
+                height:
+                    type: integer
+                    minimum: 1
+                attachment_id:
+                    allOf:
+                      - $ref: '../definitions/common.yaml#/components/schemas/AttachmentId'
+                    description: The attachment it was starred from; omitted for an upload or import.
+        Bytes:
+            type: string
+            format: binary

@@ -1,0 +1,67 @@
+info:
+  x-cpp-only: true
+  x-cpp-json: false
+  x-cpp-namespace: driscord::call
+  x-cpp-includes:
+  - api/gen/schemas.hpp
+components:
+  schemas:
+    Stream:
+      description: Publication and watch state of a participant stream.
+      type: string
+      enum:
+      - 'Off'
+      - Live
+      - Watched
+    ParticipantView:
+      description: Participant state published to the call controller.
+      type: object
+      required:
+      - key
+      - peer_id
+      - user
+      - voice
+      - stream
+      - camera
+      - self
+      - screen_paused
+      - camera_paused
+      - connection_quality
+      - viewers
+      properties:
+        key:
+          type: string
+        peer_id:
+          description: Current LiveKit participant SID, separate from the stable UI key.
+          type: string
+          default: ''
+        user:
+          x-cpp-type: handlers::User
+        voice:
+          x-cpp-type: handlers::VoiceMode
+          default: Active
+        stream:
+          $ref: '#/components/schemas/Stream'
+          default: 'Off'
+        camera: &id001
+          type: boolean
+          default: false
+        self: *id001
+        screen_paused:
+          type: boolean
+          default: false
+        camera_paused:
+          type: boolean
+          default: false
+        connection_quality:
+          x-cpp-type: int
+          default: -1
+        viewers:
+          description: Participant keys currently watching this screen stream.
+          type: array
+          items:
+            type: string
+    WatchRejectReason:
+      description: A screen subscription was refused or unavailable.
+      type: string
+      enum: [Capacity, NotStreaming, UnknownPeer]

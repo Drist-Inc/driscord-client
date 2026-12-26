@@ -1,0 +1,117 @@
+main { position: relative; }
+#rooms { position: absolute; inset: 0; z-index: 2; background: var(--base); }
+.rooms-space, .activity-panel { width: 100%; height: 100%; overflow: hidden; }
+
+.activity-picker {
+    width: min(460px, 100vw - 16px);
+    height: min(360px, 100dvh - 16px);
+    max-width: none;
+    max-height: none;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--base);
+    color: var(--normal);
+    padding: 0;
+    font-size: 14px;
+}
+.activity-picker[open] { display: grid; grid-template-rows: 56px minmax(0,1fr) 64px; }
+.activity-picker h2 { display: flex; align-items: center; padding: 0 24px; color: var(--strong); border-bottom: 1px solid var(--line); }
+.activity-content { display: flex; flex-direction: column; min-height: 0; padding: 16px 24px; gap: 12px; color: var(--muted); line-height: 1.28; overflow: hidden; }
+.activity-list { display: grid; gap: 8px; min-height: 0; overflow-y: auto; flex: 1 1 0; align-content: start; }
+.activity-entry { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px; background: var(--card); border-radius: 8px; }
+.activity-entry > div { flex: 1; min-width: 0; color: var(--strong); }
+.activity-entry > div > div, .activity-tools strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity-entry small, .activity-tools span { font-size: 12px; color: var(--muted); }
+.activity-empty { display:grid; place-items:center; min-height:100%; color:var(--muted); text-align:center; }
+.activity-empty[hidden] { display:none; }
+.activity-picker footer { justify-content: flex-end; background: var(--panel); margin: 0; border-radius: 0; padding: 12px 24px; }
+.activity-picker footer button { height: 40px; padding-inline: 16px; background: var(--neutral); color: var(--strong); }
+.activity-picker footer button:hover { background: var(--neutral-hover); }
+.activity-entry button, .activity-tools button { height: 32px; font-size: 13px; font-weight: 600; padding-block: 0; }
+.activity-tools > button:not(.icon):not(.danger) { background:var(--neutral); color:var(--strong); }
+.activity-tools > button:not(.icon):not(.danger):hover { background:var(--neutral-hover); }
+.activity-tools > .icon[aria-pressed="true"] { color:var(--red); }
+.activity-error { padding: 8px 16px; background: var(--red); color: white; font-size: 14px; line-height: 1.3; }
+.activity-status { display: flex; align-items: center; gap: 8px; }
+.activity-status.error { color:var(--red); }
+.activity-status.pending::before {
+    content: ""; display: block; flex:none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid currentColor;
+    border-top-color: transparent; animation: connecting 1s linear infinite;
+}
+@keyframes connecting { to { transform: rotate(360deg); } }
+.activity-panel { display: grid; grid-template-rows: auto auto minmax(0,1fr); }
+.activity-panel.docked { position:absolute; z-index:3; right:12px; bottom:12px; width:min(364px,100% - 24px); height:min(550px,100% - 24px); background:var(--base); border-radius:12px; box-shadow:0 0 0 1px var(--line); }
+.activity-panel.docked .activity-tools { gap:4px; padding:0 16px; flex-wrap:nowrap; }
+.activity-tools { min-height: var(--header-height); display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 14px; }
+.activity-tools strong { flex: 1; min-width: 0; color: var(--strong); }
+.activity-tools .danger { color: white; background: var(--red); }
+#activity-screen { grid-row:3; min-height:0; position:relative; overflow:hidden; }
+/* The toolbar and video badges belong below the activity, even while the call keeps running. */
+#call { isolation:isolate; }
+#rooms.activity-fullscreen { position:fixed; inset:0; z-index:100; }
+#rooms.activity-fullscreen .activity-panel.fullscreen { position:fixed; inset:0; width:100vw; height:100dvh; z-index:100; }
+#channels .voice-timer { font-variant-numeric:tabular-nums; color:var(--timer-text,var(--green)); font-size:12px; font-weight:400; }
+#channels .activity-chips { display: flex; flex-wrap: wrap; margin: 4px 8px 0 16px; gap: 4px; }
+:is(#channels,.space-conversation) .activity-chips:empty { display: none; }
+:is(#channels,.space-conversation) .activity-chips button { width: auto; height: 32px; font-size: var(--font-caption); color: var(--muted); gap: 4px; padding: 4px 6px; background: var(--card); border: 1px solid transparent; }
+:is(#channels,.space-conversation) .activity-chips button.activity-joined { border-color: var(--focus-ring); color:var(--normal); }
+:is(#channels,.space-conversation) .activity-chips button.activity-current { border-color: var(--brand); color:var(--strong); }
+:is(#channels,.space-conversation) .activity-chips svg { width: 14px; height: 14px; }
+:is(#channels,.space-conversation) .activity-chips button.activity-current svg { color: var(--brand); }
+:is(#channels,.space-conversation) .activity-chips button.activity-chip:disabled { opacity:1; cursor:default; }
+:is(#channels,.space-conversation) .activity-chips button:hover:not(:disabled) { background:var(--hover); }
+:is(#channels,.space-conversation) .activity-chips button:active:not(:disabled) { background:var(--selected); }
+.activity-tools [aria-pressed=true] { color:var(--red); }
+.activity-tooltip { position:fixed; display:grid; justify-items:start; gap:8px; z-index:100; padding:12px; pointer-events:none; width:min(280px,100vw - 16px);
+    border-radius:var(--control-radius); background:var(--floating); color:var(--strong); box-shadow:inset 0 0 0 1px var(--line); }
+.activity-tooltip strong { font-size:14px; line-height:17px; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.activity-tooltip strong:first-of-type { -webkit-line-clamp:2; }
+.activity-tooltip small { font-size:12px; line-height:14px; color:var(--muted); overflow-wrap:anywhere; }
+.activity-tooltip div { display:grid; place-items:center; width:100%; min-width:0; aspect-ratio:16/9; overflow:hidden; border-radius:8px; background:var(--base); font-size:12px; color:var(--muted); }
+.activity-tooltip img { width:100%; height:100%; min-height:0; object-fit:contain; }
+#channels .voice-roster:not(:empty) { padding:2px 8px 0 16px; }
+:is(#channels,.space-conversation) .voice-roster button {
+    height:32px; margin:0; gap:8px; padding:0 12px; font-size:var(--font-body); font-weight:400;
+    color:var(--normal); transition:color var(--anim-fast) var(--ease-standard),background-color var(--anim-fast) var(--ease-standard);
+}
+:is(#channels,.space-conversation) .voice-roster button:hover { color:var(--strong); background:var(--hover); }
+#channels button.joined + .voice-details .voice-roster button { color:var(--strong); }
+:is(#channels,.space-conversation) .voice-roster .avatar { width:24px; height:24px; font-size:11px; overflow:visible; }
+:is(#channels,.space-conversation) .voice-roster .voice-muted { color:var(--red); }
+:is(#channels,.space-conversation) .voice-roster .voice-activity { display:grid; place-items:center; flex:none; color:var(--muted); }
+body:not(.simple-appearance) :is(#channels,.space-conversation) .voice-roster .voice-member-new { animation:voice-member-enter var(--anim-normal) var(--ease-standard); }
+@keyframes voice-member-enter { from { opacity:0; } to { opacity:1; } }
+:is(#channels,.space-conversation) .voice-roster .avatar + span { flex: 1; text-align: left; }
+:is(#channels,.space-conversation) .voice-roster svg { width: 16px; height: 16px; }
+#channels .space-roster { padding-left:28px; }
+#channels .space-roster button {
+    display:flex; align-items:center; gap:4px; padding:0 4px; height:30px;
+    color:var(--faint); font-size:var(--font-caption); font-weight:400;
+}
+#channels .space-roster button:hover { background:var(--hover); }
+.space-roster button > span:first-child { flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; text-align:left; }
+.space-roster .avatar { width:20px; height:20px; font-size:10px; overflow:visible; }
+.space-roster .avatar + .avatar { margin-left:-8px; }
+.space-roster small { display:block; padding:0 4px 4px; color:var(--faint); font-size:var(--font-caption); }
+/* AvatarBox.qml draws the speaking indicator outside the avatar and its artwork. */
+:is(#channels,.space-conversation) .voice-roster .avatar::before, .space-roster .avatar::before {
+    content:""; position:absolute; inset:-2px; z-index:2; pointer-events:none; border-radius:50%;
+    border:2px solid var(--green); opacity:0; scale:.9;
+    transition:opacity var(--anim-normal) var(--ease-standard),scale var(--anim-normal) var(--ease-standard);
+}
+:is(#channels,.space-conversation) .voice-roster .speaking .avatar::before, .space-roster .avatar.speaking::before { opacity:1; scale:1; }
+.live-badge { border-radius: 4px; color: white; font-size: 10px; font-weight: 600; background: var(--red); padding: 1px 4px; }
+.activity-categories { display:flex; flex:none; flex-wrap:wrap; gap:4px; }
+.activity-category { height:32px; padding:4px 10px; background:transparent; color:var(--muted); font-size:13px; }
+.activity-category:hover { background:var(--hover); color:var(--strong); }
+.activity-category[aria-selected="true"] { background:var(--neutral); color:var(--strong); }
+.activity-entry .activity-star { width:32px; height:32px; flex:none; padding:4px; }
+.activity-entry .activity-star[aria-pressed="true"] { color:#e4b54a; }
+.activity-entry .activity-star svg { width:20px; height:20px; }
+.activity-entry-label { flex:1; min-width:0; color:var(--strong); }
+.activity-entry-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.activity-favorites-empty { display:grid; place-items:center; min-height:100%; padding:16px; color:var(--muted); text-align:center; }
+@media (max-width: 760px) {
+    .activity-tools { flex-wrap: wrap; padding: 8px; gap: 4px; }
+    .activity-tools strong { flex-basis: 50%; }
+}

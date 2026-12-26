@@ -1,0 +1,17 @@
+#pragma once
+
+namespace driscord {
+inline constexpr char kApiBaseUrl[] = "@DRISCORD_CLIENT_API_URL_VALUE@";
+inline constexpr char kUpdateBaseUrl[] = "@DRISCORD_CLIENT_UPDATE_URL_VALUE@";
+inline constexpr char kUpdateChannel[] = "@DRISCORD_CLIENT_UPDATE_CHANNEL@";
+inline constexpr char kClientEnvironment[] = "@DRISCORD_CLIENT_ENVIRONMENT@";
+inline constexpr char kUpdateProject[] = "@DRISCORD_CLIENT_PROJECT@";
+inline constexpr char kWindowsSetupProject[] = "@DRISCORD_CLIENT_WINDOWS_SETUP_PROJECT@";
+inline constexpr char kApplicationName[] = "@DRISCORD_CLIENT_APP_NAME@";
+inline constexpr char kOrganizationName[] = "@DRISCORD_CLIENT_ORGANIZATION@";
+inline constexpr char kStorageName[] = "@DRISCORD_CLIENT_STORAGE_NAME@";
+inline constexpr char kApplicationId[] = "@DRISCORD_CLIENT_APPLICATION_ID@";
+inline constexpr char kInviteScheme[] = "@DRISCORD_CLIENT_INVITE_SCHEME@";
+inline constexpr char kMacBundleName[] = "@DRISCORD_CLIENT_MAC_BUNDLE@";
+inline constexpr char kMacClientExecutable[] = "@DRISCORD_CLIENT_MAC_EXECUTABLE@";
+}

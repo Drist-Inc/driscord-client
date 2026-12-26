@@ -1,0 +1,71 @@
+include(FetchContent)
+
+set(DRISCORD_PROTOC "$ENV{DRISCORD_PROTOC}" CACHE FILEPATH "Host protoc 21.12 for cross builds")
+if(CMAKE_CROSSCOMPILING)
+    if(NOT DRISCORD_PROTOC)
+        message(FATAL_ERROR "Cross builds require -DDRISCORD_PROTOC=/absolute/path/to/host/protoc (21.12)")
+    endif()
+    execute_process(COMMAND "${DRISCORD_PROTOC}" --version
+        OUTPUT_VARIABLE _protoc_version OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _protoc_result ERROR_QUIET)
+    if(NOT _protoc_result EQUAL 0 OR NOT _protoc_version STREQUAL "libprotoc 3.21.12")
+        message(FATAL_ERROR "DRISCORD_PROTOC must be a runnable host protoc 21.12 (libprotoc 3.21.12)")
+    endif()
+endif()
+
+set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(protobuf_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(protobuf_BUILD_LIBPROTOC OFF CACHE BOOL "" FORCE)
+set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
+set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
+if(CMAKE_CROSSCOMPILING)
+    set(protobuf_BUILD_PROTOC_BINARIES OFF CACHE BOOL "" FORCE)
+else()
+    set(protobuf_BUILD_PROTOC_BINARIES ON CACHE BOOL "" FORCE)
+endif()
+driscord_fetch(protobuf 22fdaf641b31655d4b2297f9981fa5203b2866f8332d3c6333f6b0107bb320de
+    https://github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.tar.gz SYSTEM)
+driscord_fetch(livekit_protocol e0b7fec7ebbdc493633b1c759a18afdc951a92497afc8f0de07c19a25033d5a8
+    https://github.com/livekit/protocol/archive/refs/tags/v1.52.1.tar.gz SYSTEM)
+FetchContent_MakeAvailable(protobuf livekit_protocol)
+set_target_properties(libprotobuf PROPERTIES EXCLUDE_FROM_ALL TRUE)
+if(CMAKE_CROSSCOMPILING)
+    set(_livekit_protoc "${DRISCORD_PROTOC}")
+else()
+    set(_livekit_protoc protobuf::protoc)
+endif()
+
+set(_livekit_input "${CMAKE_CURRENT_BINARY_DIR}/livekit-proto")
+set(_livekit_output "${CMAKE_CURRENT_BINARY_DIR}/generated/livekit")
+set(_livekit_protos livekit_rtc.proto livekit_models.proto livekit_metrics.proto google/protobuf/timestamp.proto)
+foreach(_proto IN LISTS _livekit_protos)
+    if(_proto MATCHES "^google/")
+        set(_source "${protobuf_SOURCE_DIR}/src/${_proto}")
+    else()
+        set(_source "${livekit_protocol_SOURCE_DIR}/protobufs/${_proto}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
+    file(READ "${_source}" _content)
+    string(REPLACE "import \"logger/options.proto\";" "" _content "${_content}")
+    string(REGEX REPLACE "\\[[^]]*\\(logger\\.[^]]*\\]" "" _content "${_content}")
+    if(_content MATCHES "option optimize_for")
+        string(REGEX REPLACE "option optimize_for = [A-Z_]+;"
+            "option optimize_for = LITE_RUNTIME;" _content "${_content}")
+    else()
+        string(APPEND _content "\noption optimize_for = LITE_RUNTIME;\n")
+    endif()
+    file(CONFIGURE OUTPUT "${_livekit_input}/${_proto}" CONTENT "${_content}" @ONLY)
+    string(REPLACE ".proto" ".pb.cc" _cc "${_proto}")
+    string(REPLACE ".proto" ".pb.h" _h "${_proto}")
+    list(APPEND _livekit_sources "${_livekit_output}/${_cc}" "${_livekit_output}/${_h}")
+    list(APPEND _livekit_inputs "${_livekit_input}/${_proto}")
+endforeach()
+add_custom_command(OUTPUT ${_livekit_sources}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_livekit_output}"
+    COMMAND ${_livekit_protoc} --proto_path=${_livekit_input}
+        --cpp_out=${_livekit_output} ${_livekit_inputs}
+    DEPENDS ${_livekit_protoc} ${_livekit_inputs}
+    VERBATIM)
+add_library(driscord_livekit_protocol STATIC ${_livekit_sources})
+target_include_directories(driscord_livekit_protocol SYSTEM BEFORE PUBLIC "${_livekit_output}")
+target_link_libraries(driscord_livekit_protocol PUBLIC protobuf::libprotobuf-lite)

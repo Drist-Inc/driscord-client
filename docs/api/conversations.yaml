@@ -1,0 +1,394 @@
+openapi: 3.0.3
+info:
+    x-service: rest
+    title: driscord private conversations
+    description: Private group conversations and their messages.
+    version: '1.0'
+
+security:
+  - Bearer: []
+
+paths:
+    /users/me/conversations:
+        get:
+            operationId: conversations_list
+            x-retry-safe: true
+            responses:
+                '200':
+                    description: Private conversations visible to us.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PrivateConversations'
+        post:
+            operationId: conversations_create
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ConversationCreate'
+            responses:
+                '201':
+                    description: Created.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+        get:
+            operationId: conversation_get
+            x-retry-safe: true
+            responses:
+                '200':
+                    description: Conversation visible to us.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+                '404':
+                    $ref: '#/components/responses/Error'
+        patch:
+            operationId: conversation_update
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ConversationRename'
+            responses:
+                '200':
+                    description: Updated.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/members:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+        post:
+            operationId: conversation_members_add
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ConversationMembers'
+            responses:
+                '200':
+                    description: Members added.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '409':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/members/me:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+        delete:
+            operationId: conversation_leave
+            responses:
+                '204':
+                    description: Left the conversation.
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/messages/browse:
+        post:
+            operationId: conversation_messages_browse
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/MessageBrowse'
+            responses:
+                '200':
+                    description: Search results.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: 'messages.yaml#/components/schemas/MessagePage'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/messages/history:
+        post:
+            operationId: conversation_messages_history
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/MessageHistory'
+            responses:
+                '200':
+                    description: Newest messages first.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: 'messages.yaml#/components/schemas/MessagePage'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/messages:
+        post:
+            operationId: conversation_messages_create
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/MessageCreate'
+            responses:
+                '201':
+                    description: Created.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+                '429':
+                    $ref: 'messages.yaml#/components/responses/Slow'
+
+    /users/me/conversations/{conversation_id}/messages/{message_id}:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+          - $ref: 'messages.yaml#/components/parameters/MessageId'
+        patch:
+            operationId: conversation_message_update
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/MessageUpdate'
+            responses:
+                '200':
+                    description: Updated.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '../definitions/common.yaml#/components/schemas/Message'
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+                '422':
+                    $ref: '#/components/responses/Error'
+        delete:
+            operationId: conversation_message_delete
+            responses:
+                '204':
+                    description: Deleted.
+                '403':
+                    $ref: '#/components/responses/Error'
+                '404':
+                    $ref: '#/components/responses/Error'
+
+    /users/me/conversations/{conversation_id}/messages/{message_id}/pin:
+        put:
+            operationId: conversation_message_pin
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: 'messages.yaml#/components/parameters/MessageId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/MessagePin'
+            responses:
+                '204': {description: Updated.}
+                '404': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/typing:
+        put:
+            operationId: conversation_typing
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/TypingAction'
+            responses:
+                '204': {description: Updated.}
+                '404': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/read:
+        put:
+            operationId: conversation_read
+            x-retry-safe: true
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: 'messages.yaml#/components/schemas/ReadMarker'
+            responses:
+                '204': {description: Kept.}
+                '404': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/messages/{message_id}/reactions/{emoji}:
+        parameters:
+          - $ref: '#/components/parameters/ConversationId'
+          - $ref: 'messages.yaml#/components/parameters/MessageId'
+          - $ref: 'messages.yaml#/components/parameters/Emoji'
+        put:
+            operationId: conversation_message_reaction_put
+            x-retry-safe: true
+            responses:
+                '204': {description: Put.}
+                '404': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+                '429': {$ref: 'messages.yaml#/components/responses/Slow'}
+        delete:
+            operationId: conversation_message_reaction_delete
+            responses:
+                '204': {description: Removed.}
+                '404': {$ref: '#/components/responses/Error'}
+                '422': {$ref: '#/components/responses/Error'}
+                '429': {$ref: 'messages.yaml#/components/responses/Slow'}
+
+    /users/me/conversations/{conversation_id}/attachments/{attachment_id}:
+        get:
+            operationId: conversation_attachment_get
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: 'messages.yaml#/components/parameters/AttachmentId'
+            responses:
+                '200': {$ref: 'messages.yaml#/components/responses/File'}
+                '206': {$ref: 'messages.yaml#/components/responses/File'}
+                '404': {$ref: '#/components/responses/Error'}
+                '416': {$ref: 'messages.yaml#/components/responses/RangeNotSatisfiable'}
+
+    /users/me/conversations/{conversation_id}/attachments/{attachment_id}/preview:
+        get:
+            operationId: conversation_attachment_preview_get
+            description: Returns a reduced still or album cover, including a video first frame when available.
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: 'messages.yaml#/components/parameters/AttachmentId'
+            responses:
+                '200': {$ref: 'messages.yaml#/components/responses/File'}
+                '404': {$ref: '#/components/responses/Error'}
+
+    /users/me/conversations/{conversation_id}/attachments/{attachment_id}/gif:
+        post:
+            operationId: conversation_attachment_gif_create
+            parameters:
+              - $ref: '#/components/parameters/ConversationId'
+              - $ref: 'messages.yaml#/components/parameters/AttachmentId'
+            responses:
+                '200': {$ref: 'messages.yaml#/components/responses/Gif'}
+                '404': {$ref: '#/components/responses/Error'}
+                '409': {$ref: 'messages.yaml#/components/responses/GifsFull'}
+                '422': {$ref: '#/components/responses/Error'}
+
+components:
+    securitySchemes:
+        Bearer:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+    parameters:
+        ConversationId:
+            name: conversation_id
+            in: path
+            required: true
+            schema:
+                $ref: '../definitions/common.yaml#/components/schemas/ConversationId'
+    responses:
+        Error:
+            description: Refused.
+            content:
+                application/json:
+                    schema:
+                        $ref: '../definitions/common.yaml#/components/schemas/Error'
+    schemas:
+        ConversationCreate:
+            type: object
+            additionalProperties: false
+            required: [user_ids]
+            properties:
+                user_ids:
+                    type: array
+                    minItems: 1
+                    maxItems: 99
+                    uniqueItems: true
+                    description: Other participants; the caller is added automatically.
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/UserId'
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                    x-max-utf8-bytes: 400
+        ConversationRename:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+                name:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                    x-max-utf8-bytes: 400
+        ConversationMembers:
+            type: object
+            additionalProperties: false
+            required: [user_ids]
+            properties:
+                user_ids:
+                    type: array
+                    minItems: 1
+                    maxItems: 99
+                    uniqueItems: true
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/UserId'
+        PrivateConversations:
+            type: object
+            additionalProperties: false
+            required: [conversations]
+            properties:
+                conversations:
+                    type: array
+                    items:
+                        $ref: '../definitions/common.yaml#/components/schemas/PrivateConversation'
