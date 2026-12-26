@@ -107,6 +107,8 @@ namespace driscord::media::detail {
                 return backend_->native_input(probe_frame_input(buffer));
             }
 
+            bool accepts_nv12_input() const override { return true; }
+
             bool deliver_later(EncodedOutput output) override {
                 if (!output)
                     return backend_->deliver_later({});

@@ -841,7 +841,15 @@ namespace driscord::media::detail {
                 if (result != WEBRTC_VIDEO_CODEC_OK)
                     return result;
             }
-            if (!native && buffer->type() != webrtc::VideoFrameBuffer::Type::kI420) {
+            const bool direct_nv12 = !native && buffer->type() == webrtc::VideoFrameBuffer::Type::kNV12 &&
+                                     backend_->accepts_nv12_input() && [&] {
+                                         const auto* nv12 = buffer->GetNV12();
+                                         return nv12 && nv12->DataY() && nv12->DataUV() &&
+                                                nv12->width() == encode_width && nv12->height() == encode_height &&
+                                                nv12->StrideY() >= encode_width &&
+                                                nv12->StrideUV() >= ((encode_width + 1) / 2) * 2;
+                                     }();
+            if (!native && !direct_nv12 && buffer->type() != webrtc::VideoFrameBuffer::Type::kI420) {
                 webrtc::scoped_refptr<webrtc::I420BufferInterface> converted;
                 if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNV12) {
                     if (const auto* nv12 = buffer->GetNV12();
@@ -939,7 +947,8 @@ namespace driscord::media::detail {
             info.requested_resolution_alignment = 2;
             info.apply_alignment_to_all_simulcast_layers = true;
             info.scaling_settings = ScalingSettings::kOff;
-            info.preferred_pixel_formats = {webrtc::VideoFrameBuffer::Type::kI420};
+            info.preferred_pixel_formats = {webrtc::VideoFrameBuffer::Type::kNV12,
+                                            webrtc::VideoFrameBuffer::Type::kI420};
             return info;
         }
     } // namespace

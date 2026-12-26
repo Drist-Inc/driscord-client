@@ -1052,7 +1052,12 @@ namespace {
                         state_->cv.wait(lock, [&] { return state_->release_read; });
                     }
                 }
-                if (input.i420 && input.i420->y && input.i420->u && input.i420->v) {
+                if (input.nv12 && input.nv12->y && input.nv12->uv) {
+                    const bool ok = input.nv12->y[0] == 137 && input.nv12->uv[0] == 73 && input.nv12->uv[1] == 201;
+                    std::scoped_lock lock(state_->mutex);
+                    state_->pixels_valid = ok;
+                    state_->cv.notify_all();
+                } else if (input.i420 && input.i420->y && input.i420->u && input.i420->v) {
                     const bool ok = input.i420->y[0] == 137 && input.i420->u[0] == 73 && input.i420->v[0] == 201;
                     std::scoped_lock lock(state_->mutex);
                     state_->pixels_valid = ok;

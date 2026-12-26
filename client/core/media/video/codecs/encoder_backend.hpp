@@ -54,6 +54,7 @@ namespace driscord::media::detail {
     public:
         virtual ~EncoderBackend() = default;
         [[nodiscard]] virtual bool native_input(const webrtc::VideoFrameBuffer& buffer) const = 0;
+        [[nodiscard]] virtual bool accepts_nv12_input() const { return false; }
         [[nodiscard]] virtual bool deliver_later(EncodedOutput output) = 0;
         virtual std::expected<void, EncoderFault> open(const EncoderSettings& settings) = 0;
         virtual std::expected<EncodedFrame, EncoderFault>
