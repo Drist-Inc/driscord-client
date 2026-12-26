@@ -1071,8 +1071,8 @@ namespace rdp {
                 if (has_base_flag && base_dec && base_configured) {
                     decoded_base_w = decoded_base_h = 0;
                     EncodedImage base_img;
-                    std::vector<uint8_t> bcopy(p + kHtcHeaderSize, p + kHtcHeaderSize + base_bytes);
-                    base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(bcopy)));
+                    std::vector<uint8_t> base_copy(p + kHtcHeaderSize, p + kHtcHeaderSize + base_bytes);
+                    base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(base_copy)));
                     base_img.SetRtpTimestamp(image.RtpTimestamp());
                     base_img._encodedWidth = w;
                     base_img._encodedHeight = h;
