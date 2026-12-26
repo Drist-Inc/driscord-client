@@ -387,6 +387,10 @@ driscord_client_test(test_api_client
     LIBS Qt6::Network driscord_api_gen)
 target_include_directories(test_api_client PRIVATE ${CMAKE_SOURCE_DIR}/client)
 
+driscord_client_test(test_attachment_cache
+    SOURCES data/AttachmentCache.cpp
+    LIBS Qt6::Gui driscord_api driscord_sandboxed_image_decoder)
+
 driscord_client_test(test_attachment_player
     SOURCES api/ApiClient.cpp api/JsonDecoder.cpp api/ServerRoute.cpp media/AttachmentMediaPlayer.cpp storage/DocumentFiles.cpp
     LIBS ${DRISCORD_API_TEST_LIBS} Qt6::Multimedia Qt6::Qml)

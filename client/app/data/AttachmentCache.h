@@ -45,6 +45,8 @@ private:
     const Refetch m_refetch;
     const RefetchGif m_refetchGif;
     QTimer* m_trim;
+    bool m_trimming = false;
+    bool m_trimPending = false;
     QSet<QString> m_handed;
     QSet<QString> m_verifiedPosters;
 };

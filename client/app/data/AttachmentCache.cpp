@@ -10,8 +10,10 @@
 #include <QSaveFile>
 #include <QSize>
 #include <QThreadPool>
+#include <QTimeZone>
 #include <QTimer>
 #include <QUrl>
+#include <algorithm>
 #include <span>
 #include <utility>
 
@@ -50,12 +52,15 @@ namespace {
     }
 
     QStringList evict(const QString& dir, qint64 limit, const QSet<QString>& keep) {
-        const QFileInfoList files = QDir(dir).entryInfoList(QDir::Files, QDir::Time | QDir::Reversed);
+        auto files = QDir(dir).entryInfoList(QDir::Files, QDir::Unsorted);
         qint64 total = 0;
-        for (const auto& file : files) total += file.size();
+        for (const auto& file : std::as_const(files)) total += file.size();
         QStringList removed;
         if (total <= limit)
             return removed;
+        std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
+            return a.lastModified(QTimeZone::UTC) < b.lastModified(QTimeZone::UTC);
+        });
         const qint64 target = limit / 10 * 9;
         const auto fresh = QDateTime::currentDateTime().addMSecs(-message_config::kTransferIdleTimeoutMs);
         for (const auto& file : files) {
@@ -187,17 +192,27 @@ void AttachmentCache::forgetShown() { m_handed.clear(); }
 void AttachmentCache::trimSoon() { m_trim->start(); }
 
 void AttachmentCache::trim() {
+    m_trim->stop();
+    if (m_trimming) {
+        m_trimPending = true;
+        return;
+    }
+    m_trimming = true;
     QThreadPool::globalInstance()->start(
         [self = QPointer<AttachmentCache>(this), dir = m_dir, limit = m_limit, keep = m_handed] {
             const QStringList removed = evict(dir, limit, keep);
-            if (removed.isEmpty())
-                return;
             if (auto* app = QCoreApplication::instance())
                 QMetaObject::invokeMethod(
                     app,
                     [self, removed] {
-                        if (self)
-                            self->evicted(removed);
+                        if (!self)
+                            return;
+                        self->evicted(removed);
+                        if (!self)
+                            return;
+                        self->m_trimming = false;
+                        if (std::exchange(self->m_trimPending, false))
+                            self->trimSoon();
                     },
                     Qt::QueuedConnection);
         });
@@ -205,6 +220,7 @@ void AttachmentCache::trim() {
 
 void AttachmentCache::stop() {
     m_trim->stop();
+    m_trimPending = false;
     m_handed.clear();
     m_verifiedPosters.clear();
 }
