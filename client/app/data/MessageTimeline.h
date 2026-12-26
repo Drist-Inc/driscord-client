@@ -73,12 +73,10 @@ private:
         handlers::Message source;
         QVariantMap row;
         QDateTime time;
-        std::uint64_t lastUsed = 0;
         bool manage = false;
         bool writable = false;
     };
 
-    void evictOldestProjections();
     QString handOut(const Core& core, handlers::AttachmentId attachment, bool preview) const;
     QString plainText(const std::string& content) const;
     QVariantList buildRows(const Core& core);
@@ -93,11 +91,12 @@ private:
     RecordModel* m_model;
     QHash<qint64, QString> m_roleColors;
     QVariantList m_rows;
+    QMultiHash<qint64, int> m_attachmentRows;
     QHash<qint64, Projection> m_projections;
-    std::uint64_t m_projectionSerial = 0;
     std::int64_t m_lastReadBeforeOpen = 0;
     QSet<qint64> m_lastUnreadThreads;
-    QString m_projectionDay;
+    QDate m_projectionDay;
+    QByteArray m_projectionZone;
     bool m_projecting = false;
     bool m_dirty = false;
     bool m_clearPending = false;

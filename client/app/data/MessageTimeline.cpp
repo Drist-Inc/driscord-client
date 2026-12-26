@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QPointer>
 #include <QStringList>
+#include <QTimeZone>
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,8 @@ namespace {
     namespace gifs = driscord::gifs;
 
     constexpr qint64 kGroupSeconds = 7 * 60;
+    constexpr auto kProjectionBudget = message_config::kCachedConversations * message_config::kCachedMessages;
+    constexpr auto kActiveWindow = 2 * kProjectionBudget;
     constexpr qint64 kMegabyte = 1024 * 1024;
 
     QString trMsg(const char* source, const char* disambiguation = nullptr, int n = -1) {
@@ -218,10 +221,6 @@ namespace {
 
     QString dayText(QDate day) { return day.isValid() ? QLocale().toString(day, trMsg("MMMM d, yyyy")) : QString(); }
 
-    bool hasAttachment(const handlers::Message& message, handlers::AttachmentId attachment) {
-        return std::ranges::find(message.attachments, attachment, &handlers::Attachment::id) !=
-               message.attachments.end();
-    }
 } // namespace
 
 MessageTimeline::MessageTimeline(handlers::UserId self,
@@ -306,8 +305,9 @@ void MessageTimeline::trimCache(const Core& core) {
 
     QSet<qint64> activeIds;
     const auto& committed = core.messages();
-    activeIds.reserve(static_cast<qsizetype>(committed.size()));
-    for (const auto& message : committed) activeIds.insert(message.id.value);
+    const auto keep = std::min(kActiveWindow, committed.size());
+    activeIds.reserve(static_cast<qsizetype>(keep));
+    for (std::size_t i = 0; i < keep; ++i) activeIds.insert(committed[i].id.value);
 
     for (auto it = m_projections.begin(); it != m_projections.end();) {
         if (!activeIds.contains(it.key()))
@@ -315,22 +315,8 @@ void MessageTimeline::trimCache(const Core& core) {
         else
             ++it;
     }
-}
-
-void MessageTimeline::evictOldestProjections() {
-    constexpr qsizetype kMaxProjections =
-        static_cast<qsizetype>(message_config::kCachedConversations * message_config::kCachedMessages);
-    if (m_projections.size() < kMaxProjections)
-        return;
-
-    std::vector<std::pair<std::uint64_t, qint64>> order;
-    order.reserve(static_cast<std::size_t>(m_projections.size()));
-    for (auto it = m_projections.cbegin(); it != m_projections.cend(); ++it) order.emplace_back(it->lastUsed, it.key());
-
-    const std::size_t toEvict = std::max<std::size_t>(1, order.size() / 4);
-    auto cut = order.begin() + static_cast<std::ptrdiff_t>(toEvict);
-    std::nth_element(order.begin(), cut, order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto it = order.begin(); it != cut; ++it) m_projections.remove(it->second);
+    if (m_projections.capacity() > 2 * m_projections.size())
+        m_projections.squeeze();
 }
 
 bool MessageTimeline::needsRefreshForReads(const Core& core) const {
@@ -376,6 +362,7 @@ bool MessageTimeline::invalidateUser(handlers::UserId userId, bool checkMentions
 void MessageTimeline::resetWithoutNotify() {
     m_projections.clear();
     m_rows.clear();
+    m_attachmentRows.clear();
     m_lastReadBeforeOpen = 0;
     m_lastUnreadThreads.clear();
     m_dirty = false;
@@ -385,6 +372,7 @@ void MessageTimeline::resetWithoutNotify() {
 void MessageTimeline::clear() {
     m_projections.clear();
     m_rows.clear();
+    m_attachmentRows.clear();
     m_lastReadBeforeOpen = 0;
     m_lastUnreadThreads.clear();
     if (m_projecting) {
@@ -480,7 +468,8 @@ QVariantList MessageTimeline::attachments(const Core& core, const handlers::Mess
             {"artist", attachment.artist ? text(*attachment.artist) : QString()},
             {"preview", handOut(core, attachment.id, true)},
             {"source", handOut(core, attachment.id, false)},
-            {"progress", progress ? *progress : -1.0},
+            // The UI displays whole percentages. Keep terminal states synchronous.
+            {"progress", progress ? qRound(*progress * 100) / 100.0 : -1.0},
         });
     }
     return records;
@@ -660,9 +649,10 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
     const auto [inChannel, manage] = m_channelState();
     const bool writable = core.live() && !core.restored();
     const QDate today = QDate::currentDate();
-    const auto dayKey = today.toString(Qt::ISODate);
-    if (m_projectionDay != dayKey) {
-        m_projectionDay = dayKey;
+    const auto zone = QTimeZone::systemTimeZoneId();
+    if (m_projectionDay != today || m_projectionZone != zone) {
+        m_projectionDay = today;
+        m_projectionZone = zone;
         m_projections.clear();
     }
     const auto origin = m_origin();
@@ -713,8 +703,10 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
 
     QVariantList rows;
     rows.reserve(static_cast<qsizetype>(totalCount));
+    m_attachmentRows.clear();
     for (std::size_t at = 0; at < totalCount; ++at) {
         const auto& message = messageAt(at);
+        for (const auto& file : message.attachments) m_attachmentRows.insert(file.id.value, static_cast<int>(at));
         const bool pending = message.id.value == 0;
         const auto& time = times[at];
         const bool oldest = at + 1 == totalCount;
@@ -733,7 +725,6 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         const auto projected = m_projections.find(message.id.value);
         if (!pending && projected != m_projections.end() && projected->manage == manage &&
             projected->writable == writable && projected->source == message) {
-            projected->lastUsed = ++m_projectionSerial;
             auto row = projected->row;
             const auto day = newDay ? dayText(time.date()) : QString();
             const auto roleColor = inChannel ? m_roleColors.value(message.author_id.value) : QString();
@@ -755,9 +746,10 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             }
             if (!message.attachments.empty()) {
                 auto refreshedAttachments = attachments(core, message);
-                row.insert(QStringLiteral("attachments"), refreshedAttachments);
-                projected->row.insert(QStringLiteral("attachments"), std::move(refreshedAttachments));
+                if (row.value(QStringLiteral("attachments")).toList() != refreshedAttachments)
+                    row.insert(QStringLiteral("attachments"), std::move(refreshedAttachments));
             }
+            projected->row = row;
             rows.append(std::move(row));
             continue;
         }
@@ -833,20 +825,23 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             {"threadReplyCount", static_cast<qlonglong>(message.thread_reply_count.value_or(0))},
             {"threadUnread", threadUnread},
         });
-        if (!pending) {
-            evictOldestProjections();
+        if (!pending && at - pendingCount < kActiveWindow) {
             m_projections.insert(message.id.value,
                                  Projection{
                                      .source = message,
                                      .row = row,
                                      .time = time,
-                                     .lastUsed = ++m_projectionSerial,
                                      .manage = manage,
                                      .writable = writable,
                                  });
         }
         rows.append(std::move(row));
     }
+    // Never evict active rows mid-pass. An older page would otherwise evict
+    // the very next rows to be visited, invalidating the entire projection.
+    const auto capacity = std::clamp(committed.size(), kProjectionBudget, kActiveWindow);
+    if (static_cast<std::size_t>(m_projections.size()) > capacity)
+        trimCache(core);
     return rows;
 }
 
@@ -864,6 +859,7 @@ void MessageTimeline::refresh(const Core& core) {
             m_clearPending = false;
             m_projections.clear();
             m_rows.clear();
+            m_attachmentRows.clear();
             m_model->setRecords({});
             if (!alive)
                 return;
@@ -871,8 +867,8 @@ void MessageTimeline::refresh(const Core& core) {
                 break;
             continue;
         }
-        m_rows = buildRows(core);
-        m_model->setRecords(m_rows);
+        auto previous = std::exchange(m_rows, buildRows(core));
+        m_model->setRecords(m_rows, &previous);
         if (!alive)
             return;
         if (!m_dirty)
@@ -882,14 +878,6 @@ void MessageTimeline::refresh(const Core& core) {
 }
 
 void MessageTimeline::refreshAttachment(const Core& core, handlers::AttachmentId attachment) {
-    // Invalidate affected cached projections before either incremental or full refresh.
-    for (auto it = m_projections.begin(); it != m_projections.end();) {
-        if (hasAttachment(it->source, attachment))
-            it = m_projections.erase(it);
-        else
-            ++it;
-    }
-
     if (m_projecting) {
         m_dirty = true;
         return;
@@ -904,44 +892,38 @@ void MessageTimeline::refreshAttachment(const Core& core, handlers::AttachmentId
         return;
     }
 
-    QList<std::pair<QVariant, QVariantMap>> updates;
-    bool mismatch = false;
-    const auto applyRow = [&](int rowIndex, const handlers::Message& message) {
-        if (rowIndex < 0 || rowIndex >= m_rows.size()) {
-            mismatch = true;
-            return;
-        }
-        auto row = m_rows[rowIndex].toMap();
+    QList<std::pair<int, QVariantList>> updates;
+    const auto [first, last] = std::as_const(m_attachmentRows).equal_range(attachment.value);
+    for (auto it = first; it != last; ++it) {
+        const auto index = it.value();
+        const auto& message =
+            pending && index == 0 ? *pending : committed[static_cast<std::size_t>(index) - pendingCount];
+        const auto row = m_rows.at(index).toMap();
         if (row.value(QStringLiteral("id")).toLongLong() != message.id.value) {
-            mismatch = true;
+            refresh(core);
             return;
         }
-        row.insert(QStringLiteral("attachments"), attachments(core, message));
-        m_rows[rowIndex] = row;
-        updates.append({row.value(QStringLiteral("id")), std::move(row)});
-    };
 
-    if (pending && hasAttachment(*pending, attachment))
-        applyRow(0, *pending);
-    for (const auto& message : committed) {
-        if (!hasAttachment(message, attachment))
-            continue;
-        applyRow(indexOfId(message.id.value), message);
-        if (mismatch)
-            break;
-    }
-
-    if (mismatch) {
-        refresh(core);
-        return;
+        auto files = attachments(core, message);
+        if (row.value(QStringLiteral("attachments")).toList() != files)
+            updates.append({index, std::move(files)});
     }
     if (updates.isEmpty())
         return;
 
     m_projecting = true;
     const QPointer<RecordModel> alive(m_model);
-    for (const auto& [id, row] : std::as_const(updates)) {
-        m_model->updateRow(id, row);
+    for (const auto& [index, files] : std::as_const(updates)) {
+        // Keep the snapshot aligned with the model even when a signal
+        // interrupts this batch and schedules a full refresh.
+        auto row = m_rows.at(index).toMap();
+        const auto id = row.value(QStringLiteral("id"));
+        row.insert(QStringLiteral("attachments"), files);
+        m_rows[index] = row;
+        auto cached = m_projections.find(id.toLongLong());
+        if (cached != m_projections.end())
+            cached->row = row;
+        m_model->updateField(id, QStringLiteral("attachments"), files);
         if (!alive)
             return;
         if (m_dirty || m_clearPending)

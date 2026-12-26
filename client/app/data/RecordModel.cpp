@@ -244,7 +244,7 @@ bool RecordModel::drainPending() {
     return anyChanged;
 }
 
-bool RecordModel::setRecords(const QVariantList& records) {
+bool RecordModel::setRecords(const QVariantList& records, const QVariantList* previous) {
     if (m_updating) {
         const bool changed = !matchesCurrent(records);
         m_pendingRecords = records;
@@ -254,7 +254,7 @@ bool RecordModel::setRecords(const QVariantList& records) {
 
     m_updating = true;
     const QPointer<RecordModel> alive(this);
-    bool anyChanged = applyRecords(records);
+    bool anyChanged = applyRecords(records, previous);
     if (!alive)
         return anyChanged;
     const bool drained = drainPending();
@@ -362,7 +362,7 @@ bool RecordModel::applyFieldUpdate(const QVariant& id, const QString& key, const
     return true;
 }
 
-bool RecordModel::applyRecords(const QVariantList& records) {
+bool RecordModel::applyRecords(const QVariantList& records, const QVariantList* previous) {
     QList<Row> target;
     QHash<qint64, int> targetIntIndex;
     QHash<QString, int> targetStrIndex;
@@ -372,8 +372,16 @@ bool RecordModel::applyRecords(const QVariantList& records) {
     bool targetUniqueStr = true;
     target.reserve(records.size());
 
+    // A paged timeline keeps its previous maps. Reuse shared role vectors
+    // for the unchanged prefix (older page) or suffix (incoming message).
+    const bool reuse = previous && previous->size() == m_rows.size();
+    const auto delta = records.size() - m_rows.size();
     for (int i = 0; i < records.size(); ++i) {
-        Row row = makeRow(records.at(i).toMap());
+        const auto record = records.at(i).toMap();
+        const auto shared = [&](qsizetype index) {
+            return reuse && index >= 0 && index < previous->size() && record.isSharedWith(previous->at(index).toMap());
+        };
+        Row row = shared(i) ? m_rows.at(i) : delta && shared(i - delta) ? m_rows.at(i - delta) : makeRow(record);
         const QVariant& id = row.id;
         allIntegerIds = allIntegerIds && integerId(id);
         allStringIds = allStringIds && id.metaType().id() == QMetaType::QString;

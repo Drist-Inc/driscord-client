@@ -4,6 +4,7 @@
 #include "data/Directory.h"
 #include "data/Emoji.h"
 #include "data/GifSearch.h"
+#include "data/MessageTimeline.h"
 #include "data/Messages.h"
 #include "data/RecordModel.h"
 #include "data/UserDirectory.h"
@@ -18,6 +19,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -143,6 +145,70 @@ namespace {
         QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-60LL * minutesAgo),
                                  QFileDevice::FileModificationTime));
     }
+
+    // Serve real history responses without network or UI timing in the projection measurements.
+    struct TimelineApi final : driscord::api::Client {
+        Done history;
+        std::vector<driscord::api::SendOptions> downloads;
+
+        void send(const driscord::api::Request& request, Done done) override { send(request, std::move(done), {}); }
+        void send(const driscord::api::Request& request, Done done, driscord::api::SendOptions options) override {
+            if (request.path.ends_with("/messages/history"))
+                history = std::move(done);
+            else if (options.progress)
+                downloads.push_back(std::move(options));
+        }
+    };
+
+    struct Timeline {
+        TimelineApi api;
+        QObject owner;
+        QTemporaryDir directory;
+        AttachmentCache cache{directory.path(), 1024, {}, {}};
+        int lookups = 0;
+        MessageTimeline view{handlers::UserId{42},
+                             &cache,
+                             [this](handlers::UserId) {
+                                 ++lookups;
+                                 return QVariantMap{{"displayName", QStringLiteral("Ada")}};
+                             },
+                             [] { return std::vector<handlers::User>{}; },
+                             [] { return std::span<const handlers::ServerRole>{}; },
+                             [] { return std::pair{true, false}; },
+                             [] { return std::string{}; },
+                             &owner};
+        using Core = MessageTimeline::Core;
+        Core::Ports ports() {
+            Core::Ports result{};
+            result.cache_path = [](handlers::AttachmentId id, bool) { return std::to_string(id.value); };
+            result.cached = [](const std::string&) { return false; };
+            return result;
+        }
+        Core::Listener listener() {
+            Core::Listener result{};
+            result.file = [this](handlers::AttachmentId id, bool) { view.refreshAttachment(core, id); };
+            return result;
+        }
+        Core core{handlers::UserId{42}, handlers::RestApi{api}, ports(), listener()};
+
+        Timeline() { core.open_channel(handlers::ServerId{1}, handlers::ChannelId{kGeneral}); }
+
+        void load(int count, int attachments = 0) {
+            if (!core.messages().empty())
+                core.older();
+            QVERIFY(api.history);
+            handlers::MessagePage page{.messages = {}, .has_more = true};
+            const auto time = stamp(0, 10, 0);
+            const auto first = core.messages().empty() ? 20000 : core.messages().back().id.value - 1;
+            for (int i = 0; i < count; ++i) {
+                auto row = message(first - i, 7, "hello", time);
+                if (i < attachments)
+                    row.attachments.push_back(attachment(i + 1, handlers::AttachmentKind::File, "note.txt", 1000));
+                page.messages.push_back(std::move(row));
+            }
+            std::exchange(api.history, {})({.status = 200, .body = driscord::api::write(page)});
+        }
+    };
 
     struct Chat : SessionHarness {
         Chat() {
@@ -289,6 +355,124 @@ class TestMessages : public QObject {
     Q_OBJECT
 
 private slots:
+    void olderPagesPreserveTheAnchorAndOnlyProjectNewAuthors() {
+        Timeline t;
+        auto* model = t.view.model();
+        const int rows = qEnvironmentVariableIntValue("DRISCORD_TIMELINE_ROWS");
+        const int target = rows ? rows : 6500;
+        const int initial = rows ? target - 50 : 50;
+        t.load(initial);
+        t.view.refresh(t.core);
+        QPersistentModelIndex anchor(model->index(12));
+        for (int count = initial + 50; count <= target; count += 50) {
+            t.load(50);
+            t.lookups = 0;
+            QElapsedTimer timer;
+            timer.start();
+            t.view.refresh(t.core);
+            const auto elapsed = timer.nsecsElapsed();
+            const auto authors = t.lookups;
+            QCOMPARE(model->count(), count);
+            QVERIFY(model->get(count - 51).value("grouped").toBool());
+            QVERIFY(!model->get(count - 1).value("grouped").toBool());
+            QCOMPARE(model->get(anchor.row()).value("id").toLongLong(), 19988LL);
+            if (count == target) {
+                auto changed = t.core.messages()[10];
+                changed.reactions = std::vector{handlers::Reaction{.emoji = "👍", .user_ids = {handlers::UserId{42}}}};
+                t.core.received(changed);
+                timer.restart();
+                t.view.refresh(t.core);
+                const auto reaction = timer.nsecsElapsed();
+                QCOMPARE(rowOf(model, 19990LL).value("reactions").toList().size(), 1);
+                t.core.received(message(20001, 7, "new", stamp(0, 10, 1)));
+                timer.restart();
+                t.view.refresh(t.core);
+                const auto incoming = timer.nsecsElapsed();
+                QCOMPARE(model->get(0).value("id").toLongLong(), 20001LL);
+                QCOMPARE(model->get(anchor.row()).value("id").toLongLong(), 19988LL);
+                qInfo() << "TIMELINE_NS" << count << authors << elapsed << reaction << incoming;
+            }
+            QCOMPARE(authors, 50);
+        }
+    }
+
+    void longHistoryKeepsRecentProjectionsWhenTheWindowShifts() {
+        Timeline t;
+        t.load(13000);
+        t.view.refresh(t.core);
+        auto* model = t.view.model();
+        QPersistentModelIndex anchor(model->index(12));
+        t.core.received(message(20001, 7, "new", stamp(0, 10, 1)));
+        t.view.refresh(t.core);
+        t.lookups = 0;
+        t.view.refresh(t.core);
+        // Keep 12,800 projections. Rebuild only the older, uncached tail.
+        QCOMPARE(t.lookups, 201);
+        QCOMPARE(model->get(anchor.row()).value("id").toLongLong(), 19988LL);
+        auto older = t.core.messages().back();
+        older.content = "edited";
+        t.core.received(older);
+        t.view.refresh(t.core);
+        QCOMPARE(model->get(13000).value("text").toString(), QStringLiteral("edited"));
+    }
+
+    void downloadProgressOnlyUpdatesVisibleAttachments() {
+        Timeline t;
+        const int count = qEnvironmentVariableIntValue("DRISCORD_TIMELINE_ROWS");
+        t.load(count ? count : 5, count ? 1000 : 2);
+        auto shared = t.core.messages().back();
+        shared.attachments = t.core.messages().front().attachments;
+        t.core.received(shared);
+        t.view.refresh(t.core);
+        auto* model = t.view.model();
+        const auto repeatedId = shared.id.value;
+        const handlers::AttachmentId first{1};
+        const handlers::AttachmentId second{2};
+        t.core.fetch(first, false);
+        t.core.fetch(second, false);
+        QCOMPARE(t.api.downloads.size(), 2U);
+        int changes = 0;
+        connect(model, &RecordModel::dataChanged, model, [&](const QModelIndex&, const QModelIndex&) { ++changes; });
+        QElapsedTimer timer;
+        timer.start();
+        for (int step = 1; step <= 500; ++step) t.api.downloads.front().progress(step, 1000);
+        const auto elapsed = timer.nsecsElapsed();
+        const auto notifications = changes;
+        if (count)
+            qInfo() << "TIMELINE_PROGRESS_NS" << count << notifications << elapsed;
+        const auto progress = [&](qlonglong id, qlonglong file) {
+            return attachmentOf(model, id, file).value("progress").toDouble();
+        };
+        QCOMPARE(qRound(progress(20000, 1) * 100), 50);
+        QCOMPARE(qRound(progress(repeatedId, 1) * 100), 50);
+        QCOMPARE(progress(19999, 2), 0.0);
+
+        // A second download can trigger a full refresh in the middle of
+        // notifying both rows that refer to the first file.
+        connect(
+            model,
+            &RecordModel::dataChanged,
+            model,
+            [&] { t.api.downloads.back().progress(250, 1000); },
+            Qt::SingleShotConnection);
+        t.api.downloads.front().progress(600, 1000);
+        QCOMPARE(progress(20000, 1), 0.60);
+        QCOMPARE(progress(repeatedId, 1), 0.60);
+        QCOMPARE(progress(19999, 2), 0.25);
+        t.core.deleted(shared.id);
+        t.view.refresh(t.core);
+        t.api.downloads.back().progress(750, 1000);
+        QCOMPARE(progress(19999, 2), 0.75);
+        t.core.cancel(first, false);
+        QCOMPARE(progress(20000, 1), -1.0);
+        t.core.close();
+        t.view.refresh(t.core);
+        t.core.cancel(second, false);
+        QCOMPARE(model->count(), 0);
+        // Intermediate progress is displayed as a rounded percentage in QML.
+        QVERIFY(notifications <= 100);
+    }
+
     void videoPostersSurviveReopeningTheCache() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
