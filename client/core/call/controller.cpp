@@ -411,8 +411,11 @@ namespace driscord::call {
     }
 
     void CallController::Impl::on_connected(std::optional<int64_t> room_elapsed_ms) {
-        if (room_elapsed_ms)
-            call_->room_started_at_ms = system_now_ms() - *room_elapsed_ms;
+        if (room_elapsed_ms) {
+            const auto candidate = system_now_ms() - *room_elapsed_ms;
+            if (!call_->room_started_at_ms || candidate < *call_->room_started_at_ms)
+                call_->room_started_at_ms = candidate;
+        }
         call_->policy.connected();
     }
 

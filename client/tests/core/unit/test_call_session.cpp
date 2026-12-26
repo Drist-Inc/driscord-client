@@ -5532,4 +5532,144 @@ namespace {
         controller.leave(call2);
         controller.shutdown();
     }
+
+    TEST(CallControllerTest, MigrationHandoffToNewRoomPreservesRoomStartedAtMs) {
+        std::mutex ports_mutex;
+        std::vector<std::shared_ptr<PortState>> ports;
+        std::mutex state_mutex;
+        std::vector<std::pair<call::Phase, std::optional<int64_t>>> states;
+        std::atomic<uint64_t> token_req{0};
+        std::atomic<call::CallId> token_call{0};
+
+        call::CallController controller(
+            [&](media::WebRtcRuntime&, media::LiveKitPort::Callbacks cb) {
+                auto state = std::make_shared<PortState>();
+                state->callbacks = std::move(cb);
+                std::scoped_lock lock(ports_mutex);
+                ports.push_back(state);
+                return std::make_unique<Port>(std::move(state));
+            },
+            call::CallController::Callbacks{
+                .on_state_changed =
+                    [&](call::CallId,
+                        call::Phase phase,
+                        handlers::ServerId,
+                        handlers::ChannelId,
+                        std::optional<int64_t> started_at_ms) {
+                        std::scoped_lock lock(state_mutex);
+                        states.emplace_back(std::move(phase), started_at_ms);
+                    },
+                .on_token_needed =
+                    [&](call::CallId call, uint64_t req, api::Freshness) {
+                        token_call = call;
+                        token_req = req;
+                    },
+            });
+
+        const auto call_id = controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
+        ASSERT_TRUE(test_util::wait_until([&] { return token_call.load() == call_id && token_req.load() == 1; }, 3s));
+        controller.provide_token(call_id, 1, handlers::LiveKitToken{.url = "ws://old-region", .token = "t1"});
+
+        std::shared_ptr<PortState> old_port;
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(ports_mutex);
+                for (const auto& p : ports) {
+                    if (p->saw("ws://old-region")) {
+                        old_port = p;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            3s));
+
+        const auto now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        livekit::JoinResponse old_join;
+        old_join.mutable_room()->set_sid("RM_old");
+        old_join.mutable_participant()->set_identity("1");
+        old_join.mutable_participant()->set_sid("PA_old");
+        old_join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
+        old_join.mutable_participant()->set_joined_at_ms(now_ms - 120'000);
+        old_port->complete_join(old_join);
+
+        std::optional<int64_t> initial_started;
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(state_mutex);
+                for (const auto& [phase, started] : states) {
+                    if (std::holds_alternative<call::Connected>(phase) && started) {
+                        initial_started = started;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            3s));
+        ASSERT_TRUE(initial_started);
+
+        // Trigger make-before-break region migration.
+        livekit::LeaveRequest migration_leave;
+        migration_leave.set_reason(livekit::MIGRATION);
+        migration_leave.set_action(livekit::LeaveRequest::RECONNECT);
+        old_port->callbacks.on_leave(migration_leave);
+
+        ASSERT_TRUE(test_util::wait_until([&] { return token_req.load() == 2; }, 3s));
+        controller.provide_token(call_id, 2, handlers::LiveKitToken{.url = "ws://new-region", .token = "t2"});
+
+        std::shared_ptr<PortState> new_port;
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(ports_mutex);
+                for (const auto& p : ports) {
+                    if (p->saw("ws://new-region")) {
+                        new_port = p;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            3s));
+
+        // The new region room was just created (joined_at_ms == now), so room_elapsed_ms ~ 0.
+        const auto handoff_now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        livekit::JoinResponse new_join;
+        new_join.mutable_room()->set_sid("RM_new");
+        new_join.mutable_participant()->set_identity("1");
+        new_join.mutable_participant()->set_sid("PA_new");
+        new_join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
+        new_join.mutable_participant()->set_joined_at_ms(handoff_now_ms);
+        new_port->callbacks.on_joined(new_join);
+        new_port->microphone_negotiated();
+
+        // Wait until old_port is disconnected after handoff completes.
+        ASSERT_TRUE(test_util::wait_until([&] { return old_port->saw("disconnect"); }, 3s));
+
+        // Verify the call stayed Connected (never dropped to Reconnecting) and kept the original start timestamp.
+        controller.leave(call_id);
+        std::optional<int64_t> ended_started;
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                std::scoped_lock lock(state_mutex);
+                for (const auto& [phase, started] : states) {
+                    if (std::holds_alternative<call::Ended>(phase)) {
+                        ended_started = started;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            3s));
+        {
+            std::scoped_lock lock(state_mutex);
+            for (const auto& [phase, _] : states)
+                EXPECT_FALSE(std::holds_alternative<call::Reconnecting>(phase));
+        }
+        EXPECT_EQ(ended_started, initial_started);
+        controller.shutdown();
+    }
 } // namespace
