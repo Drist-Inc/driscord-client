@@ -9,12 +9,44 @@ DiscordDialog {
     id: root
     required property App.ProxyVersions manager
     readonly property bool busy: !!manager?.downloading
+    readonly property string repairMessage: {
+        if (!manager?.repairNeeded)
+            return "";
+        if (manager.versions.some(item => item.version === manager.current && item.bundled))
+            return qsTr("Bundled sing-box %1 is unavailable. Select another version or reinstall Driscord.").arg(manager.current);
+        return qsTr("sing-box %1 is unavailable. Restore it or select the bundled version.").arg(manager.current);
+    }
+
+    onAboutToShow: manager?.refresh()
 
     objectName: "proxyVersionsDialog"
     title: qsTr("sing-box versions")
     preferredWidth: Theme.dp(456)
     constrainHeightToOverlay: true
     acceptText: qsTr("Close")
+
+    DiscordDialog {
+        id: confirmRepair
+        objectName: "repairProxyVersionDialog"
+        property string version: ""
+        preferredWidth: Theme.dp(420)
+        title: qsTr("Restore sing-box")
+        acceptText: qsTr("Restore")
+        rejectText: qsTr("Cancel")
+        acceptObjectName: "confirmRepairProxyVersion"
+        acceptEnabled: !root.busy && !!root.manager?.repairNeeded && root.manager.current === version
+        contentItem: Text {
+            textFormat: Text.PlainText
+            font.pixelSize: Theme.fontBody
+            color: Theme.textNormal
+            wrapMode: Text.Wrap
+            text: qsTr("Download sing-box %1 from GitHub using your system connection? This request will bypass the broken proxy. Your Driscord settings will stay the same.").arg(confirmRepair.version)
+        }
+        onAccepted: {
+            if (acceptEnabled)
+                root.manager.repair();
+        }
+    }
 
     DiscordDialog {
         id: confirmDelete
@@ -52,9 +84,9 @@ DiscordDialog {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.space4
                 textFormat: Text.PlainText
-                text: qsTr("Choose a version for new proxy connections. Switching versions keeps your previous downloads.")
+                text: root.repairMessage || qsTr("Choose a version for new proxy connections. Switching versions keeps your previous downloads.")
                 font.pixelSize: Theme.fontBody
-                color: Theme.textNormal
+                color: root.repairMessage ? Theme.withContrast(Theme.dangerText, root.surfaceColor) : Theme.textNormal
                 wrapMode: Text.Wrap
             }
             Repeater {
@@ -64,6 +96,9 @@ DiscordDialog {
                     required property var modelData
                     readonly property string version: modelData.version
                     readonly property bool current: root.manager?.current === version
+                    readonly property bool unavailable: !!modelData.unavailable
+                    readonly property bool repairable: current && unavailable && !modelData.bundled
+                    readonly property bool removable: !current && !modelData.bundled && modelData.installed
                     readonly property bool pending: root.manager?.downloading === version
                     readonly property int progress: root.manager?.progress ?? -1
 
@@ -82,7 +117,7 @@ DiscordDialog {
                         ProxyRadio {
                             objectName: "proxyVersionSelect-" + row.version
                             checked: row.current
-                            enabled: row.modelData.installed && !root.busy
+                            enabled: row.modelData.installed && !row.unavailable && !root.busy
                             text: row.version
                             onClicked: root.manager.select(row.version)
                         }
@@ -94,25 +129,28 @@ DiscordDialog {
                                     return qsTr("Installing…");
                                 if (row.pending)
                                     return row.progress < 0 ? qsTr("Downloading…") : qsTr("%1%").arg(row.progress);
+                                if (row.unavailable)
+                                    return qsTr("Unavailable");
                                 if (row.modelData.bundled)
                                     return qsTr("Bundled");
                                 if (row.current)
                                     return qsTr("Selected");
                                 return row.modelData.installed ? qsTr("Installed") : qsTr("Not installed");
                             }
-                            color: Theme.withContrast(row.current ? Theme.link : Theme.textMuted, row.color)
+                            color: Theme.withContrast(row.unavailable ? Theme.dangerText : row.current ? Theme.link : Theme.textMuted, row.color)
                             font.pixelSize: Theme.fontBody
                         }
                         IconButton {
                             id: actionButton
                             objectName: "proxyVersionAction-" + row.version
-                            visible: !row.modelData.bundled && !row.current && !(row.pending && row.progress >= 100)
+                            visible: !row.modelData.bundled && (!row.current || row.repairable)
+                                && !(row.pending && row.progress >= 100)
                             enabled: row.pending || !root.busy
                             icon.source: row.pending ? "qrc:/icons/x.svg"
-                                : row.modelData.installed ? "qrc:/icons/trash.svg" : "qrc:/icons/download.svg"
-                            iconColor: row.modelData.installed ? Theme.dangerText : Theme.textNormal
+                                : row.removable ? "qrc:/icons/trash.svg" : "qrc:/icons/download.svg"
+                            iconColor: row.removable ? Theme.dangerText : Theme.textNormal
                             Accessible.name: row.pending ? qsTr("Cancel download")
-                                : row.modelData.installed ? qsTr("Delete") : qsTr("Download")
+                                : row.repairable ? qsTr("Restore") : row.removable ? qsTr("Delete") : qsTr("Download")
                             Loader {
                                 active: actionButton.hovered
                                 sourceComponent: PlainToolTip {
@@ -124,7 +162,10 @@ DiscordDialog {
                             onClicked: {
                                 if (row.pending) {
                                     root.manager.cancel();
-                                } else if (row.modelData.installed) {
+                                } else if (row.repairable) {
+                                    confirmRepair.version = row.version;
+                                    confirmRepair.open();
+                                } else if (row.removable) {
                                     confirmDelete.version = row.version;
                                     confirmDelete.open();
                                 } else {

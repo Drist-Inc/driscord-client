@@ -735,11 +735,14 @@ driscord_client_test(test_qt_signaling_socket
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_custom_command(TARGET test_qt_signaling_socket POST_BUILD
+    add_custom_target(stage_test_proxy_engine
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DRISCORD_PROXY_ENGINE_BINARY}"
             "$<TARGET_FILE_DIR:test_qt_signaling_socket>/proxy/sing-box"
         VERBATIM)
+    foreach(proxy_test IN ITEMS test_application test_qt_signaling_socket test_proxy_versions)
+        add_dependencies(${proxy_test} stage_test_proxy_engine)
+    endforeach()
     set_property(TEST test_proxy_link APPEND PROPERTY ENVIRONMENT "DRISCORD_SING_BOX=${DRISCORD_PROXY_ENGINE_BINARY}")
     add_test(NAME test_proxy_integration
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/proxy_integration.py"

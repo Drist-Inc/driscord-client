@@ -113,6 +113,8 @@ bool ProxyProfiles::save(QVariantMap& entry, const Proxy& proxy) {
     auto profiles = m_profiles;
     const auto found =
         std::ranges::find_if(profiles, [&](const auto& item) { return item.value("id").toString() == id; });
+    if (found != profiles.end() && *found == row && !m_writeFailed)
+        return true;
     if (found != profiles.end())
         *found = std::move(row);
     else

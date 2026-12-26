@@ -146,19 +146,22 @@ class MockCallProxyCheck final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(int elapsedMs READ elapsedMs NOTIFY changed)
+    Q_PROPERTY(int totalMs READ totalMs NOTIFY changed)
     Q_PROPERTY(int timeoutSeconds READ timeoutSeconds WRITE setTimeoutSeconds NOTIFY timeoutSecondsChanged)
 
 public:
     QString status() const { return status_; }
     int elapsedMs() const { return elapsedMs_; }
+    int totalMs() const { return totalMs_; }
     int timeoutSeconds() const { return timeoutSeconds_; }
     void setTimeoutSeconds(int seconds) {
         timeoutSeconds_ = qBound(1, seconds, 60);
         emit timeoutSecondsChanged();
     }
-    void check() { finish("ok", 37); }
+    void check(bool viaLink) { finish("ok", 37, viaLink ? 146 : 37); }
     Q_INVOKABLE void reset() { finish("idle", -1); }
-    Q_INVOKABLE void finish(const QString& status, int elapsed) {
+    Q_INVOKABLE void finish(const QString& status, int elapsed, int total = -1) {
+        totalMs_ = qMax(elapsed, total);
         status_ = status;
         elapsedMs_ = elapsed;
         emit changed();
@@ -171,6 +174,7 @@ signals:
 private:
     QString status_ = "idle";
     int elapsedMs_ = -1;
+    int totalMs_ = -1;
     int timeoutSeconds_ = 8;
 };
 
@@ -179,7 +183,8 @@ class MockProxyVersions final : public QObject {
     Q_PROPERTY(QVariantList versions READ versions NOTIFY changed)
     Q_PROPERTY(QString current READ current NOTIFY changed)
     Q_PROPERTY(QString downloading READ downloading NOTIFY changed)
-    Q_PROPERTY(int progress READ progress NOTIFY changed)
+    Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(bool repairNeeded READ repairNeeded NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 
 public:
@@ -188,37 +193,51 @@ public:
         for (const auto& version : QStringList{bundled_, "1.14.10", "1.14.9"})
             result.append(QVariantMap{{"version", version},
                                       {"bundled", version == bundled_},
+                                      {"unavailable", version == unavailable_},
                                       {"installed", installed_.contains(version)}});
         return result;
     }
     QString current() const { return current_; }
+    bool repairNeeded() const { return current_ == unavailable_; }
+    Q_INVOKABLE void refresh() { emit changed(); }
+    Q_INVOKABLE void markUnavailable() {
+        unavailable_ = current_;
+        emit changed();
+    }
     QString downloading() const { return downloading_; }
     int progress() const { return downloading_.isEmpty() ? -1 : progress_; }
     QString error() const { return error_; }
     Q_INVOKABLE void select(const QString& version) {
-        if (installed_.contains(version))
+        if (installed_.contains(version) && version != unavailable_)
             current_ = version;
         emit changed();
     }
     Q_INVOKABLE void download(const QString& version) {
-        error_.clear();
-        downloading_ = version;
-        progress_ = 42;
-        emit changed();
+        if (version != current_ && version != bundled_)
+            start(version);
+    }
+    Q_INVOKABLE void repair() {
+        if (repairNeeded() && current_ != bundled_)
+            start(current_);
     }
     Q_INVOKABLE void installing() {
         progress_ = 100;
-        emit changed();
+        emit progressChanged();
     }
     Q_INVOKABLE void finish(bool success) {
-        if (success)
-            installed_.append(downloading_);
-        else
+        if (success) {
+            if (!installed_.contains(downloading_))
+                installed_.append(downloading_);
+            if (downloading_ == unavailable_)
+                unavailable_.clear();
+        } else {
             error_ = "Download failed";
+        }
         cancel();
     }
     Q_INVOKABLE void cancel() {
         downloading_.clear();
+        emit progressChanged();
         emit changed();
     }
     Q_INVOKABLE void remove(const QString& version) {
@@ -229,14 +248,24 @@ public:
     void reset() {
         installed_ = {bundled_};
         current_ = bundled_;
+        unavailable_.clear();
         error_.clear();
         cancel();
     }
 
 signals:
     void changed();
+    void progressChanged();
 
 private:
+    void start(const QString& version) {
+        error_.clear();
+        downloading_ = version;
+        progress_ = 42;
+        emit progressChanged();
+        emit changed();
+    }
+    QString unavailable_;
     const QString bundled_ = "1.14.11";
     QStringList installed_{bundled_};
     QString current_ = bundled_;
@@ -283,8 +312,8 @@ public:
     QVariantMap callProxySettings() const { return callProxySettings_; }
     QVariantList savedProxies() const { return proxies_; }
     QString proxyStorageError() const { return {}; }
-    Q_INVOKABLE QString checkCallProxy(const QVariantMap&, const QString&, const QString&) {
-        callProxyCheck_.check();
+    Q_INVOKABLE QString checkCallProxy(const QVariantMap& settings, const QString&, const QString&) {
+        callProxyCheck_.check(settings.value("type") == "link");
         return {};
     }
     Q_INVOKABLE QString saveCallProxy(const QVariantMap& settings, const QString&, const QString&) {

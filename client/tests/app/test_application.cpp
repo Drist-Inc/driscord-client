@@ -1,4 +1,6 @@
 #include "activities/Activities.h"
+#include "api/ProxyManager.h"
+#include "api/ProxyVersionCatalog.h"
 #include "api/ServerRoute.h"
 #include "api/gen/schemas.hpp"
 #include "app/AppConfig.h"
@@ -31,6 +33,7 @@
 #include <QMetaEnum>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QQmlApplicationEngine>
@@ -615,6 +618,35 @@ private slots:
             QVERIFY(restarted.callProxySettings().isEmpty());
         }
 
+        if (proxy_versions::releases().size() > 1) {
+            const auto version = proxy_versions::releases().at(1).version;
+            const auto versionKey = QStringLiteral("network/singBoxVersion");
+            const auto saved = settings.value(versionKey);
+            const auto restoreVersion = qScopeGuard([&] {
+                if (saved.isValid())
+                    settings.setValue(versionKey, saved);
+                else
+                    settings.remove(versionKey);
+            });
+            QVERIFY(!QFileInfo::exists(ProxyVersions::executable(version)));
+            settings.setValue(versionKey, version);
+            ProxyProfiles profiles(key.chopped(10));
+            QVariantMap entry{{"type", "link"}, {"allTraffic", true}};
+            driscord::media::CallProxy link;
+            link.type = driscord::media::CallProxy::Type::Link;
+            link.link = "hy2://example@proxy.test:443";
+            QVERIFY(profiles.save(entry, link));
+            QTRY_VERIFY(ProxyProfiles(key.chopped(10)).contains(entry.value("id").toString()));
+            settings.setValue(key, entry);
+            Application restarted(AppConfig{}, origin, session_storage::port());
+            QCOMPARE(restarted.callProxySettings(), entry);
+            QVERIFY(restarted.proxyVersions()->repairNeeded());
+            QCOMPARE(QNetworkProxy::applicationProxy().hostName(), "127.0.0.1");
+            QCOMPARE(QNetworkProxy::applicationProxy().port(), 1);
+            QVERIFY(restarted.removeCallProxy(entry.value("id").toString()).isEmpty());
+            QTRY_VERIFY(ProxyProfiles(key.chopped(10)).entries().isEmpty());
+        }
+
         settings.setValue(key, QVariantMap{{"type", "link"}, {"allTraffic", true}});
         {
             Application restarted(AppConfig{}, origin, session_storage::port());
@@ -635,6 +667,57 @@ private slots:
         QVERIFY(invalid.saveCallProxy({{"type", "default"}}, {}, {}).isEmpty());
         QVERIFY(invalid.callProxySettings().isEmpty());
         QVERIFY(!settings.contains(key));
+    }
+
+    void renamingReadyLinkKeepsTheProcessAndRoute() {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(Q_PROCESSOR_X86_64)
+        const auto origin = QStringLiteral("https://proxy-rename.test");
+        const auto digest =
+            QCryptographicHash::hash(SecretStore::canonicalOrigin(origin).toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto group = QStringLiteral("network/apiOrigins/") + QString::fromLatin1(digest);
+        const auto key = group + "/callProxy";
+        const auto path = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/proxies/" +
+                          QString::fromLatin1(digest) + ".json";
+        QSettings settings;
+        const auto versionKey = QStringLiteral("network/singBoxVersion");
+        const auto previous = settings.value(versionKey);
+        const auto cleanup = qScopeGuard([&] {
+            if (previous.isValid())
+                settings.setValue(versionKey, previous);
+            else
+                settings.remove(versionKey);
+            settings.remove(key);
+            QFile::remove(path);
+        });
+        settings.remove(versionKey);
+        settings.remove(key);
+        QFile::remove(path);
+        Application app(AppConfig{}, origin, session_storage::port());
+        auto* manager = app.findChild<ProxyManager*>();
+        QVERIFY(manager);
+        QSignalSpy ready(manager, &ProxyManager::routeReady);
+        const QVariantMap link{{"type", "link"},
+                               {"name", "First"},
+                               {"allTraffic", true},
+                               {"link", "hy2://example@127.0.0.1:443"}};
+        QVERIFY(app.saveCallProxy(link, {}, {}).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 6000);
+        const auto original = QNetworkProxy::applicationProxy().port();
+        QVERIFY(original > 1);
+        auto profile = app.callProxySettings();
+        profile.insert("name", "Second");
+        QVERIFY(app.saveCallProxy(profile, {}, {}).isEmpty());
+        QCOMPARE(app.callProxySettings().value("name").toString(), "Second");
+        QVERIFY(QNetworkProxy::applicationProxy().port() == original);
+        QVERIFY(app.saveCallProxy(profile, {}, {}).isEmpty());
+        QVERIFY(QNetworkProxy::applicationProxy().port() == original);
+        profile.insert("link", "hy2://changed@127.0.0.1:443");
+        QVERIFY(app.saveCallProxy(profile, {}, {}).isEmpty());
+        QVERIFY(QNetworkProxy::applicationProxy().port() != original);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 6000);
+        QVERIFY(app.removeCallProxy(profile.value("id").toString()).isEmpty());
+        QTRY_VERIFY(ProxyProfiles(group).entries().isEmpty());
+#endif
     }
 
     void callProxyValidatesBeforeTestingOrReplacingTheActiveRoute() {

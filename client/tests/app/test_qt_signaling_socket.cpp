@@ -13,6 +13,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPointer>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
@@ -40,6 +41,14 @@ using namespace std::chrono_literals;
 namespace {
 
     constexpr int kWaitMs = 5000;
+
+    QList<QProcess*> runningEngines() {
+        QList<QProcess*> result;
+        for (auto* process : QCoreApplication::instance()->findChildren<QProcess*>())
+            if (process->state() != QProcess::NotRunning && process->program().contains("sing-box"))
+                result.append(process);
+        return result;
+    }
 
     class Recorder {
     public:
@@ -512,27 +521,60 @@ private slots:
 
     void proxyCheckMeasuresTunnelAndCancelsStaleResults() {
         using driscord::media::CallProxy;
-        EchoServer server;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
         ConnectProxy proxy;
-        const auto target = QStringLiteral("signaling.invalid:%1").arg(server.port());
-        CallProxyCheck check(QUrl(QStringLiteral("https://") + target));
+        const auto target = QStringLiteral("signaling.invalid:%1").arg(server.serverPort());
+        CallProxyCheck check(QUrl(QStringLiteral("http://") + target));
         const CallProxy setting{.type = CallProxy::Type::Http,
                                 .host = "127.0.0.1",
                                 .port = proxy.port(),
                                 .username = {},
                                 .password = {}};
         check.check(setting);
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), kWaitMs);
+        auto* origin = server.nextPendingConnection();
+        QTRY_VERIFY_WITH_TIMEOUT(origin->peek(4096).contains("\r\n\r\n"), kWaitMs);
+        QCOMPARE(origin->readAll(), "HEAD / HTTP/1.1\r\nHost: " + target.toLatin1() + "\r\nConnection: close\r\n\r\n");
+        QCOMPARE(check.status(), QStringLiteral("checking"));
+        QCOMPARE(check.totalMs(), -1);
+        origin->write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("ok"), kWaitMs);
         QCOMPARE(proxy.targets(), QStringList{target});
         QVERIFY(check.elapsedMs() >= 0);
+        QVERIFY(check.totalMs() >= check.elapsedMs());
         check.check(setting);
         check.reset();
         QCoreApplication::processEvents();
         QCOMPARE(check.status(), QStringLiteral("idle"));
         QCOMPARE(check.elapsedMs(), -1);
+        QCOMPARE(check.totalMs(), -1);
         check.check({});
         QCOMPARE(check.status(), QStringLiteral("unavailable"));
         QCOMPARE(check.elapsedMs(), -1);
+        QCOMPARE(check.totalMs(), -1);
+    }
+
+    void proxyCheckRejectsConnectWithoutTlsHandshake() {
+        QTcpServer proxy;
+        QVERIFY(proxy.listen(QHostAddress::LocalHost));
+        CallProxyCheck check(QUrl(QStringLiteral("https://signaling.invalid")));
+        check.check({.type = driscord::media::CallProxy::Type::Http,
+                     .host = "127.0.0.1",
+                     .port = proxy.serverPort(),
+                     .username = {},
+                     .password = {}});
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.hasPendingConnections(), kWaitMs);
+        auto* client = proxy.nextPendingConnection();
+        QTRY_VERIFY_WITH_TIMEOUT(client->peek(4096).contains("\r\n\r\n"), kWaitMs);
+        QVERIFY(client->readAll().startsWith("CONNECT signaling.invalid:443 "));
+        client->write("HTTP/1.1 200 Connection established\r\n\r\n");
+        QTRY_VERIFY_WITH_TIMEOUT(client->bytesAvailable() > 0, kWaitMs);
+        QCOMPARE(check.status(), QStringLiteral("checking"));
+        client->abort();
+        QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("failed"), kWaitMs);
+        QCOMPARE(check.elapsedMs(), -1);
+        QCOMPARE(check.totalMs(), -1);
     }
 
     void proxyTimeoutIsPersistedAndStopsAnUnresponsiveTunnel() {
@@ -562,6 +604,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("timeout"), 3000);
         QVERIFY(silent.hasPendingConnections());
         QCOMPARE(check.elapsedMs(), -1);
+        QCOMPARE(check.totalMs(), -1);
     }
 
     void proxyScopeSeparatesCallsAndApplication() {
@@ -597,7 +640,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(check.status() != QStringLiteral("checking"), 10000);
         QCOMPARE(check.status(), QStringLiteral("ok"));
         QVERIFY(check.elapsedMs() >= 0);
-        qInfo() << "Tunnel check (ms)" << check.elapsedMs();
+        QVERIFY(check.totalMs() > check.elapsedMs());
+        QTRY_VERIFY(runningEngines().isEmpty());
+        qInfo() << "Tunnel check (ms)" << check.elapsedMs() << "including startup (ms)" << check.totalMs();
     }
 
     void proxyLinkRoutesApplication() {
@@ -616,13 +661,38 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 6000);
         QVERIFY(route->callProxy()->port != 0);
         QCOMPARE(route->callProxy()->port, QNetworkProxy::applicationProxy().port());
+        QCOMPARE(runningEngines().size(), 1);
+        const auto pid = runningEngines().first()->processId();
+        CallProxyCheck check(origin);
+        auto other = proxy;
+        other.link = "hy2://other@other.invalid:443";
+        check.check(other, &manager);
+        QCOMPARE(check.status(), QStringLiteral("switchRequired"));
+        QCOMPARE(check.elapsedMs(), -1);
+        QCOMPARE(check.totalMs(), -1);
+        check.check(proxy, &manager);
+        QTRY_VERIFY_WITH_TIMEOUT(check.status() != QStringLiteral("checking"), 8000);
+        QCOMPARE(check.status(), QStringLiteral("ok"));
+        QCOMPARE(runningEngines().size(), 1);
+        QCOMPARE(runningEngines().first()->processId(), pid);
+
         RouteNetworkAccessManager network(route);
         auto* reply = network.head(QNetworkRequest(origin));
         QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 8000);
         QCOMPARE(reply->error(), QNetworkReply::NoError);
         QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 204);
+        // Old signaling sockets may still own the previous tunnel during a change.
+        std::shared_ptr<ProxyTunnel> old;
+        route->callProxy(&old);
+        QVERIFY(manager.apply(proxy));
+        QVERIFY(runningEngines().size() <= 1);
+        QVERIFY(manager.apply(proxy));
+        QVERIFY(runningEngines().size() <= 1);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 6000);
+        QCOMPARE(runningEngines().size(), 1);
+        QVERIFY(runningEngines().first()->processId() != pid);
         QVERIFY(manager.apply(std::nullopt));
-        QTest::qWait(50);
+        QTRY_VERIFY(runningEngines().isEmpty());
     }
 
     void tunnelsThroughTheApplicationProxy() {

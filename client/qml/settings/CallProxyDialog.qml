@@ -19,8 +19,14 @@ DiscordDialog {
     readonly property var profiles: application?.savedProxies ?? []
     readonly property bool browsing: !editing && profiles.length > 0
     readonly property bool canReuse: !!selected.id && selected.type === mode && !selected.needsCredentials
-    readonly property string engineError: qsTr("Cannot start sing-box. Check that it is installed and available to Driscord.")
-    readonly property string checkHint: qsTr("Tests the TCP tunnel to the server. UDP is not tested.")
+    readonly property bool desktop: !Platform.isAndroid && !Platform.isWeb
+    readonly property bool editingLink: desktop && editing && mode === "link"
+    readonly property bool needsRepair: desktop && !!versionsDialog.manager?.repairNeeded
+    readonly property string engineError: !editingLink ? qsTr("Open the link editor to reconnect")
+        : needsRepair ? versionsDialog.repairMessage
+        : qsTr("Cannot start sing-box. Check that it is installed and available to Driscord.")
+    readonly property string checkHint: qsTr("Connection time to Driscord (TLS or HTTP HEAD) excludes proxy startup. UDP is not tested.")
+    readonly property string linkCheckHint: qsTr("Checking a link starts sing-box temporarily in the background if needed. When already running, it can only check the active link.")
 
     readonly property int fastLimitMs: 100
     readonly property int mediumLimitMs: 250
@@ -30,6 +36,7 @@ DiscordDialog {
     property bool editing: false
     property string errorMessage: ""
     property string checkingId: ""
+    property bool profileCheck: false
     property var results: ({})
 
     objectName: "callProxyDialog"
@@ -45,11 +52,16 @@ DiscordDialog {
     function resetCheck() {
         errorMessage = "";
         checkingId = "";
+        profileCheck = false;
         probe?.reset();
     }
 
     function addProfile() {
         showProfile({ type: Platform.isAndroid ? "socks5" : "link" }, true);
+    }
+
+    function requiresEditor(profile: var): bool {
+        return !!profile.needsCredentials || (profile.type === "link" && needsRepair);
     }
 
     function chooseCustom() {
@@ -60,7 +72,7 @@ DiscordDialog {
             return;
         }
         const profile = profiles.find(item => item.id === preferredId) ?? profiles[0];
-        showProfile(profile, !!profile.needsCredentials);
+        showProfile(profile, requiresEditor(profile));
     }
 
     function showProfile(profile: var, edit: bool) {
@@ -73,6 +85,8 @@ DiscordDialog {
             preferredId = selected.id;
         editing = edit;
         modeBox.currentIndex = modeBox.indexOfValue(selected.type ?? "default");
+        if (opened && editingLink)
+            versionsDialog.manager?.refresh();
         scopeBox.currentIndex = selected.allTraffic ? 1 : 0;
         proxyName.text = selected.name ?? "";
         proxyHost.text = selected.host ?? "";
@@ -96,6 +110,7 @@ DiscordDialog {
                            host: proxyHost.text, port: proxyPort.text, authenticate: manual && authSwitch.checked };
         if (mode === "link")
             settings.link = proxyLink.text;
+        profileCheck = false;
         errorMessage = save
             ? application.saveCallProxy(settings, proxyUser.text, proxyPassword.text)
             : application.checkCallProxy(settings, proxyUser.text, proxyPassword.text);
@@ -105,18 +120,19 @@ DiscordDialog {
             accept();
     }
 
-    function rememberResult(id: string, status: string, elapsed: int) {
+    function rememberResult(id: string, status: string, elapsed: int, total: int) {
         const updated = Object.assign({}, results);
-        updated[id] = { status: status, elapsed: elapsed };
+        updated[id] = { status: status, elapsed: elapsed, total: total };
         results = updated;
     }
 
     function checkProfile(profile: var) {
         resetCheck();
         checkingId = profile.id;
+        profileCheck = true;
         errorMessage = application.checkCallProxy(profile, "", "");
         if (errorMessage) {
-            rememberResult(profile.id, "failed", -1);
+            rememberResult(profile.id, "failed", -1, -1);
             if (errorMessage === "engine")
                 errorMessage = engineError;
             checkingId = "";
@@ -128,6 +144,8 @@ DiscordDialog {
             return checkHint;
         if (status === "checking")
             return qsTr("Checking…");
+        if (status === "switchRequired")
+            return browsing ? qsTr("Apply this profile first") : qsTr("Save this profile first");
         let result = qsTr("Connection failed");
         if (status === "engine")
             result = engineError;
@@ -153,15 +171,23 @@ DiscordDialog {
         function onChanged() {
             if (!root.checkingId || !root.probe || root.checking || root.probe.status === "idle")
                 return;
-            root.rememberResult(root.checkingId, root.probe.status, root.probe.elapsedMs);
+            root.rememberResult(root.checkingId, root.probe.status, root.probe.elapsedMs, root.probe.totalMs);
             root.checkingId = "";
         }
     }
 
     onAcceptAction: submit(true)
     onAboutToShow: {
+        if (desktop && activeProfile.type === "link")
+            versionsDialog.manager?.refresh();
         preferredId = activeProfile.id ?? "";
-        showProfile(activeProfile, !!activeProfile.needsCredentials);
+        showProfile(activeProfile, requiresEditor(activeProfile));
+    }
+    onNeedsRepairChanged: {
+        // Verification may finish after opening the settings. Keep any draft or manual selection intact.
+        if (needsRepair && visible && browsing && !checking && activeProfile.type === "link"
+                && selected.id === activeProfile.id)
+            editing = true;
     }
     onClosed: {
         resetCheck();
@@ -183,6 +209,8 @@ DiscordDialog {
         id: result
         required property string status
         required property int elapsed
+        required property int total
+        required property bool viaLink
         required property color surface
         required property string statusName
         required property string latencyName
@@ -200,7 +228,11 @@ DiscordDialog {
             text: root.resultText(result.status)
         }
         Text {
+            id: latency
             objectName: result.latencyName
+            Accessible.description: result.total < 0 ? "" : result.viaLink
+                ? qsTr("%1 ms total, including sing-box startup if needed.").arg(result.total)
+                : qsTr("%1 ms total.").arg(result.total)
             visible: result.measured
             textFormat: Text.PlainText
             font.pixelSize: Theme.fontBody
@@ -208,6 +240,19 @@ DiscordDialog {
             color: Theme.withContrast(result.elapsed <= root.fastLimitMs ? Theme.green
                 : result.elapsed <= root.mediumLimitMs ? Theme.yellow : Theme.dangerText, result.surface)
             text: visible ? qsTr("%1 ms").arg(result.elapsed) : ""
+            HoverHandler {
+                id: timeHover
+                cursorShape: Qt.WhatsThisCursor
+            }
+            Loader {
+                active: latency.visible && timeHover.hovered && result.total >= 0
+                sourceComponent: PlainToolTip {
+                    objectName: result.latencyName + "Tooltip"
+                    parent: latency
+                    visible: true
+                    text: latency.Accessible.description
+                }
+            }
         }
         Item {
             visible: result.measured
@@ -358,7 +403,7 @@ DiscordDialog {
                 }
                 DiscordButton {
                     objectName: "proxyVersionsButton"
-                    visible: !Platform.isAndroid && !Platform.isWeb
+                    visible: root.editingLink && !root.needsRepair
                     enabled: !!versionsDialog.manager && !root.checking
                     compact: true
                     Accessible.name: versionsDialog.title
@@ -443,9 +488,11 @@ DiscordDialog {
                                         surface: row.color
                                         status: row.pending ? "checking" : row.result?.status ?? "idle"
                                         elapsed: row.result?.elapsed ?? -1
+                                        total: row.result?.total ?? -1
+                                        viaLink: row.modelData.type === "link"
                                     }
                                 }
-                                onClicked: root.showProfile(row.modelData, !!row.modelData.needsCredentials)
+                                onClicked: root.showProfile(row.modelData, root.requiresEditor(row.modelData))
                             }
                             RowAction {
                                 objectName: "proxyCheck-" + row.profileId
@@ -476,6 +523,12 @@ DiscordDialog {
                     }
                 }
                 Note {
+                    objectName: "proxyListCheckNotice"
+                    visible: root.profiles.some(item => item.type === "link")
+                    Layout.minimumWidth: 0
+                    text: root.linkCheckHint
+                }
+                Note {
                     visible: root.mode !== "system"
                     text: root.checkHint
                 }
@@ -503,8 +556,30 @@ DiscordDialog {
                     { value: "socks5", text: "SOCKS5" },
                     { value: "http", text: "HTTP CONNECT" }
                 ].filter(item => item.value !== "link" || (!Platform.isAndroid && !Platform.isWeb))
-                onActivated: root.resetCheck()
+                onActivated: {
+                    root.resetCheck();
+                    if (root.editingLink)
+                        versionsDialog.manager?.refresh();
+                }
             }
+            RowLayout {
+                objectName: "proxyRepairNotice"
+                Layout.fillWidth: true
+                visible: root.editingLink && root.needsRepair
+                spacing: Theme.space8
+                Note {
+                    color: Theme.withContrast(Theme.dangerText, root.surfaceColor)
+                    text: versionsDialog.repairMessage
+                }
+                DiscordButton {
+                    objectName: "proxyRepairButton"
+                    text: qsTr("Versions")
+                    compact: true
+                    enabled: !root.checking
+                    onClicked: versionsDialog.open()
+                }
+            }
+
             DiscordTextField {
                 id: proxyLink
                 objectName: "callProxyLink"
@@ -613,6 +688,12 @@ DiscordDialog {
                 text: qsTr("Proxy links and passwords are saved on this device without encryption.")
             }
             Note {
+                objectName: "proxyLinkCheckNotice"
+                visible: root.editingLink
+                Layout.minimumWidth: 0
+                text: root.linkCheckHint
+            }
+            Note {
                 objectName: "callProxyError"
                 visible: text.length > 0
                 color: Theme.dangerText
@@ -632,8 +713,10 @@ DiscordDialog {
                     statusName: "callProxyCheckResult"
                     latencyName: "callProxyCheckLatency"
                     surface: root.surfaceColor
-                    status: root.probe?.status ?? "idle"
+                    status: root.profileCheck ? "idle" : (root.probe?.status ?? "idle")
                     elapsed: root.probe?.elapsedMs ?? -1
+                    total: root.probe?.totalMs ?? -1
+                    viaLink: root.mode === "link"
                 }
             }
             Note {

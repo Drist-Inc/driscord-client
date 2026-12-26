@@ -15,6 +15,8 @@ class ProxyManager final : public QObject {
 public:
     ProxyManager(std::shared_ptr<ServerRoute> route, QObject* parent);
     ~ProxyManager() override;
+    const std::shared_ptr<ProxyTunnel>& tunnel() const { return m_tunnel; }
+    bool matchesLink(const Proxy& proxy) const;
     bool apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTunnel> tunnel = {});
 
 signals:

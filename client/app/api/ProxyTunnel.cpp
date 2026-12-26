@@ -3,11 +3,7 @@
 #include "api/ProxyVersionCatalog.h"
 #include "api/ProxyVersions.h"
 
-#include <QCryptographicHash>
-#include <QFile>
 #include <QFutureWatcher>
-#include <QPromise>
-#include <QThreadPool>
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -17,8 +13,9 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUuid>
+#include <utility>
 
-std::shared_ptr<ProxyTunnel> ProxyTunnel::start(const driscord::media::CallProxy& link) {
+std::shared_ptr<ProxyTunnel> ProxyTunnel::prepare(const driscord::media::CallProxy& link) {
 #if defined(Q_OS_ANDROID) || defined(Q_OS_WASM)
     Q_UNUSED(link);
     return {};
@@ -49,6 +46,7 @@ std::shared_ptr<ProxyTunnel> ProxyTunnel::start(const driscord::media::CallProxy
                         .all_traffic = link.all_traffic};
 
     auto* process = new QProcess(QCoreApplication::instance());
+    self->m_process = process;
     process->setStandardOutputFile(QProcess::nullDevice());
     process->setStandardErrorFile(QProcess::nullDevice());
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, process, &QProcess::kill);
@@ -70,7 +68,10 @@ std::shared_ptr<ProxyTunnel> ProxyTunnel::start(const driscord::media::CallProxy
         retry->stop();
         deadline->stop();
         probe->abort();
-        emit self->ready();
+        if (self->m_state == State::Starting) {
+            self->m_state = State::Ready;
+            emit self->ready();
+        }
     });
     connect(retry, &QTimer::timeout, self, [=] {
         if (probe->state() == QAbstractSocket::UnconnectedState)
@@ -92,40 +93,64 @@ std::shared_ptr<ProxyTunnel> ProxyTunnel::start(const driscord::media::CallProxy
         probe->abort();
         emit self->failed();
     });
-    const auto launch = [reservation, process, executable, config, deadline] {
+    connect(self, &ProxyTunnel::failed, self, &ProxyTunnel::stop);
+    const auto launch = [self, reservation, process, executable, config, deadline] {
+        if (self->m_state == State::Stopped)
+            return;
         reservation->close();
         process->start(executable, {QStringLiteral("run"), QStringLiteral("-c"), QStringLiteral("stdin")});
         process->write(config);
         process->closeWriteChannel();
         deadline->start(5000);
     };
-    const auto releases = proxy_versions::releases();
-    if (version == releases.first().version) {
-        launch();
-    } else {
-        // Downloaded programs live outside the application bundle. Validate before executing.
-        auto* watcher = new QFutureWatcher<bool>(self);
-        connect(watcher, &QFutureWatcher<bool>::finished, self, [self, watcher, launch] {
-            watcher->deleteLater();
-            if (watcher->result())
-                launch();
-            else
-                emit self->failed();
-        });
-        QPromise<bool> result;
-        watcher->setFuture(result.future());
-        QThreadPool::globalInstance()->start([result = std::move(result), executable, version, releases]() mutable {
-            result.start();
-            QFile file(executable);
-            QCryptographicHash digest(QCryptographicHash::Sha256);
-            bool ok = file.open(QIODevice::ReadOnly) && file.size() <= 100 * 1024 * 1024 && digest.addData(&file);
-            for (const auto& release : releases)
-                if (release.version == version)
-                    ok = ok && digest.result().toHex() == release.executableSha256;
-            result.addResult(ok);
-            result.finish();
-        });
-    }
+    self->m_version = version;
+    self->m_launch = launch;
     return session;
 #endif
+}
+
+void ProxyTunnel::start() {
+    if (m_version == proxy_versions::releases().value(0).version)
+        return launchWhenIdle();
+    // Downloaded programs live outside the application bundle. Validate before executing.
+    auto* watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        if (m_state == State::Stopped)
+            return;
+        if (watcher->result())
+            launchWhenIdle();
+        else
+            emit failed();
+    });
+    watcher->setFuture(ProxyVersions::verifyDownloaded(m_version));
+}
+
+void ProxyTunnel::launchWhenIdle() {
+    // All starts run on the GUI thread. A stopped process can still be exiting,
+    // even after every route has released it. Wait without blocking the UI.
+    static QPointer<QProcess> running;
+    if (!m_launch)
+        return;
+    if (running && running->state() != QProcess::NotRunning) {
+        connect(running, &QProcess::stateChanged, this, [this](QProcess::ProcessState state) {
+            if (state == QProcess::NotRunning)
+                launchWhenIdle();
+        });
+        return;
+    }
+    running = m_process;
+    std::exchange(m_launch, {})();
+}
+
+void ProxyTunnel::stop() {
+    if (m_state == State::Stopped)
+        return;
+    m_state = State::Stopped;
+    m_launch = {};
+    if (m_process) {
+        m_process->disconnect(this);
+        m_process->kill();
+    }
+    for (auto* timer : findChildren<QTimer*>(Qt::FindDirectChildrenOnly)) timer->stop();
 }

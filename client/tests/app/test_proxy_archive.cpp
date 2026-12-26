@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
-#include <QTemporaryFile>
 #include <QtTest/QTest>
 
 namespace {
@@ -35,12 +34,7 @@ namespace {
         "tHMdi+/962n/0hj6j6GwvaUC+v/p/a/U+/0v6T9K/8M1/ALYnicAAAAAAAAAAADAf7gBpSsuiwAoAAA=");
 
     bool unpack(const QByteArray& data, const QString& filename, const QString& dir, const QByteArray& hash = kHash) {
-        QTemporaryFile file;
-        if (!file.open() || file.write(data) != data.size() || !file.flush())
-            return false;
-        const QString path = file.fileName();
-        file.close();
-        return proxy_archive::extract(path, filename, dir, hash);
+        return proxy_archive::extract(data, filename, dir, hash);
     }
 
     void checkInstalled(const QString& path, const QString& name, const QByteArray& hash) {
@@ -146,7 +140,9 @@ private slots:
         QFETCH(QByteArray, hash);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        QVERIFY(proxy_archive::extract(QDir(root).filePath(filename), filename, dir.path(), hash));
+        QFile input(QDir(root).filePath(filename));
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QVERIFY(proxy_archive::extract(input.readAll(), filename, dir.path(), hash));
         checkInstalled(dir.path(), filename.endsWith(".zip") ? "sing-box.exe" : "sing-box", hash);
     }
 };

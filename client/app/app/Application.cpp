@@ -1124,8 +1124,15 @@ void Application::restoreCallProxy() {
         if (manual)
             m_callProxySettings.insert("authenticate", auth.toBool());
         auto restored = configuredProxy(m_callProxySettings, {}, {}, m_proxyProfiles.credentials(id));
-        if (m_proxyProfiles.contains(id) && restored && m_proxyManager->apply(*restored))
+        if (m_proxyProfiles.contains(id) && restored) {
+            if (!m_proxyManager->apply(*restored)) {
+                CallProxy blocked;
+                blocked.all_traffic = proxy->all_traffic;
+                m_proxyManager->apply(std::move(blocked));
+                m_proxyVersions->refresh();
+            }
             return;
+        }
     }
     if (!id.isEmpty() || proxy->type == CallProxy::Type::Link || (manual && auth.toBool())) {
         if (manual)
@@ -1163,12 +1170,13 @@ QString Application::checkCallProxy(const QVariantMap& settings, const QString& 
     auto proxy = configuredProxy(settings, username, password, m_proxyProfiles.credentials(id));
     if (!proxy)
         return proxy.error();
-    m_callProxyCheck->check(*proxy);
+    m_callProxyCheck->check(*proxy, m_proxyManager);
     return {};
 }
 
 QString Application::saveCallProxy(const QVariantMap& settings, const QString& username, const QString& password) {
     const auto key = m_serverSettingsGroup + QStringLiteral("/callProxy");
+    m_callProxyCheck->reset();
     const bool wasAllTraffic = m_callProxySettings.value("allTraffic").toBool();
     if (settings.value("type").toString() == "default") {
         QSettings().remove(key);
@@ -1183,8 +1191,11 @@ QString Application::saveCallProxy(const QVariantMap& settings, const QString& u
             return proxy.error();
 
         auto metadata = proxySettings(*proxy);
-        auto tunnel = proxy->type == CallProxy::Type::Link ? ProxyTunnel::start(*proxy) : nullptr;
-        if (proxy->type == CallProxy::Type::Link && !tunnel)
+        const bool keepTunnel = m_proxyManager->matchesLink(*proxy) && wasAllTraffic == proxy->all_traffic &&
+                                m_proxyManager->tunnel()->state() == ProxyTunnel::State::Ready;
+        const bool startTunnel = proxy->type == CallProxy::Type::Link && !keepTunnel;
+        auto tunnel = startTunnel ? ProxyTunnel::prepare(*proxy) : nullptr;
+        if (startTunnel && !tunnel)
             return QStringLiteral("engine");
         if (proxy->type != CallProxy::Type::System) {
             metadata.insert("id", id);
@@ -1192,9 +1203,13 @@ QString Application::saveCallProxy(const QVariantMap& settings, const QString& u
             if (!m_proxyProfiles.save(metadata, *proxy))
                 return tr("Could not save proxy profiles.");
         }
-        m_proxyManager->apply(std::move(*proxy), std::move(tunnel));
         m_callProxySettings = std::move(metadata);
         QSettings().setValue(key, m_callProxySettings);
+        if (keepTunnel) {
+            emit callProxyChanged();
+            return {};
+        }
+        m_proxyManager->apply(std::move(*proxy), std::move(tunnel));
     }
     emit callProxyChanged();
     const bool nowAllTraffic = m_callProxySettings.value("allTraffic").toBool();

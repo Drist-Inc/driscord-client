@@ -214,7 +214,7 @@ namespace proxy_archive {
         }
     } // namespace
 
-    bool extract(const QString& archivePath,
+    bool extract(QByteArrayView data,
                  const QString& filename,
                  const QString& installDir,
                  const QByteArray& executableSha256) {
@@ -228,16 +228,8 @@ namespace proxy_archive {
         if (!target.isDir() || target.isSymLink() ||
             !dir.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
             return false;
-        QFile file(archivePath);
-        if (!file.open(QIODevice::ReadOnly))
+        if (data.isEmpty() || data.size() > kMaxArchive)
             return false;
-        const auto size = file.size();
-        if (size <= 0 || size > kMaxArchive)
-            return false;
-        const auto* mapped = file.map(0, size);
-        if (!mapped)
-            return false;
-        const QByteArrayView data(reinterpret_cast<const char*>(mapped), size);
         Payload out{filename.chopped(zip ? 4 : 7).toUtf8() + '/',
                     zip ? "sing-box.exe" : "sing-box",
                     QTemporaryFile(dir.filePath(".binary-XXXXXX")),

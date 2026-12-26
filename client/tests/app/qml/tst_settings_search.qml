@@ -2682,9 +2682,29 @@ UiTestCase {
             skip("Desktop proxy versions");
         failOnWarning(/Binding loop detected|TypeError|ReferenceError/);
         const dialog = load("CallProxyDialog", { application: application });
-        dialog.open();
-        tryCompare(dialog, "opened", true);
-        const button = child(dialog, "proxyVersionsButton");
+        let button;
+        let refreshes = 0;
+        const countRefresh = () => ++refreshes;
+        application.proxyVersions.changed.connect(countRefresh);
+        try {
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            button = child(dialog, "proxyVersionsButton");
+            verify(!button.visible);
+            child(dialog, "callProxySystem").clicked();
+            verify(!button.visible);
+            compare(refreshes, 0);
+            child(dialog, "callProxyAdd").clicked();
+            compare(refreshes, 1);
+        } finally {
+            application.proxyVersions.changed.disconnect(countRefresh);
+        }
+        const type = child(dialog, "callProxyType");
+        for (const protocol of ["socks5", "http", "link"]) {
+            type.currentIndex = type.indexOfValue(protocol);
+            type.activated(type.currentIndex);
+            compare(button.visible, protocol === "link");
+        }
         verify(button.text.includes("1.14.11"));
         button.clicked();
         const versions = child(dialog, "proxyVersionsDialog");
@@ -2734,6 +2754,64 @@ UiTestCase {
         dialog.close();
     }
 
+    function test_proxyRepairRequiresExplicitConfirmation() {
+        if (Platform.isWeb || Platform.isAndroid)
+            skip("Desktop proxy versions");
+        failOnWarning(/Binding loop detected|TypeError|ReferenceError/);
+        const manager = application.proxyVersions;
+        manager.download("1.14.10");
+        manager.finish(true);
+        manager.select("1.14.10");
+        manager.markUnavailable();
+        application.saveCallProxy({ type: "link", name: "Home", link: "hy2://example@proxy.test",
+            id: "", allTraffic: true }, "", "");
+        const dialog = load("CallProxyDialog", { application: application });
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        const warning = child(dialog, "proxyRepairNotice");
+        verify(warning.visible && child(dialog, "callProxyLink").visible);
+        verify(!child(dialog, "proxyVersionsButton").visible);
+        child(dialog, "callProxyBack").clicked();
+        verify(!warning.visible && !child(dialog, "proxyVersionsButton").visible);
+        child(dialog, "callProxySystem").clicked();
+        verify(!warning.visible);
+        child(dialog, "proxyEdit-" + application.callProxySettings.id).clicked();
+        verify(warning.visible);
+        compare(manager.current, "1.14.10");
+        child(dialog, "proxyRepairButton").clicked();
+        const versions = child(dialog, "proxyVersionsDialog");
+        tryCompare(versions, "opened", true);
+        const repair = () => child(versions, "proxyVersionAction-1.14.10");
+        verify(repair().visible);
+        repair().clicked();
+        const prompt = child(versions, "repairProxyVersionDialog");
+        tryCompare(prompt, "opened", true);
+        verify(prompt.contentItem.text.includes("1.14.10") && prompt.contentItem.text.includes("GitHub"));
+        compare(manager.downloading, "");
+        prompt.reject();
+        tryCompare(prompt, "visible", false);
+        compare(manager.downloading, "");
+        verify(manager.repairNeeded);
+        repair().clicked();
+        tryCompare(prompt, "opened", true);
+        prompt.accept();
+        tryCompare(prompt, "visible", false);
+        compare(manager.downloading, "1.14.10");
+        manager.finish(true);
+        compare(manager.current, "1.14.10");
+        verify(!manager.repairNeeded && !repair().visible);
+        verify(!warning.visible && child(dialog, "proxyVersionsButton").visible);
+        manager.markUnavailable();
+        child(versions, "proxyVersionSelect-1.14.11").clicked();
+        compare(manager.current, "1.14.11");
+        verify(!manager.repairNeeded);
+        manager.markUnavailable();
+        verify(manager.repairNeeded);
+        verify(!child(versions, "proxyVersionAction-1.14.11").visible);
+        versions.close();
+        dialog.close();
+    }
+
     function test_proxyProfiles_data() {
         return [
             { tag: "en", language: "en", title: "Proxy settings", add: "Add", check: "Connected", latency: "37 ms", timeout: "Check timeout",
@@ -2771,9 +2849,28 @@ UiTestCase {
                 const latency = child(dialog, "proxyLatency-" + id);
                 compare(status.text, data.check);
                 compare(latency.text, data.latency);
+                verify(latency.Accessible.description.includes(id === second ? "146" : "37"));
+                if (id === second) {
+                    verify(latency.Accessible.description.includes("sing-box"));
+                    waitForRendering(latency);
+                    mouseMove(latency, latency.width / 2, latency.height / 2);
+                    const tooltipName = latency.objectName + "Tooltip";
+                    tryVerify(() => findChild(latency, tooltipName) !== null);
+                    compare(child(latency, tooltipName).text, latency.Accessible.description);
+                    mouseMove(dialog.contentItem, 1, 1);
+                    tryVerify(() => findChild(latency, tooltipName) === null);
+                }
                 compare(String(status.color), String(Theme.withContrast(Theme.green, status.parent.surface)));
                 compare(String(latency.color), String(Theme.withContrast(Theme.green, latency.parent.surface)));
             }
+            const listNotice = child(dialog, "proxyListCheckNotice");
+            verify(listNotice.visible && listNotice.text.includes("sing-box"));
+            verify(!child(dialog, "proxyVersionsButton").visible);
+            verify(listNotice.width <= dialog.availableWidth);
+            dialog.rememberResult(second, "switchRequired", -1, -1);
+            compare(child(dialog, "proxyResult-" + second).text,
+                data.language === "ru" ? "Сначала примените профиль" : "Apply this profile first");
+            verify(!child(dialog, "proxyLatency-" + second).visible);
             compare(application.savedProxies[1].protocol, "Hysteria 2");
             const timeout = child(dialog, "callProxyTimeout");
             compare(timeout.Accessible.name, data.timeout);
@@ -2791,6 +2888,9 @@ UiTestCase {
             verify(system.checked && !custom.checked);
             verify(firstRow.visible && !firstRow.checked);
             verify(secondRow.visible && !secondRow.checked);
+            verify(listNotice.visible);
+            child(dialog, "proxyCheck-" + second).clicked();
+            verify(!child(dialog, "callProxyCheckLatency").visible);
             firstRow.clicked();
             verify(custom.checked && firstRow.checked && !system.checked);
             child(dialog, "callProxyDefault").clicked();
@@ -2812,6 +2912,14 @@ UiTestCase {
             compare(application.callProxyCheck.timeoutSeconds, 1);
             compare(child(dialog, "callProxyLink").text, "");
             compare(child(dialog, "proxyStorageNotice").text, data.warning);
+            const editorNotice = child(dialog, "proxyLinkCheckNotice");
+            verify(editorNotice.visible && editorNotice.text.includes("sing-box"));
+            verify(child(dialog, "proxyVersionsButton").visible);
+            child(dialog, "callProxyCheck").clicked();
+            application.callProxyCheck.finish("switchRequired", -1);
+            compare(child(dialog, "callProxyCheckResult").text,
+                data.language === "ru" ? "Сначала сохраните профиль" : "Save this profile first");
+            verify(!child(dialog, "callProxyCheckLatency").visible);
             compare(child(dialog, "callProxyName").text, "Home");
             child(dialog, "callProxyName").text = "Home 2";
             dialog.acceptAction();
@@ -2822,6 +2930,11 @@ UiTestCase {
 
             dialog.open();
             tryCompare(dialog, "opened", true);
+            verify(!child(dialog, "proxyVersionsButton").visible);
+            application.proxyVersions.markUnavailable();
+            tryCompare(child(dialog, "proxyRepairNotice"), "visible", true);
+            verify(child(dialog, "callProxyLink").visible);
+            child(dialog, "callProxyBack").clicked();
             child(dialog, "proxyDelete-" + second).clicked();
             const confirmation = child(dialog, "removeProxyDialog");
             tryCompare(confirmation, "opened", true);
@@ -2866,6 +2979,7 @@ UiTestCase {
         type.currentIndex = type.indexOfValue("socks5");
         type.activated(type.currentIndex);
         verify(host.visible && port.visible);
+        verify(!child(dialog, "proxyLinkCheckNotice").visible);
         host.text = "127.0.0.1";
         port.text = "1080";
         child(dialog, "callProxyAuth").checked = true;
@@ -2875,6 +2989,7 @@ UiTestCase {
         check.clicked();
         const latency = child(dialog, "callProxyCheckLatency");
         verify(latency.text.includes("37"));
+        verify(latency.Accessible.description.includes("37"));
         for (const [ms, tint] of [[100, Theme.green], [101, Theme.yellow], [250, Theme.yellow], [251, Theme.dangerText]]) {
             application.callProxyCheck.finish("ok", ms);
             verify(latency.text.includes(String(ms)));

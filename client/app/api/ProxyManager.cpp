@@ -10,7 +10,16 @@ ProxyManager::ProxyManager(std::shared_ptr<ServerRoute> route, QObject* parent)
     : QObject(parent)
     , m_route(std::move(route)) {}
 
-ProxyManager::~ProxyManager() { restoreSystem(); }
+ProxyManager::~ProxyManager() {
+    if (m_tunnel)
+        m_tunnel->stop();
+    restoreSystem();
+}
+
+bool ProxyManager::matchesLink(const Proxy& proxy) const {
+    return m_tunnel && m_configured && m_configured->type == Proxy::Type::Link && proxy.type == Proxy::Type::Link &&
+           m_configured->link == proxy.link;
+}
 
 void ProxyManager::restoreSystem() {
     if (m_overridden) {
@@ -24,13 +33,15 @@ bool ProxyManager::apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTun
     auto effective = settings;
     if (settings && settings->type == Proxy::Type::Link) {
         if (!tunnel)
-            tunnel = ProxyTunnel::start(*settings);
+            tunnel = ProxyTunnel::prepare(*settings);
         if (!tunnel)
             return false;
         effective = tunnel->endpoint();
     }
-    if (m_tunnel)
+    if (m_tunnel) {
         m_tunnel->disconnect(this);
+        m_tunnel->stop();
+    }
     m_configured = std::move(settings);
     m_tunnel = std::move(tunnel);
     if (m_tunnel) {
@@ -56,5 +67,7 @@ bool ProxyManager::apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTun
         restoreSystem();
     }
     m_route->setCallProxy(std::move(effective), m_tunnel);
+    if (m_tunnel)
+        m_tunnel->start();
     return true;
 }

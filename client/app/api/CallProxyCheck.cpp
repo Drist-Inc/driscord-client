@@ -2,8 +2,10 @@
 
 #include "api/CallProxyRoute.h"
 
+#include "api/ProxyManager.h"
 #include "api/ProxyTunnel.h"
 #include <QHostAddress>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSslSocket>
 #include <algorithm>
@@ -21,7 +23,8 @@ CallProxyCheck::CallProxyCheck(QUrl origin, QObject* parent)
 }
 
 QString CallProxyCheck::status() const { return m_status; }
-int CallProxyCheck::elapsedMs() const { return m_elapsedMs; }
+int CallProxyCheck::elapsedMs() const { return m_totalMs < 0 ? -1 : m_totalMs - m_probeStartMs; }
+int CallProxyCheck::totalMs() const { return m_totalMs; }
 
 int CallProxyCheck::timeoutSeconds() const { return m_timeoutSeconds; }
 
@@ -38,6 +41,8 @@ void CallProxyCheck::cancel() {
     m_timeout.stop();
     if (m_tunnel) {
         m_tunnel->disconnect(this);
+        if (m_temporary)
+            m_tunnel->stop();
         m_tunnel.reset();
     }
     if (auto* socket = std::exchange(m_socket, nullptr)) {
@@ -49,32 +54,43 @@ void CallProxyCheck::cancel() {
 
 void CallProxyCheck::reset() {
     cancel();
-    m_elapsedMs = -1;
+    m_totalMs = -1;
     m_status = QStringLiteral("idle");
     emit changed();
 }
 
 void CallProxyCheck::finish(QString status) {
-    m_elapsedMs = status == QStringLiteral("ok") ? int(m_timer.elapsed()) : -1;
+    m_totalMs = status == QStringLiteral("ok") ? int(m_timer.elapsed()) : -1;
     cancel();
     m_status = std::move(status);
     emit changed();
 }
 
-void CallProxyCheck::check(const driscord::media::CallProxy& proxy) {
+void CallProxyCheck::check(const driscord::media::CallProxy& proxy, const ProxyManager* manager) {
     cancel();
     m_status = QStringLiteral("checking");
-    m_elapsedMs = -1;
+    m_totalMs = -1;
     m_timer.start();
     m_timeout.start(m_timeoutSeconds * 1000);
     if (proxy.type == driscord::media::CallProxy::Type::Link) {
-        m_tunnel = ProxyTunnel::start(proxy);
-        if (!m_tunnel) {
+        m_temporary = !manager || !manager->tunnel();
+        if (!m_temporary && !manager->matchesLink(proxy)) {
+            finish(QStringLiteral("switchRequired"));
+            return;
+        }
+        m_tunnel = m_temporary ? ProxyTunnel::prepare(proxy) : manager->tunnel();
+        if (!m_tunnel || m_tunnel->state() == ProxyTunnel::State::Stopped) {
             finish(QStringLiteral("engine"));
             return;
         }
-        connect(m_tunnel.get(), &ProxyTunnel::ready, this, [this] { probe(m_tunnel->endpoint()); });
         connect(m_tunnel.get(), &ProxyTunnel::failed, this, [this] { finish(QStringLiteral("engine")); });
+        if (m_tunnel->state() == ProxyTunnel::State::Ready) {
+            probe(m_tunnel->endpoint());
+        } else {
+            connect(m_tunnel.get(), &ProxyTunnel::ready, this, [this] { probe(m_tunnel->endpoint()); });
+            if (m_temporary)
+                m_tunnel->start();
+        }
     } else {
         probe(call_proxy::resolve(m_origin, proxy));
     }
@@ -82,6 +98,8 @@ void CallProxyCheck::check(const driscord::media::CallProxy& proxy) {
 }
 
 void CallProxyCheck::probe(const driscord::media::CallProxy& resolved) {
+    // Exclude proxy engine startup and system proxy discovery from the network measurement.
+    m_probeStartMs = int(m_timer.elapsed());
     const auto host = m_origin.host();
     const bool plain = m_origin.scheme() == QStringLiteral("http");
     const auto port = m_origin.port(plain ? 80 : 443);
@@ -94,20 +112,21 @@ void CallProxyCheck::probe(const driscord::media::CallProxy& resolved) {
     m_socket = socket;
     socket->setProxy(call_proxy::tunnel(resolved));
     connect(socket, &QTcpSocket::errorOccurred, this, [this] { finish(QStringLiteral("failed")); });
-    // The local SOCKS listener can acknowledge before its outbound tunnel is ready.
-    // Wait for a response from the origin, without sending cookies or any account data.
-    if (!m_tunnel) {
-        connect(socket, &QTcpSocket::connected, this, [this] { finish(QStringLiteral("ok")); });
-        socket->connectToHost(host, quint16(port));
-    } else if (plain) {
+    // CONNECT and SOCKS acknowledgements alone do not prove the origin is reachable.
+    if (plain) {
+        socket->setReadBufferSize(4096);
         connect(socket, &QTcpSocket::connected, this, [this, socket] {
             socket->write(
                 "HEAD / HTTP/1.1\r\nHost: " + m_origin.authority(QUrl::RemoveUserInfo | QUrl::FullyEncoded).toLatin1() +
                 "\r\nConnection: close\r\n\r\n");
         });
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
-            if (socket->bytesAvailable() >= 5)
-                finish(socket->peek(5) == "HTTP/" ? QStringLiteral("ok") : QStringLiteral("failed"));
+            if (!socket->canReadLine() && socket->bytesAvailable() < socket->readBufferSize())
+                return;
+            static const QRegularExpression statusLine(
+                QStringLiteral(R"(^HTTP/1\.[01] [1-5][0-9]{2}(?: [^\r\n]*)?\r\n$)"));
+            const bool valid = statusLine.match(QString::fromLatin1(socket->readLine())).hasMatch();
+            finish(valid ? QStringLiteral("ok") : QStringLiteral("failed"));
         });
         socket->connectToHost(host, quint16(port));
     } else {

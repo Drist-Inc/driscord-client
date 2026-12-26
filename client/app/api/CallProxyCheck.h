@@ -11,6 +11,7 @@
 
 class QTcpSocket;
 class ProxyTunnel;
+class ProxyManager;
 
 class CallProxyCheck final : public QObject {
     Q_OBJECT
@@ -19,15 +20,17 @@ class CallProxyCheck final : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
     Q_PROPERTY(int timeoutSeconds READ timeoutSeconds WRITE setTimeoutSeconds NOTIFY timeoutSecondsChanged FINAL)
     Q_PROPERTY(int elapsedMs READ elapsedMs NOTIFY changed FINAL)
+    Q_PROPERTY(int totalMs READ totalMs NOTIFY changed FINAL)
 
 public:
     explicit CallProxyCheck(QUrl origin, QObject* parent = nullptr);
 
     QString status() const;
     int elapsedMs() const;
+    int totalMs() const;
     int timeoutSeconds() const;
     void setTimeoutSeconds(int seconds);
-    void check(const driscord::media::CallProxy& proxy);
+    void check(const driscord::media::CallProxy& proxy, const ProxyManager* manager = nullptr);
     Q_INVOKABLE void reset();
 
 signals:
@@ -39,6 +42,7 @@ private:
     void cancel();
     void probe(const driscord::media::CallProxy& resolved);
     std::shared_ptr<ProxyTunnel> m_tunnel;
+    bool m_temporary = false;
 
     const QUrl m_origin;
     QTcpSocket* m_socket = nullptr;
@@ -46,5 +50,6 @@ private:
     QElapsedTimer m_timer;
     QString m_status = QStringLiteral("idle");
     int m_timeoutSeconds = 8;
-    int m_elapsedMs = -1;
+    int m_probeStartMs = 0;
+    int m_totalMs = -1;
 };

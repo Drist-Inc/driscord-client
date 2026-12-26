@@ -6,8 +6,10 @@
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTest>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUuid>
 
@@ -66,6 +68,15 @@ namespace {
 
 class TestProxyVersions final : public QObject {
     Q_OBJECT
+    static void createDamagedEngine(const QString& path) {
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile damaged(path);
+        QVERIFY(damaged.open(QIODevice::WriteOnly));
+        QCOMPARE(damaged.write("damaged"), 7);
+        damaged.close();
+        QVERIFY(damaged.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+
 private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
@@ -74,7 +85,19 @@ private slots:
         if (proxy_versions::releases().size() < 3)
             QSKIP("Desktop engines only");
     }
-    void cleanupTestCase() { QSettings().remove("network/singBoxVersion"); }
+    void cleanup() { QSettings().remove("network/singBoxVersion"); }
+    void progressDoesNotRebuildVersionList() {
+        Network network;
+        ProxyVersions manager(nullptr, &network);
+        manager.download(proxy_versions::releases().at(1).version);
+        auto* reply = network.findChild<QNetworkReply*>();
+        QVERIFY(reply);
+        QSignalSpy listChanged(&manager, &ProxyVersions::changed);
+        for (int i = 1; i <= 100; ++i) emit reply->downloadProgress(i, 100);
+        QCOMPARE(manager.progress(), 99);
+        QCOMPARE(listChanged.count(), 0);
+        manager.cancel();
+    }
     void rejectsUnknownOrCorruptDownloadsAndCanCancel() {
         Network network;
         network.payload = "invalid archive";
@@ -95,6 +118,102 @@ private slots:
         QVERIFY(!QFile::exists(ProxyVersions::executable(candidate.version)));
         manager.select(candidate.version);
         QCOMPARE(manager.current(), releases.first().version);
+    }
+    void repairPreservesVersionAndFileOnFailure() {
+        Network network;
+        network.payload = "invalid archive";
+        const auto candidate = proxy_versions::releases().at(1);
+        QSettings().setValue("network/singBoxVersion", candidate.version);
+        ProxyVersions manager(nullptr, &network);
+        QSignalSpy selected(&manager, &ProxyVersions::selected);
+        manager.refresh();
+        QVERIFY(manager.repairNeeded());
+        QCOMPARE(manager.current(), candidate.version);
+        QVERIFY(network.requested.isEmpty());
+        const auto path = ProxyVersions::executable(candidate.version);
+        createDamagedEngine(path);
+        QVERIFY(!manager.repairNeeded());
+        manager.refresh();
+        QTRY_VERIFY(manager.repairNeeded());
+        QVERIFY(network.requested.isEmpty());
+        manager.repair();
+        QCOMPARE(network.requested.fileName(), candidate.filename);
+        QTRY_VERIFY(manager.downloading().isEmpty());
+        QVERIFY(!manager.error().isEmpty());
+        QCOMPARE(manager.current(), candidate.version);
+        QVERIFY(manager.repairNeeded());
+        QCOMPARE(selected.size(), 0);
+        QFile damaged(path);
+        QVERIFY(damaged.open(QIODevice::ReadOnly));
+        QCOMPARE(damaged.readAll(), "damaged");
+        damaged.close();
+        QVERIFY(damaged.remove());
+        QVERIFY(QDir().rmdir(QFileInfo(path).absolutePath()));
+    }
+    void repairDownloadedVersion() {
+        if (!qEnvironmentVariableIsSet("DRISCORD_TEST_RELEASE_DOWNLOAD"))
+            QSKIP("Set DRISCORD_TEST_RELEASE_DOWNLOAD for a live download");
+        const auto releases = proxy_versions::releases();
+        const auto candidate = releases.at(1);
+        QSettings().setValue("network/singBoxVersion", candidate.version);
+        ProxyVersions manager(nullptr);
+        QSignalSpy selected(&manager, &ProxyVersions::selected);
+        const auto path = ProxyVersions::executable(candidate.version);
+        createDamagedEngine(path);
+        manager.refresh();
+        QTRY_VERIFY(manager.repairNeeded());
+        manager.repair();
+        QTRY_VERIFY_WITH_TIMEOUT(manager.downloading().isEmpty(), 90000);
+        QVERIFY2(manager.error().isEmpty(), qPrintable(manager.error()));
+        QCOMPARE(manager.current(), candidate.version);
+        QCOMPARE(selected.size(), 1);
+        QVERIFY(!manager.repairNeeded());
+        QVERIFY(ProxyVersions::verifyDownloaded(candidate.version).result());
+        manager.select(releases.first().version);
+        manager.remove(candidate.version);
+        QVERIFY(!QFile::exists(path));
+    }
+    void selectingIntactDownloadsDoesNotRereadBinaries() {
+#if defined(Q_OS_LINUX)
+        const auto folder = qEnvironmentVariable("DRISCORD_PROXY_RELEASES");
+        if (folder.isEmpty())
+            QSKIP("Set DRISCORD_PROXY_RELEASES to exercise the installed file check");
+        const auto readBytes = [] {
+            QFile io("/proc/self/io");
+            if (!io.open(QIODevice::ReadOnly))
+                return qint64(-1);
+            return io.readLine().split(' ').last().trimmed().toLongLong();
+        };
+        if (readBytes() < 0)
+            QSKIP("Linux process I/O accounting unavailable");
+        Network network;
+        ProxyVersions manager(nullptr, &network);
+        const auto releases = proxy_versions::releases();
+        const auto candidate = releases.at(1);
+        QFile archive(QDir(folder).filePath(candidate.filename));
+        QVERIFY(archive.open(QIODevice::ReadOnly));
+        network.payload = archive.readAll();
+        manager.download(candidate.version);
+        QTRY_VERIFY_WITH_TIMEOUT(manager.downloading().isEmpty(), 90000);
+        QVERIFY2(manager.error().isEmpty(), qPrintable(manager.error()));
+        const auto before = readBytes();
+        manager.select(candidate.version);
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(10000));
+        const auto read = readBytes() - before;
+        qInfo() << "Bytes read while selecting installed version" << read;
+        manager.select(releases.first().version);
+        QFile binary(ProxyVersions::executable(candidate.version));
+        QVERIFY(binary.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(binary.write("changed"), 7);
+        binary.close();
+        manager.select(candidate.version);
+        QTRY_VERIFY(manager.repairNeeded());
+        manager.select(releases.first().version);
+        manager.remove(candidate.version);
+        QVERIFY(read < 1024 * 1024);
+#else
+        QSKIP("Linux process I/O test");
+#endif
     }
     void installSwitchAndRemove() {
         const auto folder = qEnvironmentVariable("DRISCORD_PROXY_RELEASES");
