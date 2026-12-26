@@ -207,6 +207,40 @@ UiTestCase {
         }
     }
 
+    function test_wallpaperPreview_data() {
+        return [{tag: "100%", scale: 1}, {tag: "200%", scale: 2}];
+    }
+
+    function test_wallpaperPreview(data) {
+        const appearance = application.appearance;
+        const previousScale = Theme.uiScale;
+        const previousWallpaper = appearance.values.wallpaper;
+        Theme.uiScale = data.scale;
+        const editor = load("AppearanceControls", {appearance: appearance, width: 530 * data.scale},
+                            testCase.Window.contentItem);
+        try {
+            editor.change("wallpaper", "qrc:/icons/smile.svg");
+            editor.change("wallpaperScope", "client");
+            editor.change("blur", 0.6);
+            const preview = child(editor, "appearanceWallpaperPreview");
+            tryCompare(preview, "ready", true);
+            compare(preview.blurAmount, 0.6);
+            const picture = preview.item.children.find(item => item.fillMode === Image.PreserveAspectCrop);
+            verify(!!picture);
+            verify(preview.item.clip);
+            const pixels = Math.ceil(Math.max(preview.width, preview.height) * preview.Screen.devicePixelRatio);
+            const size = picture.sourceSize.width;
+            verify(size >= Math.min(pixels, 1920));
+            verify(size <= Math.min(1920, pixels + 255), "a small preview should not decode a full wallpaper");
+            editor.replaceDraft(null);
+            compare(preview.sourceUrl.toString(), previousWallpaper);
+            compare(appearance.values.wallpaper, previousWallpaper);
+        } finally {
+            editor.destroy();
+            Theme.uiScale = previousScale;
+        }
+    }
+
     function test_wallpaperScopeAndOpacityApplyTogether() {
         const appearance = application.appearance;
         const previousAppearance = Theme.appearance;

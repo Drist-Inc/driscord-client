@@ -77,6 +77,14 @@ ColumnLayout {
                 leftMargin: root.entireWindow ? 0 : channels.width
             }
             sourceUrl: root.simplified ? "" : (root.values.wallpaper ?? "")
+            // Match the active wallpaper's cache key. For drafts, bucket physical
+            // pixels so dragging a window edge does not decode on every resize.
+            sourceExtent: {
+                if (sourceUrl.toString() === Theme.wallpaperSource.toString())
+                    return 1920;
+                const pixels = Math.max(width, height) * Screen.devicePixelRatio;
+                return Math.min(1920, Math.max(256, Math.ceil(pixels / 256) * 256));
+            }
             surface: root.surface
             brightness: root.values.brightness ?? 1
             blurAmount: root.values.blur ?? 0
