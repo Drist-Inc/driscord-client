@@ -6,11 +6,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QPointer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QtEndian>
+#include <algorithm>
 
 namespace {
     using Source = driscord::messages::Messages::AttachmentSource;
@@ -154,6 +157,135 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.position() >= 5000, 8500);
         QVERIFY(h.http.requests().size() > 1);
         player.clearSource();
+    }
+
+    void seekingWhileReadingKeepsVideoAndCachedHeader() {
+        // Add H.264 filler NALs to the single chunk of the small MP4 fixture so playback
+        // crosses several HTTP ranges before reaching the end of the video.
+        QFile file(QStringLiteral(DRISCORD_TEST_MEDIA_DIR "/stream.mp4"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto movie = file.readAll();
+        const int payload = movie.indexOf("mdat") + 4;
+        const int moov = movie.indexOf("moov") - 4;
+        QVERIFY(payload > 4 && moov > payload);
+        QByteArray index = movie.mid(moov);
+        const int sizes = index.indexOf("stsz") + 16;
+        QVERIFY(sizes >= 16);
+        const auto samples = qFromBigEndian<quint32>(index.constData() + sizes - 4);
+        QVERIFY(samples > 0 && sizes + samples * 4 <= index.size());
+        QByteArray filler(256 * 1024, '\xff');
+        qToBigEndian<quint32>(filler.size() - 4, filler.data());
+        filler[4] = 0x0c;
+        filler.back() = '\x80';
+        QByteArray bytes = movie.left(payload);
+        bytes.reserve(movie.size() + samples * filler.size());
+        int offset = payload;
+        for (quint32 i = 0; i < samples; ++i) {
+            char* entry = index.data() + sizes + i * 4;
+            const auto length = qFromBigEndian<quint32>(entry);
+            QVERIFY(offset + length <= quint32(moov));
+            bytes.append(movie.constData() + offset, length);
+            bytes += filler;
+            qToBigEndian<quint32>(length + filler.size(), entry);
+            offset += length;
+        }
+        QCOMPARE(offset, moov);
+        qToBigEndian<quint32>(bytes.size() - payload + 8, bytes.data() + payload - 8);
+        bytes += index;
+
+        test_support::ApiHarness h;
+        int headerReads = 0;
+        bool stalled = false;
+        h.http.setHandler([&](const auto& request) {
+            const auto range = request.headers.value("range");
+            if (range.startsWith("bytes=0-"))
+                ++headerReads;
+            const auto start = range.mid(6).split('-').first().toLongLong();
+            if (!stalled && start >= 20 * 1024 * 1024 && start < 28 * 1024 * 1024) {
+                stalled = true;
+                return test_support::HttpResponse{.hold = true};
+            }
+            return rangeReply(request, bytes);
+        });
+        QVideoSink sink;
+        AttachmentMediaPlayer player;
+        player.setVideoSink(&sink);
+        player.stream(&h.api, source(bytes, "movie.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid(), 6000);
+        player.setPosition(45000);
+        QTRY_VERIFY_WITH_TIMEOUT(stalled, 5000);
+        QVERIFY(player.isPlaying() && player.hasVideo());
+        QPointer<const QIODevice> previous(player.sourceDevice());
+        QVERIFY(previous);
+        player.seekTo(2000);
+        QVERIFY(!previous);
+        QVERIFY(player.sourceDevice());
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.presentationPosition() - 2000) < 500, 6000);
+        QCOMPARE(headerReads, 1);
+        player.clearSource();
+    }
+
+    void largeVideoPoster_data() {
+        QTest::addColumn<bool>("nv12");
+        QTest::newRow("I420") << false;
+        QTest::newRow("NV12") << true;
+    }
+
+    void largeVideoPoster() {
+        QFETCH(bool, nv12);
+        QVideoFrameFormat fmt(QSize(3840, 2160),
+                              nv12 ? QVideoFrameFormat::Format_NV12 : QVideoFrameFormat::Format_YUV420P);
+        fmt.setColorRange(QVideoFrameFormat::ColorRange_Video);
+        fmt.setColorSpace(QVideoFrameFormat::ColorSpace_BT601);
+        QVideoFrame frame(fmt);
+        QVERIFY(frame.map(QVideoFrame::WriteOnly));
+        // Red and blue halves in limited-range BT.601 with a vertical brightness gradient.
+        for (int row = 0; row < frame.height(); ++row) {
+            auto* y = frame.bits(0) + row * frame.bytesPerLine(0);
+            const int brightness = qAbs(row - frame.height() / 2) / 9;
+            std::fill_n(y, 1920, 82 + brightness);
+            std::fill_n(y + 1920, 1920, 41 + brightness);
+        }
+        for (int row = 0; row < frame.height() / 2; ++row) {
+            auto* u = frame.bits(1) + row * frame.bytesPerLine(1);
+            auto* v = nv12 ? u + 1 : frame.bits(2) + row * frame.bytesPerLine(2);
+            for (int x = 0; x < 1920; ++x) {
+                u[x * (nv12 ? 2 : 1)] = x < 960 ? 90 : 240;
+                v[x * (nv12 ? 2 : 1)] = x < 960 ? 240 : 110;
+            }
+        }
+        frame.unmap();
+        test_support::ApiHarness h;
+        h.http.setHandler([](const auto&) { return test_support::HttpResponse{.hold = true}; });
+        AttachmentMediaPlayer player;
+        QSignalSpy posters(&player, &AttachmentMediaPlayer::posterReady);
+        player.stream(&h.api, source("test", "movie.mp4"), true);
+        QVERIFY(player.videoSink());
+        player.videoSink()->setVideoFrame(frame);
+        QVERIFY(posters.wait(6000));
+        const auto url = posters.first().first().toUrl().toEncoded();
+        const auto image = QImage::fromData(QByteArray::fromBase64(url.mid(url.indexOf(',') + 1)), "JPEG");
+        QCOMPARE(image.size(), QSize(400, 225));
+        const auto red = image.pixelColor(100, 110);
+        const auto blue = image.pixelColor(300, 110);
+        QVERIFY(red.red() > 235 && red.green() < 20 && red.blue() < 20);
+        QVERIFY(blue.red() < 20 && blue.green() < 20 && blue.blue() > 235);
+
+        // Compare with the prior Qt conversion order, allowing for JPEG quantization and chroma subsampling.
+        const auto reference = frame.toImage().scaled(image.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QCOMPARE(reference.size(), image.size());
+        int error = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const auto expected = reference.pixel(x, y);
+                const auto actual = image.pixel(x, y);
+                error += qAbs(qRed(expected) - qRed(actual)) + qAbs(qGreen(expected) - qGreen(actual)) +
+                         qAbs(qBlue(expected) - qBlue(actual));
+            }
+        }
+        const double meanError = double(error) / (3 * image.width() * image.height());
+        QVERIFY2(meanError < 5, qPrintable(QString::number(meanError)));
+        QVERIFY(!player.sourceDevice());
     }
 
     void videoPresentationPositionWaitsForTheSeekFrame() {

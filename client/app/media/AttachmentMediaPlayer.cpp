@@ -1,6 +1,7 @@
 #include "media/AttachmentMediaPlayer.h"
 #include "api/ApiClient.h"
 #include "config.hpp"
+#include "third_party/libyuv/include/libyuv/scale.h"
 #include "utils/log.hpp"
 
 #include <QBuffer>
@@ -37,6 +38,67 @@ namespace {
     constexpr auto kSeekBlockBytes = 2 * config::kStreamBlockBytes;
     constexpr auto kSequentialBlockBytes = 4 * config::kStreamBlockBytes;
     constexpr std::size_t kRecentBlocks = 8;
+    constexpr QSize kPosterSize(400, 225);
+
+    QImage posterImage(QVideoFrame& frame) {
+        auto format = frame.surfaceFormat();
+        const auto size = frame.size().scaled(kPosterSize, Qt::KeepAspectRatio);
+        const bool nv12 = frame.pixelFormat() == QVideoFrameFormat::Format_NV12;
+        if ((!nv12 && frame.pixelFormat() != QVideoFrameFormat::Format_YUV420P) || size.isEmpty() ||
+            size.width() >= frame.width() || format.viewport() != QRect(QPoint(), frame.size()) ||
+            format.rotation() != QtVideo::Rotation::None || format.isMirrored() ||
+            frame.rotation() != QtVideo::Rotation::None || frame.mirrored() || !frame.map(QVideoFrame::ReadOnly))
+            return frame.toImage();
+
+        // Downsample the planes first. Qt still converts the colors using the decoder's metadata,
+        // but only allocates an RGB image the size of the poster.
+        format.setFrameSize(size);
+        format.setViewport(QRect(QPoint(), size));
+        QVideoFrame scaled(format);
+        int rc = -1;
+        if (scaled.map(QVideoFrame::WriteOnly)) {
+            if (nv12) {
+                rc = libyuv::NV12Scale(frame.bits(0),
+                                       frame.bytesPerLine(0),
+                                       frame.bits(1),
+                                       frame.bytesPerLine(1),
+                                       frame.width(),
+                                       frame.height(),
+                                       scaled.bits(0),
+                                       scaled.bytesPerLine(0),
+                                       scaled.bits(1),
+                                       scaled.bytesPerLine(1),
+                                       size.width(),
+                                       size.height(),
+                                       libyuv::kFilterBox);
+            } else {
+                rc = libyuv::I420Scale(frame.bits(0),
+                                       frame.bytesPerLine(0),
+                                       frame.bits(1),
+                                       frame.bytesPerLine(1),
+                                       frame.bits(2),
+                                       frame.bytesPerLine(2),
+                                       frame.width(),
+                                       frame.height(),
+                                       scaled.bits(0),
+                                       scaled.bytesPerLine(0),
+                                       scaled.bits(1),
+                                       scaled.bytesPerLine(1),
+                                       scaled.bits(2),
+                                       scaled.bytesPerLine(2),
+                                       size.width(),
+                                       size.height(),
+                                       libyuv::kFilterBox);
+            }
+            scaled.unmap();
+        }
+        frame.unmap();
+        if (rc == 0) {
+            if (auto image = scaled.toImage(); !image.isNull())
+                return image;
+        }
+        return frame.toImage();
+    }
 
 #ifdef Q_OS_WASM
     // clang-format off
@@ -131,7 +193,7 @@ class AttachmentStream : public QIODevice {
 public:
     AttachmentStream(ApiClient* api, const Source& source);
     void cancel();
-    std::unique_ptr<AttachmentStream> restartForSeek(qint64 position) const;
+    std::unique_ptr<AttachmentStream> restartForSeek(qint64 position);
     bool hasInitialSeek() const { return m_initialSeek.has_value(); }
     void setInitialSeek(qint64 position) { m_initialSeek = position; }
     std::optional<qint64> takeInitialSeek() { return std::exchange(m_initialSeek, std::nullopt); }
@@ -193,13 +255,15 @@ void AttachmentStream::cancel() {
         m_transfer->abort();
 }
 
-std::unique_ptr<AttachmentStream> AttachmentStream::restartForSeek(qint64 position) const {
+std::unique_ptr<AttachmentStream> AttachmentStream::restartForSeek(qint64 position) {
     const std::lock_guard lock(m_read->mutex);
     if (m_read->state != State::Reading || !m_api)
         return {};
     auto replacement = std::make_unique<AttachmentStream>(m_api.data(), m_source);
-    replacement->m_firstBlock = m_firstBlock;
-    replacement->m_recentBlocks = m_recentBlocks;
+    // Stop the pending read under the same lock before transferring ownership of the cache.
+    m_read->state = State::Cancelled;
+    replacement->m_firstBlock = std::move(m_firstBlock);
+    replacement->m_recentBlocks = std::move(m_recentBlocks);
     replacement->m_nextBlock = m_nextBlock;
     replacement->m_initialSeek = position;
     return replacement;
@@ -530,12 +594,11 @@ void AttachmentMediaPlayer::preparePoster(QString posterSavePath) {
                                                   image = std::move(readyImage),
                                                   cpuFrame = std::move(cpuFrame)]() mutable {
                 if (image.isNull())
-                    image = cpuFrame.toImage();
+                    image = posterImage(cpuFrame);
                 QUrl result;
                 if (!image.isNull()) {
-                    constexpr QSize previewSize(400, 225);
-                    if (image.width() > previewSize.width() || image.height() > previewSize.height())
-                        image = image.scaled(previewSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    if (image.width() > kPosterSize.width() || image.height() > kPosterSize.height())
+                        image = image.scaled(kPosterSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
                     QBuffer encoded;
                     encoded.open(QIODevice::WriteOnly);
                     if (image.save(&encoded, "JPEG", 75)) {
