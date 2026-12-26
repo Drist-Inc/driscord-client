@@ -57,6 +57,8 @@ selectVideoShaderVariant(const QVideoFrameFormat& format,
 
 [[nodiscard]] QString videoVertexShaderPath();
 [[nodiscard]] QString videoFragmentShaderPath(VideoShaderVariant variant);
+[[nodiscard]] QString cameraGuidedCompositeShaderPath();
+[[nodiscard]] bool supportsCameraGuidedComposite(QRhi* rhi) noexcept;
 [[nodiscard]] QString videoShaderVariantName(VideoShaderVariant variant);
 [[nodiscard]] int videoShaderPlaneCount(VideoShaderVariant variant) noexcept;
 [[nodiscard]] std::optional<VideoColorCoeffs> videoColorCoeffs(VideoShaderVariant variant) noexcept;

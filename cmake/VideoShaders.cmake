@@ -77,6 +77,9 @@ function(driscord_add_video_shaders)
     _driscord_frag_variant(video_rgba video_rgb.frag)
     _driscord_frag_variant(video_rgbx video_rgb.frag OPAQUE_ALPHA)
 
+    # 6. Camera Fast Guided Filter GPU compositor (256x144 RG16F (a,b) + background texture)
+    _driscord_frag_variant(camera_guided_composite camera_guided_composite.frag)
+
     add_library(driscord_video_shaders STATIC
         "${CMAKE_SOURCE_DIR}/client/app/media/VideoShaderCatalog.h"
         "${CMAKE_SOURCE_DIR}/client/app/media/VideoShaderCatalog.cpp"

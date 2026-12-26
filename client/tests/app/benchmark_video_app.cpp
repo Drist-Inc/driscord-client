@@ -272,6 +272,13 @@ namespace {
             tpl.plane0 = bgra;
             return tpl;
         }
+        if (fmt == QVideoFrameFormat::Format_RGBA8888) {
+            tpl.planes = 1;
+            tpl.stride0 = w * 4;
+            tpl.plane0.resize(bgra.size());
+            require(libyuv::ARGBToABGR(bgra.data(), w * 4, tpl.plane0.data(), w * 4, w, h) == 0, "ARGBToABGR failed");
+            return tpl;
+        }
 
         // Convert BGRA -> I420 BT.709 limited first, then derive NV12 / YUYV / I420.
         std::vector<uint8_t> y(static_cast<size_t>(w) * h);
@@ -407,6 +414,7 @@ int main(int argc, char** argv) {
         const auto yuyvRing = make_ring(QVideoFrameFormat::Format_YUYV);
         const auto i420Ring = make_ring(QVideoFrameFormat::Format_YUV420P);
         const auto bgraRing = make_ring(QVideoFrameFormat::Format_BGRA8888);
+        const auto rgbaRing = make_ring(QVideoFrameFormat::Format_RGBA8888);
 
         {
             CameraEffects effects;
@@ -420,6 +428,7 @@ int main(int argc, char** argv) {
                      {"YUYV", &yuyvRing},
                      {"I420", &i420Ring},
                      {"BGRA", &bgraRing},
+                     {"RGBA", &rgbaRing},
                  }) {
                 const std::string name = std::string("CameraEffects.e2e Blur ") + fmtName + " " + label;
                 if (want(name.c_str())) {
@@ -438,6 +447,27 @@ int main(int argc, char** argv) {
                     require(delivered == submitted, "CameraEffects Blur delivery mismatch");
                     print_row(name.c_str(), r);
                 }
+            }
+
+            const std::string gpuName = std::string("CameraEffects.gpuPreview Blur NV12 ") + label;
+            if (want(gpuName.c_str())) {
+                auto gpuJob = effects.gpuPreviewJob();
+                CameraEffects::GpuCompositeFrame last;
+                uint64_t delivered = 0;
+                const auto deliverGpu = [&](const CameraEffects::GpuCompositeFrame& out) {
+                    require(out.foreground.isValid() && out.coeffsRg16f && out.coeffsRg16f->size() == 256 * 144 * 2 &&
+                                !out.background.isNull(),
+                            "invalid gpu preview blur frame");
+                    last = out;
+                    ++delivered;
+                };
+                uint64_t submitted = 0;
+                const auto r = run_bench(2, 8, rounds, [&](int i) {
+                    gpuJob(fresh_video_frame(nv12Ring[static_cast<size_t>(i % 3)]), deliverGpu);
+                    ++submitted;
+                });
+                require(delivered == submitted, "CameraEffects GPU Preview Blur delivery mismatch");
+                print_row(gpuName.c_str(), r);
             }
         }
 
@@ -464,6 +494,27 @@ int main(int argc, char** argv) {
                 });
                 require(delivered == submitted, "CameraEffects Image delivery mismatch");
                 print_row(name.c_str(), r);
+            }
+
+            const std::string gpuName = std::string("CameraEffects.gpuPreview Image(2Ksq) NV12 ") + label;
+            if (want(gpuName.c_str())) {
+                auto gpuJob = effects.gpuPreviewJob();
+                CameraEffects::GpuCompositeFrame last;
+                uint64_t delivered = 0;
+                const auto deliverGpu = [&](const CameraEffects::GpuCompositeFrame& out) {
+                    require(out.foreground.isValid() && out.coeffsRg16f && out.coeffsRg16f->size() == 256 * 144 * 2 &&
+                                !out.background.isNull(),
+                            "invalid gpu preview image frame");
+                    last = out;
+                    ++delivered;
+                };
+                uint64_t submitted = 0;
+                const auto r = run_bench(2, 8, rounds, [&](int i) {
+                    gpuJob(fresh_video_frame(nv12Ring[static_cast<size_t>(i % 3)]), deliverGpu);
+                    ++submitted;
+                });
+                require(delivered == submitted, "CameraEffects GPU Preview Image delivery mismatch");
+                print_row(gpuName.c_str(), r);
             }
         }
     }

@@ -203,6 +203,15 @@ QString videoFragmentShaderPath(VideoShaderVariant variant) {
     return {};
 }
 
+QString cameraGuidedCompositeShaderPath() {
+    return QStringLiteral(":/driscord/shaders/camera_guided_composite.frag.qsb");
+}
+
+bool supportsCameraGuidedComposite(QRhi* rhi) noexcept {
+    return rhi != nullptr &&
+           (rhi->isTextureFormatSupported(QRhiTexture::R16F) || rhi->isTextureFormatSupported(QRhiTexture::RGBA16F));
+}
+
 QString videoShaderVariantName(VideoShaderVariant variant) {
     switch (variant) {
         case VideoShaderVariant::Nv12Bt709Limited:

@@ -577,6 +577,60 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return !effects.loading(); }, 10000));
         QVERIFY(!effects.error().isEmpty());
     }
+
+    void gpuPreviewProducesGuidedCoeffsForBlurAndImage() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        const QString bgPath = temp.filePath(QStringLiteral("bg.png"));
+        QImage bgImg(128, 128, QImage::Format_RGBA8888);
+        bgImg.fill(QColor(30, 110, 200, 255));
+        QVERIFY(bgImg.save(bgPath, "PNG"));
+
+        {
+            CameraEffects effects;
+            effects.setMode(QStringLiteral("blur"));
+            QVERIFY(waitForReady(effects));
+            auto job = effects.gpuPreviewJob();
+
+            CameraEffects::GpuCompositeFrame got;
+            job(makeSolidRgbFrame(64, 48, QVideoFrameFormat::Format_RGBA8888, 220, 90, 30),
+                [&](const CameraEffects::GpuCompositeFrame& delivered) { got = delivered; });
+            QCOMPARE(got.effect, CameraEffects::GpuEffect::Blur);
+            QVERIFY(got.foreground.isValid());
+            QVERIFY(!got.foreground.isMapped());
+            QCOMPARE(got.coeffsSize, QSize(256, 144));
+            QVERIFY(got.coeffsRg16f != nullptr);
+            QCOMPARE(got.coeffsRg16f->size(), size_t{256 * 144 * 2});
+            QVERIFY(!got.background.isNull());
+            QVERIFY(got.background.width() <= 320 && got.background.height() <= 320);
+        }
+
+        {
+            CameraEffects effects;
+            effects.setImage(QUrl::fromLocalFile(bgPath));
+            effects.setMode(QStringLiteral("image"));
+            QVERIFY(waitForReady(effects));
+            auto job = effects.gpuPreviewJob();
+
+            CameraEffects::GpuCompositeFrame got;
+            job(makeSolidYuvFrame(64,
+                                  48,
+                                  QVideoFrameFormat::Format_NV12,
+                                  220,
+                                  90,
+                                  30,
+                                  QVideoFrameFormat::ColorSpace_BT709,
+                                  QVideoFrameFormat::ColorRange_Video),
+                [&](const CameraEffects::GpuCompositeFrame& delivered) { got = delivered; });
+            QCOMPARE(got.effect, CameraEffects::GpuEffect::Image);
+            QVERIFY(got.foreground.isValid());
+            QCOMPARE(got.coeffsSize, QSize(256, 144));
+            QVERIFY(got.coeffsRg16f != nullptr);
+            QCOMPARE(got.coeffsRg16f->size(), size_t{256 * 144 * 2});
+            QCOMPARE(got.background.size(), QSize(64, 48));
+        }
+    }
 };
 
 QTEST_MAIN(TestCameraEffects)
