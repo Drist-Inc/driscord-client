@@ -770,7 +770,7 @@ endif()
 
 if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    foreach(protocol IN ITEMS vless hysteria2)
+    foreach(protocol IN ITEMS vless hysteria2 socks5 http_connect)
         add_test(NAME test_proxy_call_e2e_${protocol}
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/proxy_call_e2e.py"
                 "${DRISCORD_PROXY_ENGINE_BINARY}" "$<TARGET_FILE:proxy_call_e2e>" ${protocol})

@@ -28,6 +28,51 @@ namespace {
                              5min);
     }
 
+    // LiveKit binds ICE/TCP on every interface. Advertise the monitor port instead
+    // so both proxied and direct dials reach it before the real TCP listener.
+    class MonitoredIce final : public SignalingSocket {
+    public:
+        explicit MonitoredIce(std::shared_ptr<QtSignalingSocket> socket)
+            : socket_(std::move(socket)) {}
+
+        std::expected<void, std::string>
+        open(const std::string& url, const std::string& token, Handlers handlers) override {
+            const auto from = " " + qgetenv("DRISCORD_TEST_TCP_ORIGIN") + " typ ";
+            const auto to = " " + qgetenv("DRISCORD_TEST_TCP_FRONT") + " typ ";
+            handlers.on_binary = [from, to, receive = std::move(handlers.on_binary)](std::string bytes) {
+                livekit::SignalResponse response;
+                if (response.ParseFromString(bytes)) {
+                    const auto redirect = [&](std::string* candidates) {
+                        auto text = QByteArray::fromStdString(*candidates);
+                        *candidates = text.replace(from, to).toStdString();
+                        bytes = response.SerializeAsString();
+                    };
+                    if (response.has_trickle())
+                        redirect(response.mutable_trickle()->mutable_candidateinit());
+                    else if (response.has_offer())
+                        redirect(response.mutable_offer()->mutable_sdp());
+                    else if (response.has_answer())
+                        redirect(response.mutable_answer()->mutable_sdp());
+                }
+                receive(std::move(bytes));
+            };
+            return socket_->open(url, token, std::move(handlers));
+        }
+
+        bool send(const std::string& bytes) override { return socket_->send(bytes); }
+        void close() override { socket_->close(); }
+        Route connected_route() const override { return socket_->connected_route(); }
+
+    private:
+        std::shared_ptr<QtSignalingSocket> socket_;
+    };
+
+    std::shared_ptr<SignalingSocket> monitored(const std::shared_ptr<QtSignalingSocket>& socket) {
+        if (socket->callProxy() && socket->callProxy()->type == CallProxy::Type::Http)
+            return std::make_shared<MonitoredIce>(socket);
+        return socket;
+    }
+
     struct Peer {
         Heard heard;
         WebRtcRuntime runtime{livekit_runtime_config()};
@@ -36,7 +81,7 @@ namespace {
 
         explicit Peer(SignalingThread& thread)
             : socket(std::make_shared<QtSignalingSocket>(thread))
-            , client(runtime, socket, heard.callbacks(), LiveKitClient::Mode::Call, socket->callProxy()) {}
+            , client(runtime, monitored(socket), heard.callbacks(), LiveKitClient::Mode::Call, socket->callProxy()) {}
 
         void microphone() {
             client.set_audio_processing({false, NoiseSuppression::Off, false});
@@ -58,12 +103,28 @@ private slots:
         auto route = std::make_shared<ServerRoute>(QUrl(origin));
         ProxyManager manager(route, nullptr);
         QSignalSpy ready(&manager, &ProxyManager::routeReady);
-        CallProxy link;
-        link.type = CallProxy::Type::Link;
-        link.link = qgetenv("DRISCORD_TEST_LINK").toStdString();
-        QVERIFY(manager.apply(link));
-        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 3000);
-        QVERIFY(manager.tunnel()->state() == ProxyTunnel::State::Ready);
+        CallProxy proxy;
+        const auto protocol = qgetenv("DRISCORD_TEST_PROTOCOL");
+        const bool link = protocol == "vless" || protocol == "hysteria2";
+        if (link) {
+            proxy.type = CallProxy::Type::Link;
+            proxy.link = qgetenv("DRISCORD_TEST_LINK").toStdString();
+        } else {
+            QVERIFY(protocol == "socks5" || protocol == "http_connect");
+            proxy.type = protocol == "socks5" ? CallProxy::Type::Socks5 : CallProxy::Type::Http;
+            proxy.host = "127.0.0.1";
+            proxy.port = qgetenv("DRISCORD_TEST_PROXY_PORT").toUShort();
+            proxy.username = "test";
+            proxy.password = qgetenv("DRISCORD_TEST_PROXY_PASSWORD").toStdString();
+            QVERIFY(proxy.port && !proxy.password.empty());
+        }
+        QVERIFY(manager.apply(proxy));
+        if (link) {
+            QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 3000);
+            QVERIFY(manager.tunnel()->state() == ProxyTunnel::State::Ready);
+        } else {
+            QVERIFY(!manager.tunnel());
+        }
 
         SignalingThread signaling(route);
         Peer alice(signaling), bob(signaling);
@@ -116,12 +177,13 @@ private slots:
         // The parent stops only the remote proxy. The SFU and both route monitors stay up.
         QVERIFY(QFile("media-ready").open(QIODevice::WriteOnly));
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists("proxy-down"), 2500);
-        // Exercise a new connection during the remote outage, before the local engine exits.
+        // Redial with the same route while the proxy is unavailable.
         Peer redial(signaling);
         redial.client.connect(url, ticket("redial"));
         const auto ticks = audio.ticks();
         const auto frames = slides.ticks();
         QTest::qWait(400); // Let the receiver drain packets already in its jitter buffers.
+        const auto reverseAudioCount = alice.heard.audio.total().frames;
         const auto audioCount = bob.heard.audio.total().frames;
         const auto cameraCount = bob.heard.frame_count(livekit::CAMERA);
         const auto screenCount = bob.heard.frame_count(livekit::SCREEN_SHARE);
@@ -129,20 +191,26 @@ private slots:
         QVERIFY(audio.ticks() > ticks + 20);
         QVERIFY(slides.ticks() > frames + 4);
         QCOMPARE(redial.heard.counts().joins, 0u);
+        QCOMPARE(alice.heard.audio.total().frames, reverseAudioCount);
         QCOMPARE(bob.heard.audio.total().frames, audioCount);
         QCOMPARE(bob.heard.frame_count(livekit::CAMERA), cameraCount);
         QCOMPARE(bob.heard.frame_count(livekit::SCREEN_SHARE), screenCount);
 
         // A dead local helper must also leave a blocked route for the next call.
         const auto processes = QCoreApplication::instance()->findChildren<QProcess*>();
-        QCOMPARE(processes.size(), 1);
-        processes.front()->kill();
-        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 2000);
-        Peer retry(signaling);
-        QVERIFY(retry.socket->callProxy().has_value());
-        retry.client.connect(url, ticket("retry"));
-        QTRY_VERIFY_WITH_TIMEOUT(retry.heard.counts().errors || retry.heard.counts().closed, 2000);
-        QCOMPARE(retry.heard.counts().joins, 0u);
+        QCOMPARE(processes.size(), link ? 1 : 0);
+        if (link) {
+            processes.front()->kill();
+            QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 2000);
+            Peer retry(signaling);
+            QVERIFY(retry.socket->callProxy().has_value());
+            retry.client.connect(url, ticket("retry"));
+            QTRY_VERIFY_WITH_TIMEOUT(retry.heard.counts().errors || retry.heard.counts().closed, 2000);
+            QCOMPARE(retry.heard.counts().joins, 0u);
+        } else {
+            // Windows retries a refused TCP connection for about four seconds.
+            QTRY_VERIFY_WITH_TIMEOUT(redial.heard.counts().errors || redial.heard.counts().closed, 6000);
+        }
         QCOMPARE(redial.heard.counts().joins, 0u);
         redial.client.disconnect();
         slides.stop();

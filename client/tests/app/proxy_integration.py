@@ -69,7 +69,7 @@ def free_port(kind):
 
 @contextmanager
 def listener(command, kind, port, config=None):
-    # Poll the bind address without consuming a TLS handshake or sending a UDP datagram.
+    # A bind probe can temporarily occupy the port while the TCP server starts.
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as process:
         try:
             if config:
@@ -79,12 +79,17 @@ def listener(command, kind, port, config=None):
                 if process.poll() is not None:
                     raise RuntimeError(f"{command[0]} exited during startup")
                 with socket.socket(socket.AF_INET, kind) as probe:
-                    try:
-                        probe.bind((LOOPBACK, port))
-                    except OSError as error:
-                        if error.errno != errno.EADDRINUSE:
-                            raise
-                        break
+                    if kind == socket.SOCK_STREAM:
+                        probe.settimeout(0.02)
+                        if probe.connect_ex((LOOPBACK, port)) == 0:
+                            break
+                    else:
+                        try:
+                            probe.bind((LOOPBACK, port))
+                        except OSError as error:
+                            if error.errno != errno.EADDRINUSE:
+                                raise
+                            break
                 time.sleep(0.02)
             else:
                 raise TimeoutError(f"{command[0]} did not start")
@@ -119,6 +124,12 @@ def tunnel(binary, targets, cert, key, handshake_port):
         inbound.update(type="hysteria2", users=[{"name": "local", "password": password}])
         tls.update(certificate_path=str(cert), key_path=str(key))
         link = f"hy2://{password}@{LOOPBACK}:{port}/?sni={SNI}"
+    with serve_proxy(binary, targets, inbound, kind) as process:
+        yield link, process
+
+
+@contextmanager
+def serve_proxy(binary, targets, inbound, kind):
     config = {
         "log": {"disabled": True},
         "inbounds": [inbound],
@@ -126,13 +137,13 @@ def tunnel(binary, targets, cert, key, handshake_port):
         "route": {"rules": [
             *({"network": network, "ip_cidr": [ip + "/32"], "port": target,
                "action": "route", "outbound": "origin",
-               **({"override_address": LOOPBACK} if os.name == "nt" and network == "tcp" else {})}
+               **({"override_address": LOOPBACK} if os.name == "nt" and not ip.startswith("127.") else {})}
               for network, ip, target in targets),
             {"action": "reject"},
         ]},
     }
-    with listener([binary, "run", "-c", "stdin"], kind, port, config) as process:
-        yield link, process
+    with listener([binary, "run", "-c", "stdin"], kind, inbound["listen_port"], config) as process:
+        yield process
 
 
 @contextmanager
