@@ -47,6 +47,7 @@ public:
     void setVideoFrame(const QVideoFrame& frame) override;
     void setGuidedCameraFrame(const GuidedCameraFrame& frame) override;
     [[nodiscard]] bool supportsGuidedCamera() const noexcept override;
+    void setGuidedSupportListener(std::function<void()> onChanged) override;
 
     [[nodiscard]] QRectF sourceRect() const noexcept { return m_sourceRect; }
     [[nodiscard]] QRectF contentRect() const noexcept { return m_contentRect; }
@@ -62,6 +63,7 @@ signals:
     void sourceRectChanged();
     void contentRectChanged();
     void activeShaderVariantChanged();
+    void guidedCameraSupportChanged(bool supported);
 
 protected:
     void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
@@ -85,6 +87,7 @@ private:
     QVideoFrame m_frame;
     std::optional<GuidedCameraFrame> m_guidedFrame;
     std::atomic<bool> m_rhiSupportsGuided{false};
+    std::function<void()> m_guidedSupportListener;
     uint64_t m_frameSerial = 0;
     uint64_t m_preparedSerial = 0;
     QSize m_softwareImageSize;

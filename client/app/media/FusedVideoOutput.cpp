@@ -3,6 +3,7 @@
 #include "media/FusedVideoMaterial.h"
 #include "third_party/libyuv/include/libyuv/convert_argb.h"
 #include <QImage>
+#include <QMetaObject>
 #include <QQuickWindow>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
@@ -209,9 +210,13 @@ void FusedVideoOutput::setVideoFrame(const QVideoFrame& frame) {
 }
 
 void FusedVideoOutput::setGuidedCameraFrame(const GuidedCameraFrame& frame) {
-    if (frame.effect == GuidedCameraFrame::Effect::Off || !frame.coeffsAR16f || !frame.coeffsBR16f ||
-        frame.background.isNull()) {
+    if (frame.effect == GuidedCameraFrame::Effect::Off) {
         setVideoFrame(frame.foreground);
+        return;
+    }
+    // Never expose raw uncomposited foreground if guided payload is incomplete or QRhi R16F is unavailable.
+    if (!frame.coeffsAR16f || !frame.coeffsBR16f || frame.background.isNull() ||
+        !m_rhiSupportsGuided.load(std::memory_order_acquire)) {
         return;
     }
     m_guidedFrame = frame;
@@ -241,6 +246,10 @@ void FusedVideoOutput::setGuidedCameraFrame(const GuidedCameraFrame& frame) {
 
 bool FusedVideoOutput::supportsGuidedCamera() const noexcept {
     return m_rhiSupportsGuided.load(std::memory_order_acquire);
+}
+
+void FusedVideoOutput::setGuidedSupportListener(std::function<void()> onChanged) {
+    m_guidedSupportListener = std::move(onChanged);
 }
 
 void FusedVideoOutput::updateGeometryRects(const QVideoFrameFormat* cachedFormat) {
@@ -434,9 +443,24 @@ QSGNode* FusedVideoOutput::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 
     QRhi* rhi = win->rhi();
     const bool guidedSupported = rhi != nullptr && supportsCameraGuidedComposite(rhi);
-    m_rhiSupportsGuided.store(guidedSupported, std::memory_order_release);
+    const bool prevSupported = m_rhiSupportsGuided.exchange(guidedSupported, std::memory_order_acq_rel);
+    if (prevSupported != guidedSupported) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, guidedSupported] {
+                if (m_guidedSupportListener)
+                    m_guidedSupportListener();
+                emit guidedCameraSupportChanged(guidedSupported);
+            },
+            Qt::QueuedConnection);
+    }
 
-    if (m_guidedFrame && m_guidedFrame->effect != GuidedCameraFrame::Effect::Off && guidedSupported) {
+    if (m_guidedFrame && m_guidedFrame->effect != GuidedCameraFrame::Effect::Off) {
+        // Privacy guard: if QRhi R16F became unavailable, keep the last composed node rather than
+        // revealing the raw uncomposited foreground; the next frame will use the CPU compositor.
+        if (!guidedSupported)
+            return oldNode;
+
         if (m_paintNodeKind != PaintNodeKind::GuidedCamera) {
             delete oldNode;
             oldNode = nullptr;

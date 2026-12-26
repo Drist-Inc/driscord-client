@@ -1017,6 +1017,9 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
             }
 
             // Build an upright RGBA8888/RGBX8888 foreground matching coeffs and background UV space.
+            const bool mirrored = frame.mirrored();
+            const qint64 startTime = frame.startTime();
+            const qint64 endTime = frame.endTime();
             if (mappedScope.mappedFrame) {
                 mappedScope.mappedFrame->unmap();
                 mappedScope.mappedFrame = nullptr;
@@ -1031,9 +1034,9 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
                 return;
             }
             payload.foreground.setRotation(QtVideo::Rotation::None);
-            payload.foreground.setMirrored(frame.mirrored());
-            payload.foreground.setStartTime(frame.startTime());
-            payload.foreground.setEndTime(frame.endTime());
+            payload.foreground.setMirrored(mirrored);
+            payload.foreground.setStartTime(startTime);
+            payload.foreground.setEndTime(endTime);
             payload.coeffsAR16f = std::move(coeffsA);
             payload.coeffsBR16f = std::move(coeffsB);
 

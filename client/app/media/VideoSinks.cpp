@@ -49,11 +49,17 @@ namespace {
             target.videoSink->setVideoFrame(frame);
     }
 
-    void deliverGuidedToTarget(const RegisteredSink& target, const GuidedCameraFrame& frame) {
-        if (target.direct)
+    bool deliverGuidedToTarget(const RegisteredSink& target, const GuidedCameraFrame& frame) {
+        if (frame.effect == GuidedCameraFrame::Effect::Off) {
+            deliverToTarget(target, frame.foreground);
+            return true;
+        }
+        // Privacy guard: never deliver raw uncomposited foreground to a non-guided sink.
+        if (target.direct != nullptr && target.direct->supportsGuidedCamera()) {
             target.direct->setGuidedCameraFrame(frame);
-        else if (target.videoSink)
-            target.videoSink->setVideoFrame(frame.foreground);
+            return true;
+        }
+        return false;
     }
 
     QVideoFrame
@@ -83,7 +89,7 @@ VideoSinks::VideoSinks(QObject* parent)
     : QObject(parent)
     , m_frames(std::make_unique<Frames>()) {}
 
-VideoSinks::~VideoSinks() = default;
+VideoSinks::~VideoSinks() { m_selfCameraGuided->store(false, std::memory_order_release); }
 
 bool VideoSinks::webPictureInPictureAvailable() const {
 #ifdef __EMSCRIPTEN__
@@ -113,6 +119,12 @@ void VideoSinks::registerSink(const QString& id, QObject* sink) {
 
     QVideoFrame held;
     QObject::connect(sink, &QObject::destroyed, this, &VideoSinks::onSinkDestroyed, Qt::UniqueConnection);
+    if (resolved.direct != nullptr && id == kSelfCamera) {
+        resolved.direct->setGuidedSupportListener([self = QPointer<VideoSinks>(this)] {
+            if (self)
+                self->refreshSelfCameraGuided();
+        });
+    }
     {
         QMutexLocker lock(&m_mutex);
         auto& sinks = m_frames->streams[id].sinks;
@@ -122,6 +134,8 @@ void VideoSinks::registerSink(const QString& id, QObject* sink) {
             sinks.append(resolved);
         if (!m_frames->held.isEmpty())
             held = m_frames->held.value(id);
+        if (id == kSelfCamera)
+            updateSelfCameraGuidedLocked();
     }
 
     if (held.isValid())
@@ -144,9 +158,13 @@ void VideoSinks::unregisterSink(const QString& id, QObject* sink) {
             discarded.swap(found->pending);
             m_frames->streams.erase(found);
         }
+        if (id == kSelfCamera)
+            updateSelfCameraGuidedLocked();
     }
 
     lock.unlock();
+    if (removed.direct != nullptr && id == kSelfCamera)
+        removed.direct->setGuidedSupportListener({});
     if (removed.object != nullptr)
         deliverToTarget(removed, QVideoFrame());
     else if (sink != nullptr)
@@ -167,6 +185,26 @@ void VideoSinks::onSinkDestroyed(QObject* sink) {
             discarded.append(std::move(*it->pending));
         it = it->sinks.isEmpty() ? m_frames->streams.erase(it) : std::next(it);
     }
+    updateSelfCameraGuidedLocked();
+}
+
+void VideoSinks::updateSelfCameraGuidedLocked() {
+    const auto stream = m_frames->streams.constFind(kSelfCamera);
+    const bool supported = stream != m_frames->streams.cend() && !stream->sinks.isEmpty() &&
+                           !m_frames->isHeld(kSelfCamera) &&
+                           std::ranges::all_of(stream->sinks, [](const RegisteredSink& entry) {
+                               return entry.direct != nullptr && entry.direct->supportsGuidedCamera();
+                           });
+    m_selfCameraGuided->store(supported, std::memory_order_release);
+}
+
+void VideoSinks::refreshSelfCameraGuided() {
+    QMutexLocker lock(&m_mutex);
+    updateSelfCameraGuidedLocked();
+}
+
+std::shared_ptr<const std::atomic<bool>> VideoSinks::selfCameraGuidedFlag() const noexcept {
+    return m_selfCameraGuided;
 }
 
 template<typename View>
@@ -276,14 +314,8 @@ void VideoSinks::show(const QString& id, const GuidedCameraFrame& frame) {
         enqueue(id, frame);
 }
 
-bool VideoSinks::supportsGuidedCamera(const QString& id) {
-    QMutexLocker lock(&m_mutex);
-    const auto stream = m_frames->streams.constFind(id);
-    if (stream == m_frames->streams.cend() || stream->sinks.isEmpty() || m_frames->isHeld(id))
-        return false;
-    return std::ranges::all_of(stream->sinks, [](const RegisteredSink& entry) {
-        return entry.direct != nullptr && entry.direct->supportsGuidedCamera();
-    });
+bool VideoSinks::supportsGuidedCamera(const QString& id) const noexcept {
+    return id == kSelfCamera && m_selfCameraGuided->load(std::memory_order_acquire);
 }
 
 void VideoSinks::enqueue(const QString& id, PendingFrame frame) {
@@ -332,7 +364,8 @@ void VideoSinks::deliverPending() {
     discarded.clear();
     if (directFirst) {
         if (const auto* guided = std::get_if<GuidedCameraFrame>(&directFirst->frame)) {
-            deliverGuidedToTarget(directFirst->target, *guided);
+            if (!deliverGuidedToTarget(directFirst->target, *guided))
+                m_selfCameraGuided->store(false, std::memory_order_release);
         } else {
             const QVideoFrame wrapped = wrapPending(directFirst->frame);
             deliverToTarget(directFirst->target, wrapped);
@@ -374,7 +407,8 @@ void VideoSinks::deliverGuided(const QString& id, const GuidedCameraFrame& frame
         }
     }
     if (singleTarget.object != nullptr) {
-        deliverGuidedToTarget(singleTarget, frame);
+        if (!deliverGuidedToTarget(singleTarget, frame) && id == kSelfCamera)
+            m_selfCameraGuided->store(false, std::memory_order_release);
         return;
     }
     for (const auto& [guard, target] : multiTargets) {
@@ -390,7 +424,8 @@ void VideoSinks::deliverGuided(const QString& id, const GuidedCameraFrame& frame
             if (!stillRegistered)
                 continue;
         }
-        deliverGuidedToTarget(target, frame);
+        if (!deliverGuidedToTarget(target, frame) && id == kSelfCamera)
+            m_selfCameraGuided->store(false, std::memory_order_release);
     }
 }
 
@@ -441,12 +476,16 @@ void VideoSinks::hold(const QString& id, const driscord::media::BgraVideoFrameVi
     QMutexLocker lock(&m_mutex);
     auto& held = m_frames->held[id];
     auto previous = std::exchange(held, wrapped);
+    if (id == kSelfCamera)
+        updateSelfCameraGuidedLocked();
     lock.unlock();
     deliver(id, wrapped, true, true);
 }
 void VideoSinks::forget(const QString& id) {
     QMutexLocker lock(&m_mutex);
     const auto previous = m_frames->held.take(id);
+    if (id == kSelfCamera)
+        updateSelfCameraGuidedLocked();
     lock.unlock();
 }
 
@@ -460,5 +499,6 @@ void VideoSinks::reset() {
     Frames previous;
     m_frames->streams.swap(previous.streams);
     m_frames->held.swap(previous.held);
+    m_selfCameraGuided->store(false, std::memory_order_release);
     lock.unlock();
 }

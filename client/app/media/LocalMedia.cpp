@@ -63,8 +63,8 @@ LocalMedia::LocalMedia(MediaContext& context, VideoSinks* sinks, QObject* parent
               if (guard)
                   guard->show(VideoSinks::kSelfCamera, frame);
           },
-          [guard = QPointer<VideoSinks>(sinks)]() {
-              return guard && guard->supportsGuidedCamera(VideoSinks::kSelfCamera);
+          [guidedFlag = sinks ? sinks->selfCameraGuidedFlag() : std::shared_ptr<const std::atomic<bool>>{}]() {
+              return guidedFlag && guidedFlag->load(std::memory_order_acquire);
           })
     , m_screenResolution(video_settings_store::loadScreenResolution())
     , m_screenFps(video_settings_store::loadScreenFps(m_sharing.default_fps()))

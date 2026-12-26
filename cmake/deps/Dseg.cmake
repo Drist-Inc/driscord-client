@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/../DriscordHelpers.cmake)
 
-driscord_cache_from_env(DRISCORD_DSEG_TAG STRING "v0.1.2" "Git tag or commit of Drist-Inc/dseg")
+driscord_cache_from_env(DRISCORD_DSEG_TAG STRING "v0.1.3" "Git tag or commit of Drist-Inc/dseg")
 driscord_cache_from_env(DRISCORD_DSEG_GIT_REPOSITORY STRING "" "Optional git repository URL override for Drist-Inc/dseg")
 driscord_cache_from_env(DRISCORD_DSEG_MODEL_FILE FILEPATH "" "Optional path to pre-downloaded portrait_pp_humansegv2_lite.dseg")
 driscord_cache_from_env(DRISCORD_DSEG_MODEL_SHA256 STRING "634a42a5c6efb9972406a2329ff2186dd1d6089b3e46c5035402715a0fc794d5" "Expected SHA256 of portrait_pp_humansegv2_lite.dseg")

@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVideoFrame>
 #include <QtQml/qqmlregistration.h>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -41,7 +42,8 @@ public:
     void show(const QString& id, const driscord::media::VideoFrameView& frame);
     void show(const QString& id, const QVideoFrame& frame);
     void show(const QString& id, const GuidedCameraFrame& frame);
-    [[nodiscard]] bool supportsGuidedCamera(const QString& id);
+    [[nodiscard]] bool supportsGuidedCamera(const QString& id) const noexcept;
+    [[nodiscard]] std::shared_ptr<const std::atomic<bool>> selfCameraGuidedFlag() const noexcept;
     void clear(const QString& id);
     void hold(const QString& id, const driscord::media::BgraVideoFrameView& frame);
     void forget(const QString& id);
@@ -55,9 +57,12 @@ private:
     void deliverPending();
     void deliver(const QString& id, const QVideoFrame& frame, bool local, bool discardPending);
     void deliverGuided(const QString& id, const GuidedCameraFrame& frame, bool discardPending);
+    void updateSelfCameraGuidedLocked();
+    void refreshSelfCameraGuided();
     void onSinkDestroyed(QObject* sink);
 
     QMutex m_mutex;
+    std::shared_ptr<std::atomic<bool>> m_selfCameraGuided = std::make_shared<std::atomic<bool>>(false);
     struct Frames;
     std::unique_ptr<Frames> m_frames;
 };
