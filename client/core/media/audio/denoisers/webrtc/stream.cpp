@@ -5,6 +5,8 @@
 #include "modules/audio_processing/audio_buffer.h"
 #include "utils/log.hpp"
 
+#include <sysaudio/pcm.hpp>
+
 #include <algorithm>
 #include <array>
 #include <span>
@@ -52,11 +54,9 @@ namespace driscord::media::denoisers {
         if (channels < 2)
             return;
         for (size_t channel = 1; channel < channels; ++channel) {
-            const auto* other = audio.channels_const()[channel];
-            for (size_t i = 0; i < mono.size(); ++i) mono[i] += other[i];
+            sysaudio::mix_add_f32(mono, std::span<const float>(audio.channels_const()[channel], mono.size()));
         }
-        const float scale = 1.0f / static_cast<float>(channels);
-        for (auto& sample : mono) sample *= scale;
+        sysaudio::scale_float_s16(mono, 1.0f / static_cast<float>(channels));
     }
 
     Stream::Stream()

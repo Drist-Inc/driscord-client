@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/../DriscordHelpers.cmake)
 
-driscord_cache_from_env(DRISCORD_RNNOISE_TAG STRING "v0.2-driscord.8"
+driscord_cache_from_env(DRISCORD_RNNOISE_TAG STRING "c50df15ade3a60528c7e134c1a64085caebe8f7d"
     "Git tag or commit of Drist-Inc/rnnoise")
 driscord_cache_from_env(DRISCORD_RNNOISE_GIT_REPOSITORY STRING ""
     "Optional git repository URL override for Drist-Inc/rnnoise")

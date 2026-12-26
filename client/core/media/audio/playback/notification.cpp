@@ -4,6 +4,8 @@
 #include "soundboard.hpp"
 #include "utils/log.hpp"
 
+#include <sysaudio/pcm.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -139,6 +141,37 @@ namespace driscord::media {
             output.size() % channels != 0)
             return;
         std::scoped_lock lock(mutex_);
+        const bool has_soundboard = soundboard_position_ < soundboard_.size();
+        const bool has_clip = position_ < clip_.size();
+        const bool has_ring = ring_position_ < ring_end_;
+
+        // Fast path: 1:1 mono mixing without resampling via SIMD sysaudio::mix_add_s16.
+        if (channels == 1) {
+            if (has_soundboard && !has_clip && !has_ring && sample_rate_hz == soundboard::kSampleRate &&
+                soundboard_position_ == std::floor(soundboard_position_)) {
+                const auto pos = static_cast<size_t>(soundboard_position_);
+                const size_t count = std::min(output.size(), soundboard_.size() - pos);
+                sysaudio::mix_add_s16(output.first(count),
+                                      std::span<const int16_t>(soundboard_).subspan(pos, count),
+                                      soundboard_volume_);
+                soundboard_position_ += static_cast<double>(count);
+                playing_.store(soundboard_position_ < soundboard_.size(), std::memory_order_release);
+                return;
+            }
+            if (has_clip && !has_soundboard && !has_ring && sample_rate_hz == detail::kNotificationSampleRateHz &&
+                position_ == std::floor(position_)) {
+                const auto pos = static_cast<size_t>(position_);
+                const size_t count = std::min(output.size(), clip_.size() - pos);
+                sysaudio::mix_add_s16(output.first(count), clip_.subspan(pos, count), volume_);
+                position_ += static_cast<double>(count);
+                if (position_ >= clip_.size()) {
+                    clip_ = {};
+                }
+                playing_.store(position_ < clip_.size(), std::memory_order_release);
+                return;
+            }
+        }
+
         const double step = static_cast<double>(detail::kNotificationSampleRateHz) / sample_rate_hz;
         const double soundboard_step = static_cast<double>(soundboard::kSampleRate) / sample_rate_hz;
         for (size_t frame = 0; frame < output.size() / channels; ++frame) {

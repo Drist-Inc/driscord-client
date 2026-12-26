@@ -26,7 +26,8 @@ target_include_directories(driscord_notification
     PUBLIC "${_notification_root}/client/core"
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/notification-sounds"
 )
-target_link_libraries(driscord_notification PUBLIC driscord_shared)
+include("${_notification_root}/cmake/deps/Sysaudio.cmake")
+target_link_libraries(driscord_notification PUBLIC driscord_shared PRIVATE sysaudio::sysaudio)
 if(MSVC)
     target_compile_options(driscord_notification PRIVATE /W4)
 else()
