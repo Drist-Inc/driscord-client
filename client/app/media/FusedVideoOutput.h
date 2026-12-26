@@ -9,7 +9,9 @@
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <QtQml/qqmlregistration.h>
+#include <atomic>
 #include <cstdint>
+#include <optional>
 
 class FusedVideoOutput
     : public QQuickItem
@@ -43,6 +45,8 @@ public:
     [[nodiscard]] FillMode fillMode() const noexcept { return m_fillMode; }
     void setFillMode(FillMode mode);
     void setVideoFrame(const QVideoFrame& frame) override;
+    void setGuidedCameraFrame(const GuidedCameraFrame& frame) override;
+    [[nodiscard]] bool supportsGuidedCamera() const noexcept override;
 
     [[nodiscard]] QRectF sourceRect() const noexcept { return m_sourceRect; }
     [[nodiscard]] QRectF contentRect() const noexcept { return m_contentRect; }
@@ -68,6 +72,7 @@ private:
     {
         None,
         Fused,
+        GuidedCamera,
         Software,
     };
 
@@ -78,6 +83,8 @@ private:
 
     QVideoSink* m_videoSink = nullptr;
     QVideoFrame m_frame;
+    std::optional<GuidedCameraFrame> m_guidedFrame;
+    std::atomic<bool> m_rhiSupportsGuided{false};
     uint64_t m_frameSerial = 0;
     uint64_t m_preparedSerial = 0;
     QSize m_softwareImageSize;

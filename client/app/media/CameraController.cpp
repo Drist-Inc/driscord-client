@@ -73,15 +73,22 @@ struct CameraController::FrameState {
     std::atomic<uint64_t> opening{0};
     std::mutex previewMutex;
     std::optional<QVideoFrame> preview;
+    std::optional<GuidedCameraFrame> guidedPreview;
     uint64_t previewGeneration = 0;
     uint64_t previewOpening = 0;
     bool previewQueued = false;
 };
 
-CameraController::CameraController(media::CameraCapture& capture, Preview preview, QObject* parent)
+CameraController::CameraController(media::CameraCapture& capture,
+                                   Preview preview,
+                                   GuidedPreview guidedPreview,
+                                   SupportsGuidedPreview supportsGuidedPreview,
+                                   QObject* parent)
     : QObject(parent)
     , m_capture(capture)
     , m_preview(std::move(preview))
+    , m_guidedPreview(std::move(guidedPreview))
+    , m_supportsGuidedPreview(std::move(supportsGuidedPreview))
     , m_frames(std::make_shared<FrameState>()) {
     m_session.setVideoSink(&m_sink);
     connect(
@@ -94,48 +101,87 @@ CameraController::CameraController(media::CameraCapture& capture, Preview previe
             const auto state = m_frames;
             const auto generation = state->generation.load();
             const auto opening = state->opening.load();
+            const bool canUseGpuPreview = m_guidedPreview && m_supportsGuidedPreview && m_supportsGuidedPreview();
             m_capture.offer_frame([copy = QVideoFrame(frame),
-                                   process = m_effects.frameJob(),
+                                   processCpu = m_effects.frameJob(),
+                                   processGpu =
+                                       canUseGpuPreview ? m_effects.gpuPreviewJob() : CameraEffects::GpuPreviewJob{},
                                    guard = QPointer<CameraController>(this),
                                    state,
                                    generation,
                                    opening](media::CameraCapture& capture) mutable {
                 if (state->generation.load() != generation || !capture.opening(opening))
                     return;
-                process(std::move(copy), [state, generation, opening, guard, &capture](const QVideoFrame& ready) {
-                    if (state->generation.load() != generation || !capture.opening(opening))
-                        return;
-                    submitFrame(ready, capture);
-                    bool schedule;
-                    {
-                        std::scoped_lock lock(state->previewMutex);
-                        state->preview = ready;
-                        state->previewGeneration = generation;
-                        state->previewOpening = opening;
-                        schedule = !state->previewQueued;
-                        state->previewQueued = true;
-                    }
-                    if (schedule) {
-                        QMetaObject::invokeMethod(
-                            QCoreApplication::instance(),
-                            [state, guard] {
-                                std::optional<QVideoFrame> latest;
-                                uint64_t generation;
-                                uint64_t opening;
-                                {
-                                    std::scoped_lock lock(state->previewMutex);
-                                    latest = std::exchange(state->preview, std::nullopt);
-                                    generation = state->previewGeneration;
-                                    opening = state->previewOpening;
-                                    state->previewQueued = false;
-                                }
-                                if (guard && latest && state->generation.load() == generation &&
-                                    guard->m_capture.opening(opening))
+
+                auto schedulePreviewFlush = [state, guard] {
+                    QMetaObject::invokeMethod(
+                        QCoreApplication::instance(),
+                        [state, guard] {
+                            std::optional<QVideoFrame> latest;
+                            std::optional<GuidedCameraFrame> latestGuided;
+                            uint64_t generation;
+                            uint64_t opening;
+                            {
+                                std::scoped_lock lock(state->previewMutex);
+                                latest = std::exchange(state->preview, std::nullopt);
+                                latestGuided = std::exchange(state->guidedPreview, std::nullopt);
+                                generation = state->previewGeneration;
+                                opening = state->previewOpening;
+                                state->previewQueued = false;
+                            }
+                            if (guard && state->generation.load() == generation && guard->m_capture.opening(opening)) {
+                                if (latestGuided && guard->m_guidedPreview)
+                                    guard->m_guidedPreview(*latestGuided);
+                                else if (latest)
                                     guard->m_preview(*latest);
-                            },
-                            Qt::QueuedConnection);
-                    }
-                });
+                            }
+                        },
+                        Qt::QueuedConnection);
+                };
+
+                // Single segmentation + EMA pass per frame:
+                // - Preview-only (!capture.active()) with QRhi R16F support -> GPU guided shader path.
+                // - Active call (capture.active()) or software/no-R16F -> CPU direct-slot zero-copy path.
+                if (!capture.active() && processGpu) {
+                    processGpu(
+                        std::move(copy),
+                        [state, generation, opening, &capture, schedulePreviewFlush](const GuidedCameraFrame& guided) {
+                            if (state->generation.load() != generation || !capture.opening(opening))
+                                return;
+                            bool schedule;
+                            {
+                                std::scoped_lock lock(state->previewMutex);
+                                state->preview.reset();
+                                state->guidedPreview = guided;
+                                state->previewGeneration = generation;
+                                state->previewOpening = opening;
+                                schedule = !state->previewQueued;
+                                state->previewQueued = true;
+                            }
+                            if (schedule)
+                                schedulePreviewFlush();
+                        });
+                    return;
+                }
+
+                processCpu(std::move(copy),
+                           [state, generation, opening, &capture, schedulePreviewFlush](const QVideoFrame& ready) {
+                               if (state->generation.load() != generation || !capture.opening(opening))
+                                   return;
+                               submitFrame(ready, capture);
+                               bool schedule;
+                               {
+                                   std::scoped_lock lock(state->previewMutex);
+                                   state->guidedPreview.reset();
+                                   state->preview = ready;
+                                   state->previewGeneration = generation;
+                                   state->previewOpening = opening;
+                                   schedule = !state->previewQueued;
+                                   state->previewQueued = true;
+                               }
+                               if (schedule)
+                                   schedulePreviewFlush();
+                           });
             });
         },
         Qt::DirectConnection);
@@ -281,6 +327,7 @@ void CameraController::closeCamera() {
     {
         std::scoped_lock lock(m_frames->previewMutex);
         m_frames->preview.reset();
+        m_frames->guidedPreview.reset();
     }
     if (m_camera) {
         m_camera->stop();

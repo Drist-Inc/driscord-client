@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/GuidedCameraFrame.h"
 #include "media/VideoShaderCatalog.h"
 #include <QRectF>
 #include <QSGMaterial>
@@ -8,6 +9,7 @@
 #include <QtMultimedia/private/qhwvideobuffer_p.h>
 #include <array>
 #include <cstdint>
+#include <memory>
 
 class QRhi;
 class QRhiResourceUpdateBatch;
@@ -56,4 +58,35 @@ private:
     QRectF m_texRect{0.0, 0.0, 1.0, 1.0};
     QVideoFrameTexturesUPtr m_textures;
     std::array<RhiPlaneTexture, 3> m_planeWrappers;
+};
+
+class GuidedCameraMaterial final : public QSGMaterial {
+public:
+    GuidedCameraMaterial();
+    ~GuidedCameraMaterial() override;
+
+    QSGMaterialType* type() const override;
+    QSGMaterialShader* createShader(QSGRendererInterface::RenderMode renderMode) const override;
+    int compare(const QSGMaterial* other) const override;
+
+    [[nodiscard]] QRectF texRect() const noexcept { return m_texRect; }
+
+    void setGuidedFrame(const GuidedCameraFrame& frame, uint64_t frameSerial, const QRectF& texRect);
+    bool ensureTexturesUploaded(QRhi* rhi, QRhiResourceUpdateBatch* rub);
+    [[nodiscard]] QSGTexture* bindingTexture(int binding) noexcept;
+
+private:
+    GuidedCameraFrame m_frame;
+    uint64_t m_frameSerial = 0;
+    uint64_t m_uploadedSerial = 0;
+    uint64_t m_uploadedBgSerial = 0;
+    QRectF m_texRect{0.0, 0.0, 1.0, 1.0};
+    QVideoFrameTexturesUPtr m_fgTextures;
+    std::unique_ptr<QRhiTexture> m_coeffsATex;
+    std::unique_ptr<QRhiTexture> m_coeffsBTex;
+    std::unique_ptr<QRhiTexture> m_bgTex;
+    RhiPlaneTexture m_fgWrapper;
+    RhiPlaneTexture m_coeffsAWrapper;
+    RhiPlaneTexture m_coeffsBWrapper;
+    RhiPlaneTexture m_bgWrapper;
 };

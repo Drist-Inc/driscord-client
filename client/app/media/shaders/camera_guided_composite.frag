@@ -10,14 +10,16 @@ layout(std140, binding = 0) uniform buf {
 } ubuf;
 
 layout(binding = 1) uniform sampler2D fgTex;
-layout(binding = 2) uniform sampler2D coeffsTex;
-layout(binding = 3) uniform sampler2D bgTex;
+layout(binding = 2) uniform sampler2D coeffsATex;
+layout(binding = 3) uniform sampler2D coeffsBTex;
+layout(binding = 4) uniform sampler2D bgTex;
 
 void main() {
     vec3 fgRgb = texture(fgTex, vTexCoord).rgb;
     float luma = dot(fgRgb, vec3(0.299, 0.587, 0.114));
-    vec2 ab = texture(coeffsTex, vTexCoord).rg;
-    float alpha = clamp(ab.x * luma + ab.y, 0.0, 1.0);
+    float a = texture(coeffsATex, vTexCoord).r;
+    float b = texture(coeffsBTex, vTexCoord).r;
+    float alpha = clamp(a * luma + b, 0.0, 1.0);
     vec3 bgRgb = texture(bgTex, vTexCoord).rgb;
     vec3 composed = mix(bgRgb, fgRgb, alpha);
     fragColor = vec4(composed * ubuf.qt_Opacity, ubuf.qt_Opacity);

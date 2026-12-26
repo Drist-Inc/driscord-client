@@ -1,4 +1,5 @@
 #pragma once
+#include "media/GuidedCameraFrame.h"
 #include "media/types.hpp"
 #include <QMutex>
 #include <QObject>
@@ -39,18 +40,21 @@ public:
     void show(const QString& id, const driscord::media::GpuVideoFrameView& frame);
     void show(const QString& id, const driscord::media::VideoFrameView& frame);
     void show(const QString& id, const QVideoFrame& frame);
+    void show(const QString& id, const GuidedCameraFrame& frame);
+    [[nodiscard]] bool supportsGuidedCamera(const QString& id);
     void clear(const QString& id);
     void hold(const QString& id, const driscord::media::BgraVideoFrameView& frame);
     void forget(const QString& id);
     void reset();
 
 private:
-    using PendingFrame = std::variant<driscord::media::VideoFrameView, QVideoFrame>;
+    using PendingFrame = std::variant<driscord::media::VideoFrameView, QVideoFrame, GuidedCameraFrame>;
     template<typename View>
     void showView(const QString& id, const View& view);
     void enqueue(const QString& id, PendingFrame frame);
     void deliverPending();
     void deliver(const QString& id, const QVideoFrame& frame, bool local, bool discardPending);
+    void deliverGuided(const QString& id, const GuidedCameraFrame& frame, bool discardPending);
     void onSinkDestroyed(QObject* sink);
 
     QMutex m_mutex;

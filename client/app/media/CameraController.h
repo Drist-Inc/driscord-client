@@ -25,8 +25,14 @@ class CameraController final
     Q_OBJECT
 public:
     using Preview = std::function<void(const QVideoFrame&)>;
+    using GuidedPreview = std::function<void(const GuidedCameraFrame&)>;
+    using SupportsGuidedPreview = std::function<bool()>;
 
-    CameraController(driscord::media::CameraCapture& capture, Preview preview, QObject* parent = nullptr);
+    CameraController(driscord::media::CameraCapture& capture,
+                     Preview preview,
+                     GuidedPreview guidedPreview = {},
+                     SupportsGuidedPreview supportsGuidedPreview = {},
+                     QObject* parent = nullptr);
     ~CameraController() override;
 
     [[nodiscard]] QVariantList devices() const;
@@ -53,6 +59,8 @@ private:
 
     driscord::media::CameraCapture& m_capture;
     const Preview m_preview;
+    const GuidedPreview m_guidedPreview;
+    const SupportsGuidedPreview m_supportsGuidedPreview;
     CameraEffects m_effects;
     struct FrameState;
     std::shared_ptr<FrameState> m_frames;

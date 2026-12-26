@@ -208,8 +208,7 @@ QString cameraGuidedCompositeShaderPath() {
 }
 
 bool supportsCameraGuidedComposite(QRhi* rhi) noexcept {
-    return rhi != nullptr &&
-           (rhi->isTextureFormatSupported(QRhiTexture::R16F) || rhi->isTextureFormatSupported(QRhiTexture::RGBA16F));
+    return rhi != nullptr && rhi->isTextureFormatSupported(QRhiTexture::R16F);
 }
 
 QString videoShaderVariantName(VideoShaderVariant variant) {

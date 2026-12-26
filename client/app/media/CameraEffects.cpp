@@ -64,14 +64,19 @@ namespace {
     };
 
     struct Processor {
+        std::mutex process_mutex;
         std::unique_ptr<dseg::Segmenter> segmenter;
         dseg::Compositor compositor;
         QImage background;
         QImage scaled_background;
+        uint64_t background_serial = 1;
+        uint64_t blur_bg_serial = 1;
         std::vector<uint8_t> rgba_input;
         std::array<QImage, 3> output_slots;
+        std::array<QImage, 3> fg_rgba_slots;
         std::array<QImage, 3> blur_bg_slots;
-        std::array<std::shared_ptr<std::vector<uint16_t>>, 3> coeffs_slots;
+        std::array<std::shared_ptr<std::vector<uint16_t>>, 3> coeffs_a_slots;
+        std::array<std::shared_ptr<std::vector<uint16_t>>, 3> coeffs_b_slots;
         uint64_t temporal_generation = 0;
         QtVideo::Rotation last_rotation = QtVideo::Rotation::None;
         QElapsedTimer since_last_frame;
@@ -159,10 +164,15 @@ namespace {
         return static_cast<size_t>(mapped) >= required;
     }
 
+    QImage* acquireImageSlot(std::array<QImage, 3>& imageSlots, const QSize& targetSize, QImage& temporary);
+
     DirectConvert convertFrameDirectlyToRgba(QVideoFrame& frame,
                                              std::vector<uint8_t>& scratch,
                                              dseg::RgbaView& outView,
-                                             DirectInputScope& mappedScope) {
+                                             DirectInputScope& mappedScope,
+                                             std::array<QImage, 3>* dstImageSlots = nullptr,
+                                             QImage* dstTemporary = nullptr,
+                                             QImage** outImageSlot = nullptr) {
         const auto pixelFmt = frame.pixelFormat();
         const int width = frame.width();
         const int height = frame.height();
@@ -268,11 +278,32 @@ namespace {
                 return DirectConvert::Fallback;
         }
 
-        const size_t dstStride = static_cast<size_t>(width) * 4;
-        const size_t dstBytes = dstStride * static_cast<size_t>(height);
-        if (scratch.size() != dstBytes)
-            scratch.resize(dstBytes);
-        uint8_t* dst = scratch.data();
+        if (pixelFmt == QVideoFrameFormat::Format_RGBA8888 || pixelFmt == QVideoFrameFormat::Format_RGBX8888) {
+            const uchar* src = frame.bits(0);
+            const int srcStride = frame.bytesPerLine(0);
+            const size_t mappedSize = static_cast<size_t>(frame.mappedBytes(0));
+            outView = dseg::RgbaView{std::span<const uint8_t>(src, mappedSize), width, height, srcStride};
+            keepMapped = true;
+            mappedScope.mappedFrame = &frame;
+            return DirectConvert::Converted;
+        }
+
+        uint8_t* dst = nullptr;
+        size_t dstStride = static_cast<size_t>(width) * 4;
+        size_t dstBytes = dstStride * static_cast<size_t>(height);
+        if (dstImageSlots != nullptr && dstTemporary != nullptr && outImageSlot != nullptr) {
+            QImage* slot = acquireImageSlot(*dstImageSlots, QSize(width, height), *dstTemporary);
+            if (!slot)
+                return DirectConvert::Invalid;
+            dst = slot->bits();
+            dstStride = static_cast<size_t>(slot->bytesPerLine());
+            dstBytes = static_cast<size_t>(slot->sizeInBytes());
+            *outImageSlot = slot;
+        } else {
+            if (scratch.size() != dstBytes)
+                scratch.resize(dstBytes);
+            dst = scratch.data();
+        }
         const int ds = static_cast<int>(dstStride);
 
         int rc = 0;
@@ -349,16 +380,6 @@ namespace {
                 // Memory [A, B, G, R] -> [R, G, B, A] (byte-reverse, same permutation as libyuv BGRAToARGB).
                 rc = libyuv::BGRAToARGB(frame.bits(0), frame.bytesPerLine(0), dst, ds, width, height);
                 break;
-            case QVideoFrameFormat::Format_RGBA8888:
-            case QVideoFrameFormat::Format_RGBX8888: {
-                const uchar* src = frame.bits(0);
-                const int srcStride = frame.bytesPerLine(0);
-                const size_t mappedSize = static_cast<size_t>(frame.mappedBytes(0));
-                outView = dseg::RgbaView{std::span<const uint8_t>(src, mappedSize), width, height, srcStride};
-                keepMapped = true;
-                mappedScope.mappedFrame = &frame;
-                return DirectConvert::Converted;
-            }
             default:
                 return DirectConvert::Fallback;
         }
@@ -366,7 +387,7 @@ namespace {
         if (rc != 0)
             return DirectConvert::Invalid;
 
-        outView = dseg::RgbaView{std::span<const uint8_t>(scratch.data(), dstBytes), width, height, ds};
+        outView = dseg::RgbaView{std::span<const uint8_t>(dst, dstBytes), width, height, ds};
         return DirectConvert::Converted;
     }
 
@@ -395,18 +416,19 @@ namespace {
         return temporary.isNull() ? nullptr : &temporary;
     }
 
-    std::shared_ptr<std::vector<uint16_t>> acquireCoeffsSlot(Processor& processor) {
-        for (auto& slot : processor.coeffs_slots) {
-            if (slot && slot.use_count() == 1 && slot->size() == dseg::Compositor::kGuidedCoeffsRg16fElements)
+    std::shared_ptr<std::vector<uint16_t>>
+    acquireCoeffPlaneSlot(std::array<std::shared_ptr<std::vector<uint16_t>>, 3>& planeSlots) {
+        for (auto& slot : planeSlots) {
+            if (slot && slot.use_count() == 1 && slot->size() == dseg::Compositor::kGuidedCoeffPlaneElements)
                 return slot;
         }
-        for (auto& slot : processor.coeffs_slots) {
+        for (auto& slot : planeSlots) {
             if (!slot || slot.use_count() == 1) {
-                slot = std::make_shared<std::vector<uint16_t>>(dseg::Compositor::kGuidedCoeffsRg16fElements);
+                slot = std::make_shared<std::vector<uint16_t>>(dseg::Compositor::kGuidedCoeffPlaneElements);
                 return slot;
             }
         }
-        return std::make_shared<std::vector<uint16_t>>(dseg::Compositor::kGuidedCoeffsRg16fElements);
+        return std::make_shared<std::vector<uint16_t>>(dseg::Compositor::kGuidedCoeffPlaneElements);
     }
 
     // Pre-crops and scales the background image once per output resolution so dseg::Compositor
@@ -431,6 +453,7 @@ namespace {
             fitted = fitted.convertToFormat(QImage::Format_RGBA8888);
         if (!fitted.isNull()) {
             processor.scaled_background = std::move(fitted);
+            ++processor.background_serial;
             return processor.scaled_background;
         }
         return src;
@@ -754,6 +777,7 @@ CameraEffects::FrameJob CameraEffects::frameJob() const {
             return;
         }
         try {
+            std::scoped_lock processLock(processor->process_mutex);
             QImage fallbackImage;
             dseg::RgbaView fgView{};
             DirectInputScope mappedScope;
@@ -880,10 +904,19 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
             return;
         }
         try {
+            std::scoped_lock processLock(processor->process_mutex);
             QImage fallbackImage;
+            QImage fgTemporary;
+            QImage* fgSlot = nullptr;
             dseg::RgbaView fgView{};
             DirectInputScope mappedScope;
-            const DirectConvert direct = convertFrameDirectlyToRgba(frame, processor->rgba_input, fgView, mappedScope);
+            const DirectConvert direct = convertFrameDirectlyToRgba(frame,
+                                                                    processor->rgba_input,
+                                                                    fgView,
+                                                                    mappedScope,
+                                                                    &processor->fg_rgba_slots,
+                                                                    &fgTemporary,
+                                                                    &fgSlot);
             if (direct == DirectConvert::Invalid) {
                 qWarning() << "[camera effects] invalid camera frame layout for direct conversion";
                 state->fail(revision, Failure::Frame);
@@ -929,7 +962,8 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
             payload.effect = mode == Mode::Blur ? GpuEffect::Blur : GpuEffect::Image;
             payload.coeffsSize = QSize(dseg::Segmenter::kMaskWidth, dseg::Segmenter::kMaskHeight);
 
-            auto coeffsBuf = acquireCoeffsSlot(*processor);
+            auto coeffsA = acquireCoeffPlaneSlot(processor->coeffs_a_slots);
+            auto coeffsB = acquireCoeffPlaneSlot(processor->coeffs_b_slots);
             if (mode == Mode::Blur) {
                 auto gpuBg = processor->compositor.blur_background_for_gpu(fgView, *mask);
                 if (!gpuBg) {
@@ -937,8 +971,10 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
                     state->fail(revision, Failure::Frame);
                     return;
                 }
-                if (auto packed = dseg::Compositor::pack_guided_coeffs_rg16f(processor->compositor.last_guided_coeffs(),
-                                                                             *coeffsBuf);
+                if (auto packed =
+                        dseg::Compositor::pack_guided_coeffs_r16f_planes(processor->compositor.last_guided_coeffs(),
+                                                                         *coeffsA,
+                                                                         *coeffsB);
                     !packed) {
                     qWarning().noquote() << "[camera effects]" << QString::fromStdString(packed.error());
                     state->fail(revision, Failure::Frame);
@@ -962,6 +998,7 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
                     }
                 }
                 payload.background = *bgSlot;
+                payload.backgroundSerial = ++processor->blur_bg_serial;
             } else {
                 auto coeffs = processor->compositor.compute_guided_coeffs(fgView, *mask, true);
                 if (!coeffs) {
@@ -969,21 +1006,36 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
                     state->fail(revision, Failure::Frame);
                     return;
                 }
-                if (auto packed = dseg::Compositor::pack_guided_coeffs_rg16f(*coeffs, *coeffsBuf); !packed) {
+                if (auto packed = dseg::Compositor::pack_guided_coeffs_r16f_planes(*coeffs, *coeffsA, *coeffsB);
+                    !packed) {
                     qWarning().noquote() << "[camera effects]" << QString::fromStdString(packed.error());
                     state->fail(revision, Failure::Frame);
                     return;
                 }
                 payload.background = preparedBackground(*processor, fgView.width, fgView.height);
+                payload.backgroundSerial = processor->background_serial;
             }
 
-            // Unmap before delivering so downstream GPU texture upload can map/read cleanly.
+            // Build an upright RGBA8888/RGBX8888 foreground matching coeffs and background UV space.
             if (mappedScope.mappedFrame) {
                 mappedScope.mappedFrame->unmap();
                 mappedScope.mappedFrame = nullptr;
+                payload.foreground = std::move(frame);
+            } else if (fgSlot != nullptr) {
+                payload.foreground = QVideoFrame(*fgSlot);
+            } else {
+                payload.foreground = QVideoFrame(fallbackImage);
             }
-            payload.foreground = std::move(frame);
-            payload.coeffsRg16f = std::move(coeffsBuf);
+            if (!payload.foreground.isValid()) {
+                state->fail(revision, Failure::Frame);
+                return;
+            }
+            payload.foreground.setRotation(QtVideo::Rotation::None);
+            payload.foreground.setMirrored(frame.mirrored());
+            payload.foreground.setStartTime(frame.startTime());
+            payload.foreground.setEndTime(frame.endTime());
+            payload.coeffsAR16f = std::move(coeffsA);
+            payload.coeffsBR16f = std::move(coeffsB);
 
             bool current;
             {

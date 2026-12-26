@@ -49,9 +49,19 @@ namespace {
             target.videoSink->setVideoFrame(frame);
     }
 
-    QVideoFrame wrapPending(const std::variant<driscord::media::VideoFrameView, QVideoFrame>& pending) {
+    void deliverGuidedToTarget(const RegisteredSink& target, const GuidedCameraFrame& frame) {
+        if (target.direct)
+            target.direct->setGuidedCameraFrame(frame);
+        else if (target.videoSink)
+            target.videoSink->setVideoFrame(frame.foreground);
+    }
+
+    QVideoFrame
+    wrapPending(const std::variant<driscord::media::VideoFrameView, QVideoFrame, GuidedCameraFrame>& pending) {
         if (const auto* view = std::get_if<driscord::media::VideoFrameView>(&pending))
             return std::visit([](const auto& pixels) { return VideoSinks::wrap(pixels); }, *view);
+        if (const auto* guided = std::get_if<GuidedCameraFrame>(&pending))
+            return guided->foreground;
         return std::get<QVideoFrame>(pending);
     }
 } // namespace
@@ -259,6 +269,23 @@ void VideoSinks::show(const QString& id, const QVideoFrame& frame) {
         enqueue(id, frame);
 }
 
+void VideoSinks::show(const QString& id, const GuidedCameraFrame& frame) {
+    if (QThread::currentThread() == thread())
+        deliverGuided(id, frame, true);
+    else
+        enqueue(id, frame);
+}
+
+bool VideoSinks::supportsGuidedCamera(const QString& id) {
+    QMutexLocker lock(&m_mutex);
+    const auto stream = m_frames->streams.constFind(id);
+    if (stream == m_frames->streams.cend() || stream->sinks.isEmpty() || m_frames->isHeld(id))
+        return false;
+    return std::ranges::all_of(stream->sinks, [](const RegisteredSink& entry) {
+        return entry.direct != nullptr && entry.direct->supportsGuidedCamera();
+    });
+}
+
 void VideoSinks::enqueue(const QString& id, PendingFrame frame) {
     std::optional<PendingFrame> replaced;
     QMutexLocker lock(&m_mutex);
@@ -304,8 +331,12 @@ void VideoSinks::deliverPending() {
 
     discarded.clear();
     if (directFirst) {
-        const QVideoFrame wrapped = wrapPending(directFirst->frame);
-        deliverToTarget(directFirst->target, wrapped);
+        if (const auto* guided = std::get_if<GuidedCameraFrame>(&directFirst->frame)) {
+            deliverGuidedToTarget(directFirst->target, *guided);
+        } else {
+            const QVideoFrame wrapped = wrapPending(directFirst->frame);
+            deliverToTarget(directFirst->target, wrapped);
+        }
     }
 
     for (const auto& id : remaining) {
@@ -317,7 +348,49 @@ void VideoSinks::deliverPending() {
         }
         if (!frame)
             continue;
-        deliver(id, wrapPending(*frame), false, false);
+        if (const auto* guided = std::get_if<GuidedCameraFrame>(&*frame))
+            deliverGuided(id, *guided, false);
+        else
+            deliver(id, wrapPending(*frame), false, false);
+    }
+}
+
+void VideoSinks::deliverGuided(const QString& id, const GuidedCameraFrame& frame, bool discardPending) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    std::optional<PendingFrame> discarded;
+    RegisteredSink singleTarget{};
+    QVarLengthArray<std::pair<QPointer<QObject>, RegisteredSink>, 4> multiTargets;
+    {
+        QMutexLocker lock(&m_mutex);
+        const auto stream = m_frames->streams.find(id);
+        if (stream == m_frames->streams.end() || m_frames->isHeld(id))
+            return;
+        if (discardPending)
+            discarded.swap(stream->pending);
+        if (stream->sinks.size() == 1) {
+            singleTarget = stream->sinks.first();
+        } else {
+            for (const auto& entry : stream->sinks) multiTargets.append({QPointer<QObject>(entry.object), entry});
+        }
+    }
+    if (singleTarget.object != nullptr) {
+        deliverGuidedToTarget(singleTarget, frame);
+        return;
+    }
+    for (const auto& [guard, target] : multiTargets) {
+        if (!guard)
+            continue;
+        {
+            QMutexLocker check(&m_mutex);
+            const auto current = m_frames->streams.constFind(id);
+            const bool stillRegistered =
+                current != m_frames->streams.cend() &&
+                std::ranges::any_of(current->sinks,
+                                    [obj = guard.data()](const RegisteredSink& entry) { return entry.object == obj; });
+            if (!stillRegistered)
+                continue;
+        }
+        deliverGuidedToTarget(target, frame);
     }
 }
 

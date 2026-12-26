@@ -298,6 +298,20 @@ private slots:
                      qPrintable("Unexpected dynamic branch in " + path));
             QVERIFY2(!code.contains("switch"), qPrintable("Unexpected switch in " + path));
         }
+
+        // Verify camera guided-filter GPU compositor shader (4 samplers: fgTex, coeffsATex, coeffsBTex, bgTex).
+        const QString guidedPath = cameraGuidedCompositeShaderPath();
+        const QShader guided = loadShader(guidedPath);
+        QVERIFY2(guided.isValid(), qPrintable("Failed to load shader: " + guidedPath));
+        QCOMPARE(guided.stage(), QShader::FragmentStage);
+        QVERIFY(hasTarget(guided, QShader::SpirvShader));
+        QVERIFY(hasTarget(guided, QShader::GlslShader));
+#if !defined(Q_OS_WASM)
+        QVERIFY(hasTarget(guided, QShader::HlslShader));
+        QVERIFY(hasTarget(guided, QShader::MslShader));
+#endif
+        QCOMPARE(guided.description().combinedImageSamplers().size(), 4);
+        QVERIFY(!supportsCameraGuidedComposite(nullptr));
     }
 
     void shaderSelectionCoversAllSupportedFormats() {

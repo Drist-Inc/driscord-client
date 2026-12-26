@@ -1,36 +1,18 @@
 #pragma once
 
-#include <QImage>
+#include "media/GuidedCameraFrame.h"
 #include <QObject>
-#include <QSize>
 #include <QString>
 #include <QUrl>
 #include <QVideoFrame>
-#include <cstdint>
 #include <functional>
 #include <memory>
-#include <vector>
 
 class CameraEffects final : public QObject {
     Q_OBJECT
 public:
-    enum class GpuEffect
-    {
-        Off,
-        Blur,
-        Image,
-    };
-
-    // Lightweight GPU compositing payload for QRhi fragment shader (camera_guided_composite.frag):
-    // carries the uncomposited foreground frame, 256x144 IEEE-754 RG16F guided filter coefficients
-    // (a, b) = 147,456 bytes, and a <=320px blurred background (230 KB) or pre-fitted image.
-    struct GpuCompositeFrame {
-        GpuEffect effect = GpuEffect::Off;
-        QVideoFrame foreground;
-        QSize coeffsSize;
-        std::shared_ptr<const std::vector<uint16_t>> coeffsRg16f;
-        QImage background;
-    };
+    using GpuEffect = GuidedCameraFrame::Effect;
+    using GpuCompositeFrame = GuidedCameraFrame;
 
     using Deliver = std::function<void(const QVideoFrame&)>;
     using FrameJob = std::function<void(QVideoFrame, const Deliver&)>;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/GuidedCameraFrame.h"
 #include <QObject>
 #include <QVideoFrame>
 
@@ -7,6 +8,8 @@ class VideoFrameTarget {
 public:
     virtual ~VideoFrameTarget() = default;
     virtual void setVideoFrame(const QVideoFrame& frame) = 0;
+    virtual void setGuidedCameraFrame(const GuidedCameraFrame& frame) { setVideoFrame(frame.foreground); }
+    [[nodiscard]] virtual bool supportsGuidedCamera() const noexcept { return false; }
 };
 
 #define DRISCORD_VIDEO_FRAME_TARGET_IID "org.driscord.client.VideoFrameTarget/1.0"

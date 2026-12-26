@@ -455,7 +455,8 @@ int main(int argc, char** argv) {
                 CameraEffects::GpuCompositeFrame last;
                 uint64_t delivered = 0;
                 const auto deliverGpu = [&](const CameraEffects::GpuCompositeFrame& out) {
-                    require(out.foreground.isValid() && out.coeffsRg16f && out.coeffsRg16f->size() == 256 * 144 * 2 &&
+                    require(out.foreground.isValid() && out.coeffsAR16f && out.coeffsBR16f &&
+                                out.coeffsAR16f->size() == 256 * 144 && out.coeffsBR16f->size() == 256 * 144 &&
                                 !out.background.isNull(),
                             "invalid gpu preview blur frame");
                     last = out;
@@ -502,7 +503,8 @@ int main(int argc, char** argv) {
                 CameraEffects::GpuCompositeFrame last;
                 uint64_t delivered = 0;
                 const auto deliverGpu = [&](const CameraEffects::GpuCompositeFrame& out) {
-                    require(out.foreground.isValid() && out.coeffsRg16f && out.coeffsRg16f->size() == 256 * 144 * 2 &&
+                    require(out.foreground.isValid() && out.coeffsAR16f && out.coeffsBR16f &&
+                                out.coeffsAR16f->size() == 256 * 144 && out.coeffsBR16f->size() == 256 * 144 &&
                                 !out.background.isNull(),
                             "invalid gpu preview image frame");
                     last = out;

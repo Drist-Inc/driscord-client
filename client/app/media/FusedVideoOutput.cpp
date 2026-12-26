@@ -108,6 +108,32 @@ namespace {
         QRectF m_lastRect;
     };
 
+    class GuidedCameraNode final : public QSGGeometryNode {
+    public:
+        GuidedCameraNode()
+            : m_geometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4) {
+            setGeometry(&m_geometry);
+            setMaterial(new GuidedCameraMaterial());
+            setFlag(QSGNode::OwnsMaterial, true);
+        }
+
+        [[nodiscard]] GuidedCameraMaterial* guidedMaterial() const noexcept {
+            return static_cast<GuidedCameraMaterial*>(material());
+        }
+
+        void updateQuad(const QRectF& rect) {
+            if (m_lastRect == rect)
+                return;
+            m_lastRect = rect;
+            QSGGeometry::updateTexturedRectGeometry(&m_geometry, rect, QRectF(0.0, 0.0, 1.0, 1.0));
+            markDirty(QSGNode::DirtyGeometry);
+        }
+
+    private:
+        QSGGeometry m_geometry;
+        QRectF m_lastRect;
+    };
+
     VideoShaderVariant resolveVariantForRhi(const QVideoFrameFormat& format, QRhi* rhi) noexcept {
         if (!rhi)
             return selectVideoShaderVariant(format);
@@ -158,6 +184,7 @@ void FusedVideoOutput::geometryChange(const QRectF& newGeometry, const QRectF& o
 }
 
 void FusedVideoOutput::setVideoFrame(const QVideoFrame& frame) {
+    m_guidedFrame.reset();
     m_frame = frame;
     ++m_frameSerial;
 
@@ -179,6 +206,41 @@ void FusedVideoOutput::setVideoFrame(const QVideoFrame& frame) {
 
     emit videoFrameChanged();
     update();
+}
+
+void FusedVideoOutput::setGuidedCameraFrame(const GuidedCameraFrame& frame) {
+    if (frame.effect == GuidedCameraFrame::Effect::Off || !frame.coeffsAR16f || !frame.coeffsBR16f ||
+        frame.background.isNull()) {
+        setVideoFrame(frame.foreground);
+        return;
+    }
+    m_guidedFrame = frame;
+    m_frame = frame.foreground;
+    ++m_frameSerial;
+
+    if (m_frame.isValid()) {
+        const QVideoFrameFormat fmt = m_frame.surfaceFormat();
+        const VideoShaderVariant nextVariant = selectVideoShaderVariant(fmt);
+        if (nextVariant != m_activeVariant) {
+            m_activeVariant = nextVariant;
+            emit activeShaderVariantChanged();
+        }
+        updateGeometryRects(&fmt);
+    } else {
+        m_guidedFrame.reset();
+        if (m_activeVariant != VideoShaderVariant::Unsupported) {
+            m_activeVariant = VideoShaderVariant::Unsupported;
+            emit activeShaderVariantChanged();
+        }
+        updateGeometryRects(nullptr);
+    }
+
+    emit videoFrameChanged();
+    update();
+}
+
+bool FusedVideoOutput::supportsGuidedCamera() const noexcept {
+    return m_rhiSupportsGuided.load(std::memory_order_acquire);
 }
 
 void FusedVideoOutput::updateGeometryRects(const QVideoFrameFormat* cachedFormat) {
@@ -371,6 +433,35 @@ QSGNode* FusedVideoOutput::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     }
 
     QRhi* rhi = win->rhi();
+    const bool guidedSupported = rhi != nullptr && supportsCameraGuidedComposite(rhi);
+    m_rhiSupportsGuided.store(guidedSupported, std::memory_order_release);
+
+    if (m_guidedFrame && m_guidedFrame->effect != GuidedCameraFrame::Effect::Off && guidedSupported) {
+        if (m_paintNodeKind != PaintNodeKind::GuidedCamera) {
+            delete oldNode;
+            oldNode = nullptr;
+            m_paintNodeKind = PaintNodeKind::None;
+            m_preparedSerial = 0;
+            m_softwareImageSize = {};
+        }
+
+        auto* node = static_cast<GuidedCameraNode*>(oldNode);
+        bool materialUpdated = false;
+        if (!node) {
+            node = new GuidedCameraNode();
+            materialUpdated = true;
+        }
+        node->updateQuad(m_fillMode == PreserveAspectCrop ? boundingRect() : m_contentRect);
+        const QRectF texRect = computeTextureRect();
+        if (materialUpdated || m_preparedSerial != m_frameSerial || node->guidedMaterial()->texRect() != texRect) {
+            node->guidedMaterial()->setGuidedFrame(*m_guidedFrame, m_frameSerial, texRect);
+            node->markDirty(QSGNode::DirtyMaterial);
+            m_preparedSerial = m_frameSerial;
+        }
+        m_paintNodeKind = PaintNodeKind::GuidedCamera;
+        return node;
+    }
+
     const VideoShaderVariant variant =
         rhi ? resolveVariantForRhi(m_frame.surfaceFormat(), rhi) : VideoShaderVariant::Unsupported;
     if (!rhi || variant == VideoShaderVariant::Unsupported)

@@ -599,11 +599,24 @@ private slots:
             QCOMPARE(got.effect, CameraEffects::GpuEffect::Blur);
             QVERIFY(got.foreground.isValid());
             QVERIFY(!got.foreground.isMapped());
+            QCOMPARE(got.foreground.pixelFormat(), QVideoFrameFormat::Format_RGBA8888);
+            QCOMPARE(got.foreground.rotation(), QtVideo::Rotation::None);
             QCOMPARE(got.coeffsSize, QSize(256, 144));
-            QVERIFY(got.coeffsRg16f != nullptr);
-            QCOMPARE(got.coeffsRg16f->size(), size_t{256 * 144 * 2});
+            QVERIFY(got.coeffsAR16f != nullptr && got.coeffsBR16f != nullptr);
+            QCOMPARE(got.coeffsAR16f->size(), size_t{256 * 144});
+            QCOMPARE(got.coeffsBR16f->size(), size_t{256 * 144});
             QVERIFY(!got.background.isNull());
             QVERIFY(got.background.width() <= 320 && got.background.height() <= 320);
+
+            // Rotated foreground must be normalized to upright RGBA8888 matching coeffs/background UV space.
+            QVideoFrame rotated = makeSolidRgbFrame(64, 32, QVideoFrameFormat::Format_BGRA8888, 40, 180, 90);
+            rotated.setRotation(QtVideo::Rotation::Clockwise90);
+            CameraEffects::GpuCompositeFrame gotRot;
+            job(rotated, [&](const CameraEffects::GpuCompositeFrame& delivered) { gotRot = delivered; });
+            QVERIFY(gotRot.foreground.isValid());
+            QCOMPARE(gotRot.foreground.size(), QSize(32, 64));
+            QCOMPARE(gotRot.foreground.pixelFormat(), QVideoFrameFormat::Format_RGBA8888);
+            QCOMPARE(gotRot.foreground.rotation(), QtVideo::Rotation::None);
         }
 
         {
@@ -625,10 +638,177 @@ private slots:
                 [&](const CameraEffects::GpuCompositeFrame& delivered) { got = delivered; });
             QCOMPARE(got.effect, CameraEffects::GpuEffect::Image);
             QVERIFY(got.foreground.isValid());
+            QCOMPARE(got.foreground.pixelFormat(), QVideoFrameFormat::Format_RGBA8888);
+            QCOMPARE(got.foreground.rotation(), QtVideo::Rotation::None);
             QCOMPARE(got.coeffsSize, QSize(256, 144));
-            QVERIFY(got.coeffsRg16f != nullptr);
-            QCOMPARE(got.coeffsRg16f->size(), size_t{256 * 144 * 2});
+            QVERIFY(got.coeffsAR16f != nullptr && got.coeffsBR16f != nullptr);
+            QCOMPARE(got.coeffsAR16f->size(), size_t{256 * 144});
+            QCOMPARE(got.coeffsBR16f->size(), size_t{256 * 144});
             QCOMPARE(got.background.size(), QSize(64, 48));
+        }
+    }
+
+    void guidedShaderFormulaMatchesCpuCompositor() {
+        auto decodeF16 = [](uint16_t h) -> float {
+            const uint32_t sign = (static_cast<uint32_t>(h & 0x8000u)) << 16;
+            const uint32_t exp = (h >> 10) & 0x1Fu;
+            const uint32_t mant = h & 0x03FFu;
+            uint32_t bits = 0;
+            if (exp == 0) {
+                if (mant == 0) {
+                    bits = sign;
+                } else {
+                    float v = std::ldexp(static_cast<float>(mant), -24);
+                    return sign ? -v : v;
+                }
+            } else if (exp == 31) {
+                bits = sign | 0x7F800000u | (mant << 13);
+            } else {
+                bits = sign | ((exp + 112u) << 23) | (mant << 13);
+            }
+            float out = 0.0f;
+            std::memcpy(&out, &bits, sizeof(out));
+            return out;
+        };
+
+        auto sampleR16f = [&](const std::vector<uint16_t>& plane, int w, int h, float u, float v) -> float {
+            const float fx = std::clamp(u * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
+            const float fy = std::clamp(v * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
+            const int x0 = static_cast<int>(fx);
+            const int y0 = static_cast<int>(fy);
+            const int x1 = std::min(x0 + 1, w - 1);
+            const int y1 = std::min(y0 + 1, h - 1);
+            const float wx = fx - static_cast<float>(x0);
+            const float wy = fy - static_cast<float>(y0);
+            const float v00 = decodeF16(plane[static_cast<size_t>(y0) * w + x0]);
+            const float v10 = decodeF16(plane[static_cast<size_t>(y0) * w + x1]);
+            const float v01 = decodeF16(plane[static_cast<size_t>(y1) * w + x0]);
+            const float v11 = decodeF16(plane[static_cast<size_t>(y1) * w + x1]);
+            const float top = v00 + wx * (v10 - v00);
+            const float bot = v01 + wx * (v11 - v01);
+            return top + wy * (bot - top);
+        };
+
+        auto sampleBgRgb = [](const QImage& bg, float u, float v) -> std::array<float, 3> {
+            const int w = bg.width();
+            const int h = bg.height();
+            const float fx = std::clamp(u * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
+            const float fy = std::clamp(v * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
+            const int x0 = static_cast<int>(fx);
+            const int y0 = static_cast<int>(fy);
+            const int x1 = std::min(x0 + 1, w - 1);
+            const int y1 = std::min(y0 + 1, h - 1);
+            const float wx = fx - static_cast<float>(x0);
+            const float wy = fy - static_cast<float>(y0);
+            const uchar* r0 = bg.constScanLine(y0);
+            const uchar* r1 = bg.constScanLine(y1);
+            std::array<float, 3> out{};
+            for (int c = 0; c < 3; ++c) {
+                const float c00 = r0[x0 * 4 + c] / 255.0f;
+                const float c10 = r0[x1 * 4 + c] / 255.0f;
+                const float c01 = r1[x0 * 4 + c] / 255.0f;
+                const float c11 = r1[x1 * 4 + c] / 255.0f;
+                const float top = c00 + wx * (c10 - c00);
+                const float bot = c01 + wx * (c11 - c01);
+                out[static_cast<size_t>(c)] = top + wy * (bot - top);
+            }
+            return out;
+        };
+
+        // Synthetic portrait frame (head + torso on gradient background).
+        constexpr int kW = 160;
+        constexpr int kH = 90;
+        auto makePortrait = [&]() {
+            auto buf = std::make_shared<CustomPlaneBuffer>();
+            buf->format = QVideoFrameFormat(QSize(kW, kH), QVideoFrameFormat::Format_RGBA8888);
+            buf->planeCount = 1;
+            buf->strides[0] = kW * 4;
+            buf->planes[0].resize(static_cast<size_t>(kW) * kH * 4);
+            buf->reportedSizes[0] = static_cast<int>(buf->planes[0].size());
+            for (int y = 0; y < kH; ++y) {
+                uchar* row = buf->planes[0].data() + static_cast<size_t>(y) * kW * 4;
+                for (int x = 0; x < kW; ++x) {
+                    const int dx = x - kW / 2;
+                    const int dy = y - kH / 2;
+                    const bool fg = (dx * dx + dy * dy < 22 * 22) || (std::abs(dx) < 28 && y > kH / 2);
+                    row[x * 4 + 0] = fg ? static_cast<uchar>(210) : static_cast<uchar>(30 + (x & 63));
+                    row[x * 4 + 1] = fg ? static_cast<uchar>(160) : static_cast<uchar>(50 + (y & 63));
+                    row[x * 4 + 2] = fg ? static_cast<uchar>(130) : static_cast<uchar>(80);
+                    row[x * 4 + 3] = 255;
+                }
+            }
+            return QVideoFrame(std::make_unique<RawVideoBuffer>(std::move(buf)));
+        };
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString bgPath = temp.filePath(QStringLiteral("bg.png"));
+        QImage bgImg(160, 90, QImage::Format_RGBA8888);
+        bgImg.fill(QColor(25, 130, 210, 255));
+        QVERIFY(bgImg.save(bgPath, "PNG"));
+
+        for (const bool isImage : {false, true}) {
+            CameraEffects cpuEffects;
+            CameraEffects gpuEffects;
+            if (isImage) {
+                cpuEffects.setImage(QUrl::fromLocalFile(bgPath));
+                gpuEffects.setImage(QUrl::fromLocalFile(bgPath));
+            }
+            const QString mode = isImage ? QStringLiteral("image") : QStringLiteral("blur");
+            cpuEffects.setMode(mode);
+            gpuEffects.setMode(mode);
+            QVERIFY(waitForReady(cpuEffects));
+            QVERIFY(waitForReady(gpuEffects));
+
+            QVideoFrame cpuOut;
+            cpuEffects.frameJob()(makePortrait(), [&](const QVideoFrame& f) { cpuOut = f; });
+            QVERIFY(cpuOut.isValid());
+
+            CameraEffects::GpuCompositeFrame gpuOut;
+            gpuEffects.gpuPreviewJob()(makePortrait(), [&](const CameraEffects::GpuCompositeFrame& f) { gpuOut = f; });
+            QVERIFY(gpuOut.foreground.isValid() && gpuOut.coeffsAR16f && gpuOut.coeffsBR16f &&
+                    !gpuOut.background.isNull());
+
+            QVERIFY(cpuOut.map(QVideoFrame::ReadOnly));
+            QVERIFY(gpuOut.foreground.map(QVideoFrame::ReadOnly));
+
+            double sumAbs = 0.0;
+            int maxDiff = 0;
+            const int cw = gpuOut.coeffsSize.width();
+            const int ch = gpuOut.coeffsSize.height();
+            for (int y = 0; y < kH; ++y) {
+                const uchar* cpuRow = cpuOut.bits(0) + y * cpuOut.bytesPerLine(0);
+                const uchar* fgRow = gpuOut.foreground.bits(0) + y * gpuOut.foreground.bytesPerLine(0);
+                const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kH);
+                for (int x = 0; x < kW; ++x) {
+                    const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kW);
+                    const float fgR = fgRow[x * 4 + 0] / 255.0f;
+                    const float fgG = fgRow[x * 4 + 1] / 255.0f;
+                    const float fgB = fgRow[x * 4 + 2] / 255.0f;
+                    const float luma = 0.299f * fgR + 0.587f * fgG + 0.114f * fgB;
+                    const float a = sampleR16f(*gpuOut.coeffsAR16f, cw, ch, u, v);
+                    const float b = sampleR16f(*gpuOut.coeffsBR16f, cw, ch, u, v);
+                    const float alpha = std::clamp(a * luma + b, 0.0f, 1.0f);
+                    const auto bgRgb = sampleBgRgb(gpuOut.background, u, v);
+                    const std::array<float, 3> fgRgb{fgR, fgG, fgB};
+                    for (int c = 0; c < 3; ++c) {
+                        const float composed = bgRgb[static_cast<size_t>(c)] +
+                                               alpha * (fgRgb[static_cast<size_t>(c)] - bgRgb[static_cast<size_t>(c)]);
+                        const int gpuByte = static_cast<int>(std::clamp(composed * 255.0f, 0.0f, 255.0f) + 0.5f);
+                        const int diff = std::abs(gpuByte - static_cast<int>(cpuRow[x * 4 + c]));
+                        sumAbs += diff;
+                        maxDiff = std::max(maxDiff, diff);
+                    }
+                }
+            }
+            gpuOut.foreground.unmap();
+            cpuOut.unmap();
+
+            const double mae = sumAbs / static_cast<double>(kW * kH * 3);
+            QVERIFY2(
+                mae <= 1.5 && maxDiff <= 4,
+                qPrintable(
+                    QStringLiteral("mode=%1 GPU/CPU parity drift: mae=%2 maxDiff=%3").arg(mode).arg(mae).arg(maxDiff)));
         }
     }
 };

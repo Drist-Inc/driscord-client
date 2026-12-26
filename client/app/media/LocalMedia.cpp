@@ -53,11 +53,19 @@ LocalMedia::LocalMedia(MediaContext& context, VideoSinks* sinks, QObject* parent
     , m_camera(context.camera())
     , m_captureTargets(this)
     , m_audioTargets(this)
-    , m_cameraController(m_camera,
-                         [guard = QPointer<VideoSinks>(sinks)](const QVideoFrame& frame) {
-                             if (guard)
-                                 guard->show(VideoSinks::kSelfCamera, frame);
-                         })
+    , m_cameraController(
+          m_camera,
+          [guard = QPointer<VideoSinks>(sinks)](const QVideoFrame& frame) {
+              if (guard)
+                  guard->show(VideoSinks::kSelfCamera, frame);
+          },
+          [guard = QPointer<VideoSinks>(sinks)](const GuidedCameraFrame& frame) {
+              if (guard)
+                  guard->show(VideoSinks::kSelfCamera, frame);
+          },
+          [guard = QPointer<VideoSinks>(sinks)]() {
+              return guard && guard->supportsGuidedCamera(VideoSinks::kSelfCamera);
+          })
     , m_screenResolution(video_settings_store::loadScreenResolution())
     , m_screenFps(video_settings_store::loadScreenFps(m_sharing.default_fps()))
     , m_localPreviewFps(video_settings_store::loadLocalPreviewFps())
