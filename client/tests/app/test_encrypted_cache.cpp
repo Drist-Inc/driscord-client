@@ -304,24 +304,39 @@ private slots:
         QTemporaryDir directory;
         EncryptedCache cache(directory.path());
         QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
-        for (int i = 0; i < 32; ++i) {
+        const QDir metadata(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/metadata"));
+        // Filesystem timestamps can tie across consecutive writes. Age only the
+        // eviction candidates, then let a real read refresh the oldest server.
+        const auto age = [&](const QString& name, int days) {
+            QFile file(metadata.filePath(name));
+            return file.open(QIODevice::ReadWrite) &&
+                   file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-days), QFileDevice::FileModificationTime);
+        };
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100000"), "server"), Status::Stored);
+        const auto first = metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files);
+        QCOMPARE(first.size(), 1);
+        QVERIFY(age(first.front(), 2));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100001"), "server"), Status::Stored);
+        auto second = metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files);
+        second.removeAll(first.front());
+        QCOMPARE(second.size(), 1);
+        QVERIFY(age(second.front(), 1));
+        for (int i = 2; i < 32; ++i)
             QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/%1").arg(100000 + i), "server"),
                      Status::Stored);
-            QTest::qWait(2);
-        }
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Hit);
-        QTest::qWait(2);
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100032"), "server"), Status::Stored);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100001")).status, Status::Miss);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Hit);
-        for (int i = 0; i < 33; ++i) {
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/200000"), "chat"), Status::Stored);
+        const auto chat = metadata.entryList({QStringLiteral("chat-*.cache")}, QDir::Files);
+        QCOMPARE(chat.size(), 1);
+        QVERIFY(age(chat.front(), 1));
+        for (int i = 1; i < 33; ++i)
             QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/%1").arg(200000 + i), "chat"),
                      Status::Stored);
-            QTest::qWait(2);
-        }
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("chat/direct/200000")).status, Status::Miss);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("chat/direct/200032")).status, Status::Hit);
-        const QDir metadata(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/metadata"));
         QCOMPARE(metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files).size(), 32);
         QCOMPARE(metadata.entryList({QStringLiteral("chat-*.cache")}, QDir::Files).size(), 32);
         for (const auto& name : metadata.entryList(QDir::Files)) {
