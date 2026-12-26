@@ -53,7 +53,7 @@ The Windows test executables pass the temporary Hysteria 2 certificate to sing-b
 
 Each case starts a local LiveKit server and a VLESS + REALITY or Hysteria 2 server. Two headless clients share one local sing-box process. They exchange synthetic audio and decode camera and screen tracks without capture hardware. Monitors reject direct WebSocket and ICE/UDP traffic throughout the call, after the remote proxy stops and during redial. The test also stops the local engine and checks that the next call fails. ICE over TCP is disabled for these cases.
 
-Without `DRISCORD_LIVEKIT_SERVER` the two cases skip locally. The Proxy calls workflow sets `DRISCORD_REQUIRE_PROXY_E2E=1` and requires both cases to pass.
+Without `DRISCORD_LIVEKIT_SERVER` the two cases skip locally. The workflow runs `bash scripts/test_proxy_calls.sh`, which sets `DRISCORD_REQUIRE_PROXY_E2E=1` and requires both cases to pass.
 
 ## Prerequisites
 
