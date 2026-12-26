@@ -113,7 +113,6 @@ func TestBrowserSignaling(t *testing.T) {
 }
 
 func TestPublicInvitationServesLandingAndProxiesOnlyAPIRequests(t *testing.T) {
-	const host = "127.0.0.1:8900"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Path", r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
@@ -132,16 +131,18 @@ func TestPublicInvitationServesLandingAndProxiesOnlyAPIRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	handler := previewHandler(host, api, root)
-	for _, path := range []string{"/invites/aB12Cd34", "/invites/aB12Cd34/"} {
-		for _, method := range []string{http.MethodGet, http.MethodHead} {
-			request := httptest.NewRequest(method, "http://"+host+path, nil)
-			reply := httptest.NewRecorder()
-			handler.ServeHTTP(reply, request)
-			if reply.Code != http.StatusOK || reply.Header().Get("Content-Security-Policy") == "" ||
-				method == http.MethodGet && reply.Body.String() != "landing" ||
-				method == http.MethodHead && reply.Body.Len() != 0 {
-				t.Fatalf("%s %s should serve only the public landing page: %d", method, path, reply.Code)
+	handler := productionPreviewHandler(api, root)
+	for _, host := range []string{"web.driscord.org", "beta.web.driscord.org"} {
+		for _, path := range []string{"/invites/aB12Cd34", "/invites/aB12Cd34/"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				request := httptest.NewRequest(method, "https://"+host+path, nil)
+				reply := httptest.NewRecorder()
+				handler.ServeHTTP(reply, request)
+				if reply.Code != http.StatusOK || reply.Header().Get("Content-Security-Policy") == "" ||
+					method == http.MethodGet && reply.Body.String() != "landing" ||
+					method == http.MethodHead && reply.Body.Len() != 0 {
+					t.Fatalf("%s %s should serve only the public landing page: %d", method, path, reply.Code)
+				}
 			}
 		}
 	}
@@ -150,7 +151,7 @@ func TestPublicInvitationServesLandingAndProxiesOnlyAPIRequests(t *testing.T) {
 		{"GET", "/invites/client/latest"}, {"POST", "/invites/aB12Cd34/accept"},
 		{"POST", "/invites/aB12Cd34"}, {"GET", "/invites/aB12Cd345"},
 	} {
-		request := httptest.NewRequest(test.method, "http://"+host+test.path, nil)
+		request := httptest.NewRequest(test.method, "https://web.driscord.org"+test.path, nil)
 		reply := httptest.NewRecorder()
 		handler.ServeHTTP(reply, request)
 		if reply.Code != http.StatusNoContent || reply.Header().Get("X-Path") != test.path {
@@ -159,10 +160,9 @@ func TestPublicInvitationServesLandingAndProxiesOnlyAPIRequests(t *testing.T) {
 	}
 }
 
-func TestLocalPreviewUsesExactOriginAndPreservesAPIPaths(t *testing.T) {
-	const host = "127.0.0.1:8900"
-	const origin = "http://" + host
-	requests := make(chan *http.Request, 1)
+func TestProductionPreviewUsesExactOriginsAndPreservesAPIPaths(t *testing.T) {
+	const token = "fake.signed.credential"
+	requests := make(chan *http.Request, 3)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.Clone(r.Context())
 		w.WriteHeader(http.StatusNoContent)
@@ -181,25 +181,27 @@ func TestLocalPreviewUsesExactOriginAndPreservesAPIPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	handler := previewHandler(host, api, root)
+	handler := productionPreviewHandler(api, root)
 
-	request := httptest.NewRequest(http.MethodGet, origin+"/", nil)
-	request.Header.Set("Origin", origin)
-	reply := httptest.NewRecorder()
-	handler.ServeHTTP(reply, request)
-	if reply.Code != http.StatusOK || reply.Body.String() != "client" {
-		t.Errorf("expected local origin to serve client, got %d", reply.Code)
+	for _, host := range []string{"web.driscord.org", "beta.web.driscord.org"} {
+		request := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)
+		request.Host = host
+		request.Header.Set("Origin", "https://"+host)
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request)
+		if reply.Code != http.StatusOK || reply.Body.String() != "client" {
+			t.Errorf("%s: expected its own web origin, got %d", host, reply.Code)
+		}
 	}
-
 	for _, test := range []struct {
 		host   string
 		origin string
 	}{
 		{"attacker.example", "https://attacker.example"},
-		{host, "http://127.0.0.1:8901"},
-		{"127.0.0.1:8901", origin},
+		{"web.driscord.org", "https://beta.web.driscord.org"},
+		{"beta.web.driscord.org", "https://web.driscord.org"},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil)
+		request := httptest.NewRequest(http.MethodGet, "https://"+test.host+"/", nil)
 		request.Host = test.host
 		request.Header.Set("Origin", test.origin)
 		reply := httptest.NewRecorder()
@@ -209,14 +211,46 @@ func TestLocalPreviewUsesExactOriginAndPreservesAPIPaths(t *testing.T) {
 		}
 	}
 
-	request = httptest.NewRequest(http.MethodGet, origin+"/servers/1?limit=20", nil)
-	request.Header.Set("Origin", origin)
-	reply = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "https://web.driscord.org/servers/1?limit=20", nil)
+	request.Host = "web.driscord.org"
+	request.Header.Set("Origin", "https://web.driscord.org")
+	request.Header.Set("X-Real-IP", "192.0.2.10")
+	request.Header.Set("X-Forwarded-For", "192.0.2.10")
+	reply := httptest.NewRecorder()
 	handler.ServeHTTP(reply, request)
 	forwarded := <-requests
 	if reply.Code != http.StatusNoContent || forwarded.URL.Path != "/servers/1" || forwarded.URL.RawQuery != "limit=20" ||
-		forwarded.Host != api.Host {
-		t.Fatal("same-origin REST paths should pass through to the local API")
+		forwarded.Host != api.Host || forwarded.Header.Get("X-Real-IP") != "192.0.2.10" ||
+		forwarded.Header.Get("X-Forwarded-For") != "192.0.2.10" || forwarded.Header.Get("X-Forwarded-Proto") != "https" {
+		t.Fatal("same-origin REST paths should pass through to the fixed API with trusted edge identity")
+	}
+
+	request = httptest.NewRequest(http.MethodGet,
+		"https://web.driscord.org/gateway/livekit/rtc?access_token="+token+"&reconnect=1", nil)
+	request.Host = "web.driscord.org"
+	request.Header.Set("Origin", "https://web.driscord.org")
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Connection", "Upgrade")
+	reply = httptest.NewRecorder()
+	handler.ServeHTTP(reply, request)
+	forwarded = <-requests
+	if reply.Code != http.StatusNoContent || forwarded.URL.Path != "/gateway/livekit/rtc" || forwarded.URL.RawQuery != "reconnect=1" ||
+		forwarded.Header.Get("Authorization") != "Bearer "+token || forwarded.Header.Get("Sec-WebSocket-Protocol") != "" {
+		t.Fatal("production RTC must use the existing single-query-token to Bearer translation")
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "https://web.driscord.org/gateway", nil)
+	request.Host = "web.driscord.org"
+	request.Header.Set("Origin", "https://web.driscord.org")
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Sec-WebSocket-Protocol", gatewayProtocol+", "+gatewayCredentialProtocol+token)
+	reply = httptest.NewRecorder()
+	handler.ServeHTTP(reply, request)
+	forwarded = <-requests
+	if reply.Code != http.StatusNoContent || forwarded.Header.Get("Authorization") != "Bearer "+token ||
+		forwarded.Header.Get("Sec-WebSocket-Protocol") != "" {
+		t.Fatal("production account gateway must use the existing subprotocol to Bearer translation")
 	}
 }
 
@@ -370,14 +404,17 @@ func TestRuntimeServesStandalonePageAndCrossOriginIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := validateRuntime(root); err != nil {
-		t.Fatalf("local startup should allow a runtime without the optional media worker: %v", err)
+	if err := validateRuntime(root, true); err != nil {
+		t.Fatalf("production startup should allow a legacy runtime without the optional media worker: %v", err)
 	}
 	if err := os.Remove(filepath.Join(directory, "rooms.js")); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateRuntime(root); err != nil {
+	if err := validateRuntime(root, false); err != nil {
 		t.Fatalf("local startup should allow a not-yet-built lazy module: %v", err)
+	}
+	if err := validateRuntime(root, true); err == nil {
+		t.Fatal("production runtime validation must require lazy modules")
 	}
 	if err := os.WriteFile(filepath.Join(directory, "rooms.js"), []byte("runtime asset"), 0o600); err != nil {
 		t.Fatal(err)
@@ -385,7 +422,7 @@ func TestRuntimeServesStandalonePageAndCrossOriginIsolation(t *testing.T) {
 	if err := os.Remove(filepath.Join(directory, "camera-effects-worker.mjs")); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateRuntime(root); err == nil {
+	if err := validateRuntime(root, true); err == nil {
 		t.Fatal("runtime validation must require camera assets")
 	}
 	if err := os.WriteFile(filepath.Join(directory, "camera-effects-worker.mjs"), []byte("export {};"), 0o600); err != nil {
@@ -610,5 +647,20 @@ func TestRuntimeServesFreshCompressedAssets(t *testing.T) {
 	}
 	if reply := serve("br, gzip"); reply.Code != http.StatusOK || reply.Header().Get("Content-Encoding") != "" || reply.Body.String() != js {
 		t.Fatal("stale compressed sidecars should fall back to the identity asset")
+	}
+}
+
+func TestProductionHostAndOriginAreIsolated(t *testing.T) {
+	for _, host := range []string{"web.driscord.org", "beta.web.driscord.org"} {
+		if !productionHostOrigin(host, nil) || !productionHostOrigin(host+":443", []string{"https://" + host}) {
+			t.Fatalf("expected %s to be allowed", host)
+		}
+		if productionHostOrigin(host, []string{"https://other.invalid"}) ||
+			productionHostOrigin(host, []string{"https://" + host, "https://" + host}) {
+			t.Fatalf("accepted foreign or duplicate Origin for %s", host)
+		}
+	}
+	if productionHostOrigin("other.web.driscord.org", nil) {
+		t.Fatal("accepted unknown production host")
 	}
 }

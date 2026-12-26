@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -26,6 +27,7 @@ const (
 	cameraModelFile         = "portrait_pp_humansegv2_lite.dseg"
 	notificationSourcesFile = "sources.json"
 	proxyIdentityPath       = "/.well-known/driscord-local-proxy"
+	productionAPI           = "https://api.driscord.org"
 )
 
 const (
@@ -72,7 +74,7 @@ var compressedRuntimeAssets = append([]string{
 	"camera-effects-worker.mjs", "driscord_camera_effects.wasm", cameraModelFile,
 }, emojiSheetFiles...)
 
-var lazyRuntimeAssets = []string{
+var productionOnlyRuntimeAssets = []string{
 	"admin.js", "settings.js", "english.js", "rooms.js", "space.js", "keybinds.js", "emoji.js", "conversation.js", "mentions.js", "mobile.js", "playback.js", "conversation.css", "mentions.css", "mobile.css", "playback.css", "media-settings.css", "rooms.css", "space.css", "keybinds.css",
 }
 
@@ -95,13 +97,20 @@ func main() {
 	runtime := flag.String("runtime", "", "directory with the standalone web runtime")
 	apiOrigin := flag.String("api", "http://127.0.0.1:14681", "isolated local Driscord API origin")
 	listen := flag.String("listen", "127.0.0.1:14688", "numeric loopback address for the browser client")
+	production := flag.Bool("production", false, "serve the production web preview behind trusted HTTPS HAProxy")
 	flag.Parse()
 
 	address, err := netip.ParseAddrPort(*listen)
-	if err != nil || !address.Addr().IsLoopback() {
-		log.Fatal("listen address must be a numeric loopback address")
+	if err != nil || *production && address.Port() == 0 || !*production && !address.Addr().IsLoopback() ||
+		*production && !address.Addr().IsUnspecified() {
+		log.Fatal("listen address must be loopback or an unspecified production address with a port")
 	}
-	api, err := localAPI(*apiOrigin)
+	var api *url.URL
+	if *production {
+		api, err = url.Parse(productionAPI)
+	} else {
+		api, err = localAPI(*apiOrigin)
+	}
 	if err != nil {
 		log.Fatal("invalid API origin: ", err)
 	}
@@ -110,7 +119,7 @@ func main() {
 		log.Fatalf("open the WebAssembly runtime: %v", err)
 	}
 	defer directory.Close()
-	if err := validateRuntime(directory); err != nil {
+	if err := validateRuntime(directory, *production); err != nil {
 		log.Fatal(err)
 	}
 
@@ -119,14 +128,18 @@ func main() {
 		log.Fatal(err)
 	}
 	host := listener.Addr().String()
-	if host == api.Host {
+	if !*production && host == api.Host {
 		log.Fatal("the browser client and API must use distinct loopback ports")
 	}
 	if err := mime.AddExtensionType(".wasm", "application/wasm"); err != nil {
 		log.Fatal(err)
 	}
+	handler := previewHandler(host, api, directory)
+	if *production {
+		handler = productionPreviewHandler(api, directory)
+	}
 	server := &http.Server{
-		Handler:           previewHandler(host, api, directory),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    64 << 10,
@@ -151,14 +164,35 @@ func proxyIdentity(runtime, api string) string {
 }
 
 func previewHandler(host string, api *url.URL, directory *os.Root) http.Handler {
-	origin := "http://" + host
+	return routedPreviewHandler(host, "http://"+host, api, directory, false)
+}
+
+func productionPreviewHandler(api *url.URL, directory *os.Root) http.Handler {
+	return routedPreviewHandler("", "", api, directory, true)
+}
+
+func routedPreviewHandler(host, origin string, api *url.URL, directory *os.Root, production bool) http.Handler {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if production {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: api.Hostname()}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(api)
-			request.SetXForwarded()
+			if production {
+				for _, header := range []string{"X-Real-IP", "X-Forwarded-For"} {
+					request.Out.Header.Set(header, request.In.Header.Get(header))
+				}
+				request.Out.Header.Set("X-Forwarded-Proto", "https")
+				request.Out.Header.Del("Forwarded")
+				request.Out.Header.Del("X-Forwarded-Host")
+				request.Out.Header.Del("X-Forwarded-Port")
+				request.Out.Header.Del("X-Forwarded-Prefix")
+			} else {
+				request.SetXForwarded()
+			}
 			if activitySocket.MatchString(request.In.URL.Path) {
 				// The browser Origin already matched the preview. The API checks its own Host.
 				request.Out.Header.Set("Origin", api.Scheme+"://"+api.Host)
@@ -178,12 +212,13 @@ func previewHandler(host string, api *url.URL, directory *os.Root) http.Handler 
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		origins := r.Header.Values("Origin")
-		if r.Host != host || len(origins) > 1 || len(origins) == 1 && origins[0] != origin {
+		if production && !productionHostOrigin(r.Host, origins) ||
+			!production && (r.Host != host || len(origins) > 1 || len(origins) == 1 && origins[0] != origin) {
 			http.Error(w, "Open Driscord using its local URL", http.StatusForbidden)
 			return
 		}
 		// Serve the public invitation without booting WASM or forwarding the old
-		// landing URL to the API.
+		// landing URL to the API, which redirects production links back here.
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && inviteLanding.MatchString(r.URL.EscapedPath()) {
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
@@ -195,8 +230,14 @@ func previewHandler(host string, api *url.URL, directory *os.Root) http.Handler 
 			http.NotFound(w, r)
 			return
 		}
+		if production && r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintln(w, "ok")
+			return
+		}
 
-		if r.URL.Path == proxyIdentityPath {
+		if !production && r.URL.Path == proxyIdentityPath {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")
@@ -240,6 +281,19 @@ func previewHandler(host string, api *url.URL, directory *os.Root) http.Handler 
 			serveAsset(w, r, directory)
 		}
 	})
+}
+
+func productionHostOrigin(host string, origins []string) bool {
+	var expected string
+	switch host {
+	case "web.driscord.org", "web.driscord.org:443":
+		expected = "https://web.driscord.org"
+	case "beta.web.driscord.org", "beta.web.driscord.org:443":
+		expected = "https://beta.web.driscord.org"
+	default:
+		return false
+	}
+	return len(origins) <= 1 && (len(origins) == 0 || origins[0] == expected)
 }
 
 func setBrowserAuthorization(r *http.Request) bool {
@@ -291,9 +345,12 @@ func rootAsset(name string) bool {
 	return name != "" && !strings.ContainsAny(name, `/\`) && !strings.HasPrefix(name, ".")
 }
 
-func validateRuntime(directory *os.Root) error {
+func validateRuntime(directory *os.Root, production bool) error {
 	for _, name := range requiredRuntimeAssets {
-		if lazyRuntimeAsset(name) || optionalRuntimeAsset(name) {
+		if !production && productionOnlyAsset(name) {
+			continue
+		}
+		if optionalRuntimeAsset(name) {
 			continue
 		}
 		info, err := directory.Stat(name)
@@ -302,7 +359,10 @@ func validateRuntime(directory *os.Root) error {
 		}
 	}
 	for _, name := range compressedRuntimeAssets {
-		if lazyRuntimeAsset(name) || optionalRuntimeAsset(name) {
+		if !production && productionOnlyAsset(name) {
+			continue
+		}
+		if optionalRuntimeAsset(name) {
 			continue
 		}
 		for _, suffix := range []string{".br", ".gz"} {
@@ -320,8 +380,13 @@ func optionalRuntimeAsset(name string) bool {
 	return slices.Contains(optionalRuntimeAssets, name)
 }
 
-func lazyRuntimeAsset(name string) bool {
-	return slices.Contains(lazyRuntimeAssets, name)
+func productionOnlyAsset(name string) bool {
+	for _, asset := range productionOnlyRuntimeAssets {
+		if name == asset {
+			return true
+		}
+	}
+	return false
 }
 
 func serveAsset(w http.ResponseWriter, r *http.Request, directory *os.Root) {
