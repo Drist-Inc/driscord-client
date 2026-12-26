@@ -1335,6 +1335,21 @@ dialog.account-crop-dialog { width: min(400px, 100vw - 16px); height: min(580px,
 .diagnostic-report-card .preference-row { min-height:0; flex-wrap:nowrap; gap:16px; }
 .diagnostic-report-card .setting-copy { line-height:17px; overflow-wrap:anywhere; }
 .diagnostic-report-card .setting-copy small { line-height:16px; }
+.diagnostic-controls { display:inline-flex; align-items:center; flex:none; gap:8px; }
+.diagnostic-controls button {
+    display:grid; place-items:center; padding:0; width:32px; height:32px; border-radius:50%;
+    background:transparent; color:var(--muted);
+}
+.diagnostic-controls button span {
+    width:18px; height:18px; border:1px solid currentColor; border-radius:50%;
+    font:600 var(--font-caption)/16px "Segoe UI",sans-serif; text-align:center;
+}
+.diagnostic-controls button:is(:hover,:focus-visible) { background:var(--hover); color:var(--strong); }
+.diagnostic-controls [role=tooltip] {
+    position:fixed; inset:auto; margin:0; width:340px; padding:12px; border:1px solid var(--line);
+    border-radius:var(--control-radius); color:var(--normal); background:var(--popup);
+    font-size:var(--font-body); line-height:1.4; white-space:normal; overflow-wrap:anywhere; overflow:auto;
+}
 @container log-card (width < 480px) {
     .diagnostic-report-card .preference-row { flex-direction:column; align-items:start; gap:8px; }
 }

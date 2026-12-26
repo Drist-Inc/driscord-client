@@ -24,8 +24,8 @@ class MockLogExporter final : public QObject {
     MOCK_PROPERTY(bool, busy, setBusy, changed, false)
     MOCK_PROPERTY(bool, failed, setFailed, changed, false)
     MOCK_PROPERTY(bool, telemetryAvailable, setTelemetryAvailable, changed, false)
-    MOCK_PROPERTY(bool, telemetryEnabled, setTelemetryEnabled, changed, false)
-    MOCK_PROPERTY(bool, mediaTelemetryEnabled, setMediaTelemetryEnabled, changed, false)
+    MOCK_PROPERTY(bool, telemetryEnabled, setTelemetryEnabled, changed, true)
+    MOCK_PROPERTY(bool, mediaTelemetryEnabled, setMediaTelemetryEnabled, changed, true)
     MOCK_PROPERTY(QString, statusText, setStatusText, changed, {})
 
 public:
@@ -74,8 +74,8 @@ public:
         busy_ = false;
         failed_ = false;
         telemetryAvailable_ = false;
-        telemetryEnabled_ = false;
-        mediaTelemetryEnabled_ = false;
+        telemetryEnabled_ = true;
+        mediaTelemetryEnabled_ = true;
         statusText_.clear();
         m_prepares = 0;
         m_sendCount = 0;

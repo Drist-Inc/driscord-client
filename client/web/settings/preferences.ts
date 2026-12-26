@@ -1,4 +1,4 @@
-// Only UI preferences can fall back to tab memory. Consent requires a saved opt-in.
+// Only UI preferences can fall back to tab memory. Diagnostics require readable storage.
 const memory = new Map<string, string | null>();
 export const preferences = {
     getItem(key: string) {
@@ -27,7 +27,8 @@ export function telemetryChoice(user?: string, media = false) {
         if (!user || location.protocol !== "https:" || sessionStorage.getItem("DRISCORD_API_DIAGNOSTICS") === "0")
             return undefined;
         const key = telemetryKey(user, media);
-        return !disabled.has(key) && localStorage.getItem(key) === "true" && sessionStorage.getItem(key) !== "false";
+        const saved = localStorage.getItem(key);
+        return (saved === null || saved === "true") && !disabled.has(key) && sessionStorage.getItem(key) !== "false";
     } catch { return undefined; }
 }
 
@@ -35,13 +36,11 @@ export function setTelemetryChoice(user: string, enabled: boolean, media = false
     if (enabled && telemetryChoice(user, media) === undefined) return undefined;
     const key = telemetryKey(user, media);
     try {
-        if (enabled) {
-            sessionStorage.removeItem(key);
-            localStorage.setItem(key, "true");
-        } else localStorage.removeItem(key);
+        if (enabled) sessionStorage.removeItem(key);
+        localStorage.setItem(key, String(enabled));
         disabled.delete(key);
     } catch {
-        // A read-only store may still return the old opt-in after a reload.
+        // Keep this tab disabled across reloads if the account setting could not be saved.
         disabled.add(key);
         try { sessionStorage.setItem(key, "false"); } catch { /* Keep the in-memory veto. */ }
         return undefined;

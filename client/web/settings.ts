@@ -2041,7 +2041,7 @@ export function mountSettings(account:ReturnType<typeof mountAccount>,error:(mes
         .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,"[redacted email]")
         .replace(/https?:\/\/[^\s"'<>]+/gi,"[redacted URL]");
     const save=element("button",diagnosticText("Экспортировать журналы…"));
-    function diagnosticSwitch(title: string, hint: string, media = false) {
+    function diagnosticSwitch(title: string, hint: string, helpLabel: string, details: string, media = false) {
         const input = element("input");
         input.type = "checkbox";
         input.setAttribute("role", "switch");
@@ -2055,7 +2055,47 @@ export function mountSettings(account:ReturnType<typeof mountAccount>,error:(mes
             window.dispatchEvent(new Event("driscord-telemetry-changed"));
             if (choice === undefined) error("Не удалось сохранить выбор. Отправка диагностики отключена в этой вкладке.");
         };
-        const row = preferenceLine(title, hint, input, "div");
+        const controls = element("span");
+        controls.className = "diagnostic-controls";
+        const info = element("button");
+        info.type = "button";
+        info.ariaLabel = helpLabel;
+        info.append(element("span", "i"));
+        const tip = element("span", details);
+        tip.id = media ? "media-diagnostics-info" : "api-diagnostics-info";
+        tip.setAttribute("role", "tooltip");
+        tip.popover = "auto";
+        info.setAttribute("aria-describedby", tip.id);
+        info.popoverTargetElement = tip;
+        const show = () => {
+            if (tip.matches(":popover-open")) return;
+            const r = info.getBoundingClientRect();
+            const scale = Number(document.documentElement.style.zoom) || 1;
+            tip.style.maxWidth = (innerWidth - 16) / scale + "px";
+            tip.style.maxHeight = (innerHeight - 16) / scale + "px";
+            tip.showPopover();
+            // Measure the final size, independent of the popover's entrance animation.
+            const width = tip.offsetWidth * scale;
+            const height = tip.offsetHeight * scale;
+            const left = r.left + (r.width - width) / 2;
+            const top = r.top >= height + 12 ? r.top - height - 4 : r.bottom + 4;
+            tip.style.left = Math.max(8, Math.min(left, innerWidth - width - 8)) / scale + "px";
+            tip.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) / scale + "px";
+        };
+        info.onpointerenter = event => { if (event.pointerType !== "touch") show(); };
+        info.onpointerleave = event => {
+            if (event.pointerType !== "touch" && !info.matches(":focus-visible")) tip.hidePopover();
+        };
+        info.onfocus = () => { if (info.matches(":focus-visible")) show(); };
+        info.onblur = () => tip.hidePopover();
+        info.onclick = event => {
+            event.preventDefault();
+            const mouse = "pointerType" in event && event.pointerType === "mouse";
+            if (!mouse && tip.matches(":popover-open")) tip.hidePopover();
+            else show();
+        };
+        controls.append(info, tip, input);
+        const row = preferenceLine(title, hint, controls, "div");
         return { row, title, refresh(user?: string) {
             const choice = telemetryChoice(user, media);
             row.hidden = choice === undefined;
@@ -2063,9 +2103,13 @@ export function mountSettings(account:ReturnType<typeof mountAccount>,error:(mes
         } };
     }
     const telemetry = diagnosticSwitch(diagnosticText("Отправлять диагностику API"),
-        diagnosticText("Время запросов, ошибки, версия и случайные идентификаторы запросов для этого аккаунта. Без содержимого сообщений. Хранение до 90 дней."));
+        diagnosticText("Время запросов и ошибки этого аккаунта. Хранение до 90 дней."),
+        diagnosticText("Какие данные API собираются?"),
+        diagnosticText("Название операции, время и длительность запроса, число попыток, код ответа и тип ошибки. Также отправляем платформу, версию клиента и случайные идентификаторы запуска и запросов. Без паролей и текстов сообщений."));
     const mediaTelemetry = diagnosticSwitch(diagnosticText("Отправлять диагностику медиа"),
-        diagnosticText("Отправлять показатели качества аудио и видео для этого аккаунта. Без содержимого сообщений. Хранение до 90 дней."), true);
+        diagnosticText("Качество звука и видео этого аккаунта. Хранение до 90 дней."),
+        diagnosticText("Какие данные о медиа собираются?"),
+        diagnosticText("События звонков и трансляций, задержка, потери пакетов, битрейт, кодек, разрешение и частота кадров. Также отправляем платформу, версию клиента, ОС, браузер и его основную версию, идентификаторы сеанса и потоков. Без записи звука, видео и экрана."), true);
     function report(){
         return ["Driscord Web diagnostics",...log.map(sanitizeDiagnosticText)].join("\n");
     }

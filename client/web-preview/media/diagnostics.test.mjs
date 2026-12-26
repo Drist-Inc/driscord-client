@@ -16,7 +16,7 @@ function changed() {
     globalThis.dispatchEvent?.(new Event("driscord-media-telemetry-changed"));
 }
 
-test("does not start without telemetry opt-in, then starts immediately when enabled", async () => {
+test("does not start while telemetry is disabled, then starts immediately when enabled", async () => {
     delete globalThis.driscordMediaTelemetry;
     const samples = [];
     const room = { state: "connected", localParticipant: { identity: "local" }, remoteParticipants: new Map() };

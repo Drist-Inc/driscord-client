@@ -19,27 +19,36 @@ private:
     }
 
 private slots:
-    void telemetryChoiceIsSeparateForEachAccount() {
+    void telemetryDefaultsOnOnlyWithAnAccountAndRemembersOptOut() {
         QTemporaryDir directory;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         QCoreApplication::setOrganizationName("DriscordTest");
         LogExporter exporter(directory.path());
-        exporter.setTelemetryAccount("testing/7");
         QVERIFY(!exporter.telemetryEnabled());
-        exporter.setTelemetryEnabled(true);
-        exporter.setTelemetryAccount("production/7");
-        QVERIFY(!exporter.telemetryEnabled());
-        exporter.setTelemetryAccount("testing/8");
-        QVERIFY(!exporter.telemetryEnabled());
+        QVERIFY(!exporter.mediaTelemetryEnabled());
         exporter.setTelemetryAccount("testing/7");
         QVERIFY(exporter.telemetryEnabled());
+        QVERIFY(exporter.mediaTelemetryEnabled());
         exporter.setTelemetryEnabled(false);
+        QVERIFY(!exporter.telemetryEnabled());
+        QVERIFY(exporter.mediaTelemetryEnabled());
+        exporter.setTelemetryAccount("production/7");
+        QVERIFY(exporter.telemetryEnabled());
         exporter.setTelemetryAccount("testing/8");
+        QVERIFY(exporter.telemetryEnabled());
         exporter.setTelemetryAccount("testing/7");
         QVERIFY(!exporter.telemetryEnabled());
         exporter.setTelemetryAccount({});
         QVERIFY(!exporter.telemetryEnabled());
+        QVERIFY(!exporter.mediaTelemetryEnabled());
+
+        LogExporter nextSession(directory.path());
+        nextSession.setTelemetryAccount("testing/7");
+        QVERIFY(!nextSession.telemetryEnabled());
+        QVERIFY(nextSession.mediaTelemetryEnabled());
+        nextSession.setTelemetryEnabled(true);
+        QVERIFY(nextSession.telemetryEnabled());
     }
 
     void mediaTelemetryChoiceIsSeparateFromApiAndPerAccount() {
@@ -47,24 +56,37 @@ private slots:
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         QCoreApplication::setOrganizationName("DriscordTest");
+        QSettings().setValue("testing/7/media", false);
         LogExporter exporter(directory.path());
         exporter.setTelemetryAccount("testing/7");
         QVERIFY(!exporter.mediaTelemetryEnabled());
-        exporter.setTelemetryEnabled(true);
-        QVERIFY(!exporter.mediaTelemetryEnabled());
-        exporter.setMediaTelemetryEnabled(true);
-        QVERIFY(exporter.mediaTelemetryEnabled());
         QVERIFY(exporter.telemetryEnabled());
         exporter.setTelemetryAccount("production/7");
-        QVERIFY(!exporter.mediaTelemetryEnabled());
-        QVERIFY(!exporter.telemetryEnabled());
-        exporter.setMediaTelemetryEnabled(true);
-        exporter.setTelemetryAccount("testing/7");
         QVERIFY(exporter.mediaTelemetryEnabled());
-        QVERIFY(exporter.telemetryEnabled());
-        exporter.setTelemetryAccount({});
+        exporter.setMediaTelemetryEnabled(false);
         QVERIFY(!exporter.mediaTelemetryEnabled());
+        QVERIFY(exporter.telemetryEnabled());
+        exporter.setTelemetryAccount("testing/7");
+        QVERIFY(!exporter.mediaTelemetryEnabled());
+        exporter.setMediaTelemetryEnabled(true);
+        QVERIFY(exporter.mediaTelemetryEnabled());
+        exporter.setTelemetryAccount("production/7");
+        QVERIFY(!exporter.mediaTelemetryEnabled());
+    }
+
+    void unavailableSettingsDoNotEnableTelemetry() {
+        QTemporaryDir directory;
+        const auto blockedPath = directory.filePath(QStringLiteral("not-a-directory"));
+        QFile file(blockedPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, blockedPath);
+        QCoreApplication::setOrganizationName("DriscordTest");
+        QVERIFY(!QSettings().isWritable());
+        LogExporter exporter(directory.path());
+        exporter.setTelemetryAccount("testing/7");
         QVERIFY(!exporter.telemetryEnabled());
+        QVERIFY(!exporter.mediaTelemetryEnabled());
     }
 
     void explainsMissingServerMessagesAndPreservesLocalizedReasons() {

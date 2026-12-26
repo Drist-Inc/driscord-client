@@ -160,7 +160,7 @@ test("a stalled voice import times out without blocking a later attempt", async 
     assert.equal(clear.mock.callCount(), 2);
 });
 
-test("UI preferences survive blocked storage and diagnostics require explicit consent", async t => {
+test("diagnostics default on per account and respect saved choices and storage failures", async t => {
     const {preferences, telemetryChoice, setTelemetryChoice} = await importTypeScript("./settings/preferences.ts");
     const original = ["location", "localStorage", "sessionStorage"].map(key =>
         [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
@@ -186,22 +186,27 @@ test("UI preferences survive blocked storage and diagnostics require explicit co
             getItem:key=>tab.get(key) ?? null, setItem:(key,value)=>tab.set(key,value), removeItem:key=>tab.delete(key),
         }},
     });
-    assert.equal(telemetryChoice("7"), false);
-    assert.equal(setTelemetryChoice("7", true, true), true);
-    assert.equal(telemetryChoice("7"), false);
+    assert.equal(telemetryChoice(), undefined);
+    assert.equal(telemetryChoice("7"), true);
     assert.equal(telemetryChoice("7", true), true);
-    assert.equal(telemetryChoice("8", true), false);
+    assert.equal(setTelemetryChoice("7", false), false);
+    assert.equal(records.get("driscord-telemetry:7"), "false");
+    assert.equal(telemetryChoice("7", true), true);
     assert.equal(setTelemetryChoice("7", false, true), false);
+    assert.equal(records.get("driscord-media-telemetry:7"), "false");
+    tab.clear();
+    assert.equal(telemetryChoice("7"), false);
+    assert.equal(telemetryChoice("8"), true);
+    assert.equal(telemetryChoice("8", true), true);
+    tab.set("driscord-media-telemetry:8", "false");
+    assert.equal(telemetryChoice("8", true), false);
     assert.equal(setTelemetryChoice("7", true), true);
     assert.equal(telemetryChoice("7", true), false);
     assert.equal(telemetryChoice("7"), true);
-    assert.equal(telemetryChoice("8"), false);
+    assert.equal(records.get("driscord-telemetry:7"), "true");
     storage.setItem = full;
     assert.equal(setTelemetryChoice("8", true), undefined);
-    assert.equal(setTelemetryChoice("7", false), false);
-    assert.equal(records.has("driscord-telemetry:7"), false);
-    records.set("driscord-telemetry:7", "true");
-    storage.removeItem = denied;
+    assert.equal(telemetryChoice("8"), false);
     assert.equal(setTelemetryChoice("7", false), undefined);
     assert.equal(telemetryChoice("7"), false);
     assert.equal(tab.get("driscord-telemetry:7"), "false");

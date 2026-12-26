@@ -11947,7 +11947,7 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Журналы клиента</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="194"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="281"/>
         <source>Export logs…</source>
         <translation>Экспортировать журналы…</translation>
     </message>
@@ -12086,53 +12086,74 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Отправьте логи admin, чтобы помочь разобраться с проблемой, или сохраните ZIP-архив на устройство.</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="76"/>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="81"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="133"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="145"/>
         <source>Send API diagnostics</source>
         <translation>Отправлять диагностику API</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="77"/>
-        <source>Share request timings, errors, version and random request IDs for this account. No message content. Stored for up to 90 days.</source>
-        <translation>Время запросов, ошибки, версия и случайные идентификаторы запросов для этого аккаунта. Без содержимого сообщений. Хранение до 90 дней.</translation>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="134"/>
+        <source>Request timings and errors for this account. Stored for up to 90 days.</source>
+        <translation>Время запросов и ошибки этого аккаунта. Хранение до 90 дней.</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="88"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="139"/>
+        <source>What API data is collected?</source>
+        <translation>Какие данные API собираются?</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="140"/>
+        <source>Operation name, request time and duration, number of attempts, response code and error type. We also send the platform, client version and random session and request IDs. No passwords or message content.</source>
+        <translation>Название операции, время и длительность запроса, число попыток, код ответа и тип ошибки. Также отправляем платформу, версию клиента и случайные идентификаторы запуска и запросов. Без паролей и текстов сообщений.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="153"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="165"/>
         <source>Send media diagnostics</source>
         <translation>Отправлять диагностику медиа</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="89"/>
-        <source>Share audio and video quality measurements for this account. No message content. Stored for up to 90 days.</source>
-        <translation>Отправлять показатели качества аудио и видео для этого аккаунта. Без содержимого сообщений. Хранение до 90 дней.</translation>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="154"/>
+        <source>Audio and video quality for this account. Stored for up to 90 days.</source>
+        <translation>Качество звука и видео этого аккаунта. Хранение до 90 дней.</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="107"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="159"/>
+        <source>What media data is collected?</source>
+        <translation>Какие данные о медиа собираются?</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="160"/>
+        <source>Call and stream events, latency, packet loss, bitrate, codec, resolution and frame rate. We also send the platform, client version, session ID and stream IDs. No audio, video or screen recordings.</source>
+        <translation>События звонков и трансляций, задержка, потери пакетов, битрейт, кодек, разрешение и частота кадров. Также отправляем платформу, версию клиента и идентификаторы сеанса и потоков. Без записи звука, видео и экрана.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="194"/>
         <source>Problem description</source>
         <translation>Описание проблемы</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="117"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="204"/>
         <source>optional</source>
         <translation>необязательно</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="147"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="234"/>
         <source>Describe the problem: what happened and how to reproduce it…</source>
         <translation>Опишите проблему: что произошло и как это повторить…</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="154"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="241"/>
         <source>Problem description (optional)</source>
         <translation>Описание проблемы (необязательно)</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="162"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="249"/>
         <source>The log archive and description will be sent to admin in direct messages.</source>
         <translation>Архив логов и описание будут отправлены в личные сообщения admin.</translation>
     </message>
     <message>
-        <location filename="../qml/settings/UpdateSettingsPage.qml" line="187"/>
+        <location filename="../qml/settings/UpdateSettingsPage.qml" line="274"/>
         <source>Send to admin</source>
         <translation>Отправить admin</translation>
     </message>

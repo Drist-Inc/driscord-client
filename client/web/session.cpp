@@ -831,8 +831,8 @@ namespace driscord::web {
                 stopTelemetry(telemetryUser != id);
                 telemetryUser = id;
                 telemetryScope = scope;
-                // Client::trace requires a local observer. Only the opted-in
-                // uploader consumes events, never the browser console.
+                // Client::trace requires a local observer. Only the uploader
+                // consumes events, never the browser console.
                 if (apiEnabled)
                     client.observe([](const api::Diagnostic&) {});
                 const auto key = "driscord-telemetry-queue:" + id;

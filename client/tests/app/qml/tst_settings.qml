@@ -1965,18 +1965,32 @@ UiTestCase {
         page.destroy()
     }
 
-    function test_advancedDiagnosticsRequireOptIn() {
+    function test_advancedDiagnosticsDefaultOnAndToggleIndependently() {
         const page = load("UpdateSettingsPage", { width: 600, height: 700 }, testCase.Window.contentItem)
         const toggle = child(page, "telemetryEnabledSwitch")
         const media = child(page, "mediaTelemetryEnabledSwitch")
-        verify(!toggle.visible)
-        verify(!media.visible)
+        const infoButtons = [child(page, "telemetryInfo"), child(page, "mediaTelemetryInfo")]
+        const controls = [toggle, media, ...infoButtons]
+        for (const control of controls)
+            verify(!control.visible)
         logExporter.telemetryAvailable = true
-        tryCompare(toggle, "visible", true)
-        tryCompare(media, "visible", true)
-        verify(!toggle.checked)
-        verify(!media.checked)
-        for (const enabled of [true, false]) {
+        for (const control of controls)
+            tryCompare(control, "visible", true)
+        waitForPolish(page)
+        verify(waitForRendering(page))
+        verify(toggle.checked)
+        verify(media.checked)
+        for (const button of infoButtons) {
+            const tip = child(button, button.objectName + "Tip")
+            mouseClick(button)
+            tryCompare(tip, "visible", true)
+            verify(tip.text.length > 0)
+            keyClick(Qt.Key_Escape)
+            tryCompare(tip, "visible", false)
+            verify(toggle.checked && media.checked)
+            verify(logExporter.telemetryEnabled && logExporter.mediaTelemetryEnabled)
+        }
+        for (const enabled of [false, true]) {
             toggle.toggle()
             toggle.toggled()
             compare(logExporter.telemetryEnabled, enabled)

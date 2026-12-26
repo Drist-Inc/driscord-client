@@ -2145,7 +2145,7 @@ test("compiled client restores without credentials, signs in, preserves mute and
     assert(updates.some(([event, data]) => event === "account" && data.state === "ready" && data.id === "7"));
     assert(requests.every(({url}) => url.origin === origin));
     assert.equal(requests.find(({url}) => url.pathname === "/users/7").options.headers.Authorization, "Bearer access");
-    await t.test("web tracing requires HTTPS and consent and never prints correlation IDs", async t => {
+    await t.test("web diagnostics default on over HTTPS, respect opt-outs and never print correlation IDs", async t => {
         const startRequest = requests.length;
         const secureOrigin = "https://127.0.0.1:8080";
         const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
@@ -2178,11 +2178,12 @@ test("compiled client restores without credentials, signs in, preserves mute and
             assert.ok(requests.length > start);
             return requests.slice(start).some(traced);
         }
-        groupStorage.set("driscord-telemetry:7", "true");
         assert.equal(await readAccount(), false);
+        assert.equal(globalThis.driscordMediaTelemetry, undefined);
         globalThis.location = new URL(secureOrigin);
         const clearsBefore = cleared;
         assert.equal(await readAccount(), true);
+        assert.equal(typeof globalThis.driscordMediaTelemetry, "function");
         events.dispatchEvent(new Event("driscord-telemetry-changed"));
         await flush();
         const grants = () => requests.filter(({url}) => url.pathname === "/users/me/telemetry-token");
@@ -2193,9 +2194,11 @@ test("compiled client restores without credentials, signs in, preserves mute and
         assert.ok(storage.has("driscord-telemetry-queue:7"));
         storage.set("DRISCORD_API_DIAGNOSTICS", "0");
         assert.equal(await readAccount(), false);
+        assert.equal(globalThis.driscordMediaTelemetry, undefined);
         assert.equal(storage.has("driscord-telemetry-queue:7"), false);
         storage.delete("DRISCORD_API_DIAGNOSTICS");
-        groupStorage.delete("driscord-telemetry:7");
+        groupStorage.set("driscord-telemetry:7", "false");
+        groupStorage.set("driscord-media-telemetry:7", "false");
         assert.equal(await readAccount(), false);
         assert.equal(grants().length, 1);
         assert.equal(requests.at(-1).options.headers.Authorization, "Bearer access");
@@ -2212,7 +2215,7 @@ test("compiled client restores without credentials, signs in, preserves mute and
         assert.deepEqual(batch.events, []);
         assert.equal(batch.media[0].sample.event, "watch");
         assert.equal(batch.media[0].sample.stream, 2);
-        groupStorage.delete("driscord-media-telemetry:7");
+        groupStorage.set("driscord-media-telemetry:7", "false");
         events.dispatchEvent(new Event("driscord-telemetry-changed"));
         assert.equal(globalThis.driscordMediaTelemetry, undefined);
         report(watch);
@@ -3074,6 +3077,7 @@ function createTestDom(html, lang = "ru") {
             if (token.kind === "pseudo") {
                 if (token.name === "scope") { if (element !== scopeRoot) return false; }
                 else if (token.name === "popover-open") { if (!element._popoverOpen) return false; }
+                else if (token.name === "focus-visible") { if (element.ownerDocument.activeElement !== element) return false; }
                 else if (token.name === "enabled") { if (element.disabled) return false; }
                 else if (token.name === "disabled") { if (!element.disabled) return false; }
                 else if (token.name === "first-child") {
@@ -3532,14 +3536,13 @@ async function waitFor(predicate, label, timeoutMs = 3000) {
 }
 
 async function bootStagedWebApp(t, {
-    lang = "ru", sessionVault, onFetch, hasWakeLock = true, failEnglish = false, failApp = false,
+    lang = "ru", origin = "http://127.0.0.1:8080", sessionVault, onFetch, hasWakeLock = true, failEnglish = false, failApp = false,
 } = {}) {
     const html = file("driscord_web.html").toString("utf8");
     // Start from the HTML's authored default <html lang="ru"> so the real head bootstrap script
     // reads driscord-language from localStorage and switches lang to "en" itself.
     const dom = createTestDom(html, "ru");
     const { document, classes } = dom;
-    const origin = "http://127.0.0.1:8080";
     const storageMap = new Map(lang === "en" ? [["driscord-language", "en"]] : []);
     const sessionMap = new Map();
     const storageOf = map => ({
@@ -4390,6 +4393,7 @@ test("WEB-06: negative DOM parity guard proves desktop-only controls never mount
         await t.test(`rendered Web DOM parity (${lang})`, async st => {
             const app = await bootStagedWebApp(st, {
                 lang,
+                origin: "https://127.0.0.1:8080",
                 hasWakeLock: true,
                 async onFetch(url) {
                     switch (url.pathname) {
@@ -4493,6 +4497,29 @@ test("WEB-06: negative DOM parity guard proves desktop-only controls never mount
                 );
                 for (const other of allPanels) {
                     if (other !== panel) assert.equal(other.hidden, true, `${lang}: inactive panel ${other.dataset.page} must stay hidden`);
+                }
+                if (page === "advanced") {
+                    const controls = panel.querySelectorAll(".diagnostic-controls");
+                    assert.equal(controls.length, 2);
+                    for (const [index, control] of [...controls].entries()) {
+                        const info = control.querySelector("button");
+                        const tip = control.querySelector('[role="tooltip"]');
+                        const toggle = control.querySelector('[role="switch"]');
+                        assertControlInteractive(info, "diagnostics information");
+                        assert.equal(info.getAttribute("aria-describedby"), tip.id);
+                        assert.match(tip.textContent, (lang === "en"
+                            ? [/response code/, /packet loss/]
+                            : [/код ответа/, /потери пакетов/])[index]);
+                        assert.equal(toggle.checked, true);
+                        const mouse = type => Object.assign(new Event(type, {cancelable: true}), {pointerType: "mouse"});
+                        info.dispatchEvent(mouse("pointerenter"));
+                        assert.equal(tip.matches(":popover-open"), true);
+                        info.dispatchEvent(mouse("click"));
+                        assert.equal(tip.matches(":popover-open"), true);
+                        info.dispatchEvent(mouse("pointerleave"));
+                        assert.equal(tip.matches(":popover-open"), false);
+                        assert.equal(toggle.checked, true);
+                    }
                 }
                 assertNoDesktopOnlyControls(app.allElements, `${lang}/settings/${page}`);
             }

@@ -28,6 +28,17 @@ namespace {
     const auto kArchiveName = QStringLiteral("driscord-logs.zip");
     using Prepared = std::expected<std::shared_ptr<QTemporaryDir>, LogArchiveError>;
     using Saved = std::expected<void, LogArchiveError>;
+
+    bool telemetryPreference(const QString& key) {
+        if (key.isEmpty())
+            return false;
+        const QSettings settings;
+        const auto choice = settings.value(key);
+        if (settings.status() != QSettings::NoError)
+            return false;
+        // Default on only when the account can save an opt-out.
+        return choice.isValid() ? choice.toBool() : settings.isWritable();
+    }
 } // namespace
 
 LogExporter::LogExporter(QString directory, QObject* parent)
@@ -44,9 +55,7 @@ void LogExporter::releaseArchive() {
         pool->start([archive = std::move(archive)]() mutable { archive.reset(); });
 }
 
-bool LogExporter::telemetryEnabled() const {
-    return telemetryAvailable() && QSettings().value(m_telemetryKey, false).toBool();
-}
+bool LogExporter::telemetryEnabled() const { return telemetryPreference(m_telemetryKey); }
 
 void LogExporter::setTelemetryEnabled(bool enabled) {
     if (!telemetryAvailable() || telemetryEnabled() == enabled)
@@ -55,9 +64,7 @@ void LogExporter::setTelemetryEnabled(bool enabled) {
     emit telemetryChanged();
 }
 
-bool LogExporter::mediaTelemetryEnabled() const {
-    return !m_mediaTelemetryKey.isEmpty() && QSettings().value(m_mediaTelemetryKey, false).toBool();
-}
+bool LogExporter::mediaTelemetryEnabled() const { return telemetryPreference(m_mediaTelemetryKey); }
 
 void LogExporter::setMediaTelemetryEnabled(bool enabled) {
     if (m_mediaTelemetryKey.isEmpty() || mediaTelemetryEnabled() == enabled)
