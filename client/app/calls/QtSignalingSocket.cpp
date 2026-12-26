@@ -335,15 +335,29 @@ void SignalingThread::stop() {
     std::scoped_lock lock(m_state->mutex);
 }
 
-QtSignalingSocket::QtSignalingSocket(SignalingThread& thread)
-    : m_thread(thread.m_state) {
+struct QtSignalingSocket::ProxyRoute {
+    std::shared_ptr<ProxyTunnel> tunnel;
+    std::optional<driscord::media::CallProxy> proxy;
+};
+
+QtSignalingSocket::QtSignalingSocket(SignalingThread& thread, CallRoute* call)
+    : m_thread(thread.m_state)
+    , m_proxyRoute(call ? call->lock() : nullptr) {
+    // A migration overlaps two sockets. Both must use the live call's tunnel,
+    // since the next tunnel can only start once the previous process exits.
+    if (m_proxyRoute)
+        return;
+    auto route = std::make_shared<ProxyRoute>();
     if (m_thread->route) {
-        if (auto proxy = m_thread->route->callProxy(&m_tunnel))
-            m_proxy = call_proxy::resolve(m_thread->route->origin(), std::move(*proxy));
+        if (auto proxy = m_thread->route->callProxy(&route->tunnel))
+            route->proxy = call_proxy::resolve(m_thread->route->origin(), std::move(*proxy));
     }
+    m_proxyRoute = std::move(route);
+    if (call)
+        *call = m_proxyRoute;
 }
 
-const std::optional<driscord::media::CallProxy>& QtSignalingSocket::callProxy() const { return m_proxy; }
+const std::optional<driscord::media::CallProxy>& QtSignalingSocket::callProxy() const { return m_proxyRoute->proxy; }
 
 QtSignalingSocket::~QtSignalingSocket() { retire(); }
 
@@ -392,7 +406,7 @@ QtSignalingSocket::open(const std::string& url, const std::string& bearer_token,
     if (!bearer_token.empty())
         request.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(bearer_token));
     const auto posted = m_thread->post(
-        [channel, handlers = std::move(handlers), request = std::move(request), proxy = m_proxy](QObject* root) {
+        [channel, handlers = std::move(handlers), request = std::move(request), proxy = callProxy()](QObject* root) {
             std::unique_lock channelLock(channel->mutex);
             if (channel->state == Channel::State::Retired)
                 return;

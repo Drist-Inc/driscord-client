@@ -1,5 +1,6 @@
 #include "api/CallProxyCheck.h"
 #include "api/ProxyManager.h"
+#include "api/ProxyTunnel.h"
 #include "api/ServerRoute.h"
 #include "calls/QtSignalingSocket.h"
 
@@ -536,7 +537,9 @@ private slots:
         QVERIFY(server.listen(QHostAddress::LocalHost));
         ConnectProxy proxy;
         const auto target = QStringLiteral("signaling.invalid:%1").arg(server.serverPort());
-        CallProxyCheck check(QUrl(QStringLiteral("http://") + target));
+        auto route = std::make_shared<ServerRoute>(QUrl(QStringLiteral("http://") + target));
+        CallProxyCheck check(route);
+        route->setAddress(QHostAddress(QStringLiteral("192.0.2.9")));
         const CallProxy setting{.type = CallProxy::Type::Http,
                                 .host = "127.0.0.1",
                                 .port = proxy.port(),
@@ -551,7 +554,7 @@ private slots:
         QCOMPARE(check.totalMs(), -1);
         origin->write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("ok"), kWaitMs);
-        QCOMPARE(proxy.targets(), QStringList{target});
+        QCOMPARE(proxy.targets(), QStringList{QStringLiteral("192.0.2.9:%1").arg(server.serverPort())});
         QVERIFY(check.elapsedMs() >= 0);
         QVERIFY(check.totalMs() >= check.elapsedMs());
         check.check(setting);
@@ -569,7 +572,9 @@ private slots:
     void proxyCheckRejectsConnectWithoutTlsHandshake() {
         QTcpServer proxy;
         QVERIFY(proxy.listen(QHostAddress::LocalHost));
-        CallProxyCheck check(QUrl(QStringLiteral("https://signaling.invalid")));
+        auto route = std::make_shared<ServerRoute>(QUrl(QStringLiteral("https://signaling.invalid")));
+        CallProxyCheck check(route);
+        route->setAddress(QHostAddress(QStringLiteral("192.0.2.7")));
         check.check({.type = driscord::media::CallProxy::Type::Http,
                      .host = "127.0.0.1",
                      .port = proxy.serverPort(),
@@ -578,9 +583,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(proxy.hasPendingConnections(), kWaitMs);
         auto* client = proxy.nextPendingConnection();
         QTRY_VERIFY_WITH_TIMEOUT(client->peek(4096).contains("\r\n\r\n"), kWaitMs);
-        QVERIFY(client->readAll().startsWith("CONNECT signaling.invalid:443 "));
+        QVERIFY(client->readAll().startsWith("CONNECT 192.0.2.7:443 "));
         client->write("HTTP/1.1 200 Connection established\r\n\r\n");
-        QTRY_VERIFY_WITH_TIMEOUT(client->bytesAvailable() > 0, kWaitMs);
+        // SNI in the TLS ClientHello must still use the logical service name.
+        QTRY_VERIFY_WITH_TIMEOUT(client->peek(16384).contains("signaling.invalid"), kWaitMs);
         QCOMPARE(check.status(), QStringLiteral("checking"));
         client->abort();
         QTRY_COMPARE_WITH_TIMEOUT(check.status(), QStringLiteral("failed"), kWaitMs);
@@ -599,11 +605,11 @@ private slots:
                 settings.remove(key);
         });
         const QUrl origin(QStringLiteral("https://signaling.invalid"));
-        CallProxyCheck check(origin);
+        CallProxyCheck check(std::make_shared<ServerRoute>(origin));
         check.setTimeoutSeconds(70);
         QCOMPARE(check.timeoutSeconds(), 60);
         check.setTimeoutSeconds(0);
-        QCOMPARE(CallProxyCheck(origin).timeoutSeconds(), 1);
+        QCOMPARE(CallProxyCheck(std::make_shared<ServerRoute>(origin)).timeoutSeconds(), 1);
         QTcpServer silent;
         silent.setProxy(QNetworkProxy::NoProxy);
         QVERIFY(silent.listen(QHostAddress::LocalHost));
@@ -622,6 +628,7 @@ private slots:
         using driscord::media::CallProxy;
         auto route = std::make_shared<ServerRoute>(QUrl(QStringLiteral("https://signaling.invalid")));
         ProxyManager manager(route, nullptr);
+        QSignalSpy changed(&manager, &ProxyManager::applicationRouteChanged);
         QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
         CallProxy setting{.type = CallProxy::Type::Http,
                           .host = "127.0.0.1",
@@ -631,10 +638,18 @@ private slots:
         QVERIFY(manager.apply(setting));
         QCOMPARE(QNetworkProxy::applicationProxy().type(), QNetworkProxy::NoProxy);
         QCOMPARE(route->callProxy()->port, setting.port);
+        QCOMPARE(changed.count(), 0);
         setting.all_traffic = true;
         QVERIFY(manager.apply(setting));
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(manager.apply(setting));
+        QCOMPARE(changed.count(), 1);
+        ++setting.port;
+        QVERIFY(manager.apply(setting));
+        QCOMPARE(changed.count(), 2);
         QCOMPARE(QNetworkProxy::applicationProxy().port(), setting.port);
         QVERIFY(manager.apply(std::nullopt));
+        QCOMPARE(changed.count(), 3);
         QVERIFY(!route->callProxy());
         QVERIFY(QNetworkProxyFactory::usesSystemConfiguration());
     }
@@ -643,7 +658,7 @@ private slots:
         if (!qEnvironmentVariableIsSet("DRISCORD_TEST_ORIGIN"))
             QSKIP("Needs a local proxy and a controlled HTTP origin");
         using driscord::media::CallProxy;
-        CallProxyCheck check(QUrl(qEnvironmentVariable("DRISCORD_TEST_ORIGIN")));
+        CallProxyCheck check(std::make_shared<ServerRoute>(QUrl(qEnvironmentVariable("DRISCORD_TEST_ORIGIN"))));
         CallProxy proxy;
         proxy.type = CallProxy::Type::Link;
         proxy.link = qgetenv("DRISCORD_TEST_LINK").toStdString();
@@ -674,7 +689,7 @@ private slots:
         QCOMPARE(route->callProxy()->port, QNetworkProxy::applicationProxy().port());
         QCOMPARE(runningEngines().size(), 1);
         const auto pid = runningEngines().first()->processId();
-        CallProxyCheck check(origin);
+        CallProxyCheck check(route);
         auto other = proxy;
         other.link = "hy2://other@other.invalid:443";
         check.check(other, &manager);
@@ -702,7 +717,61 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 6000);
         QCOMPARE(runningEngines().size(), 1);
         QVERIFY(runningEngines().first()->processId() != pid);
+        // A dead engine no longer owns the single-process slot. A standby check
+        // may start its own process but must leave the application's route blocked.
+        runningEngines().first()->kill();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 3, 6000);
+        QVERIFY(route->callProxy().has_value());
+        QCOMPARE(route->callProxy()->port, 0);
+        auto standby = proxy;
+        standby.link += "#standby";
+        check.check(standby, &manager);
+        QTRY_VERIFY_WITH_TIMEOUT(check.status() != QStringLiteral("checking"), 8000);
+        QCOMPARE(check.status(), QStringLiteral("ok"));
+        QTRY_VERIFY(runningEngines().isEmpty());
+        QVERIFY(route->callProxy().has_value());
+        QCOMPARE(route->callProxy()->port, 0);
+        QCOMPARE(QNetworkProxy::applicationProxy().port(), 1);
         QVERIFY(manager.apply(std::nullopt));
+        QTRY_VERIFY(runningEngines().isEmpty());
+
+        // Calls-only edits affect the next connection, even when both links require sing-box.
+        proxy.all_traffic = false;
+        QVERIFY(manager.apply(proxy));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 4, 6000);
+        SignalingThread thread(route);
+        QtSignalingSocket::CallRoute call;
+        auto active = std::make_unique<QtSignalingSocket>(thread, &call);
+        QSignalSpy releasePreviews(&manager, &ProxyManager::releasePreviews);
+        std::weak_ptr<ProxyTunnel> previous = manager.tunnel();
+        const auto activePid = runningEngines().first()->processId();
+        standby.all_traffic = false;
+        QVERIFY(manager.apply(standby));
+        QCOMPARE(releasePreviews.count(), 1);
+        QVERIFY(!previous.expired());
+        QCOMPARE(previous.lock()->state(), ProxyTunnel::State::Ready);
+        QCOMPARE(active->callProxy()->port, previous.lock()->endpoint().port);
+        QCOMPARE(runningEngines().size(), 1);
+        QCOMPARE(runningEngines().first()->processId(), activePid);
+        check.check(standby, &manager);
+        QCOMPARE(check.status(), QStringLiteral("previousInUse"));
+        // LiveKit dials a standby while the primary is still carrying media.
+        auto migration = std::make_unique<QtSignalingSocket>(thread, &call);
+        QCOMPARE(migration->callProxy()->port, active->callProxy()->port);
+        active.reset();
+        QVERIFY(!previous.expired());
+        migration.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 5, 6000);
+        QCOMPARE(runningEngines().size(), 1);
+        QVERIFY(runningEngines().first()->processId() != activePid);
+
+        active = std::make_unique<QtSignalingSocket>(thread, &call);
+        QCOMPARE(active->callProxy()->port, manager.tunnel()->endpoint().port);
+        previous = manager.tunnel();
+        QVERIFY(manager.apply(std::nullopt));
+        QVERIFY(!previous.expired());
+        QCOMPARE(previous.lock()->state(), ProxyTunnel::State::Ready);
+        active.reset();
         QTRY_VERIFY(runningEngines().isEmpty());
     }
 

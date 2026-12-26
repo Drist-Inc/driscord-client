@@ -877,6 +877,18 @@ private slots:
                  qPrintable(center.name()));
         QCOMPARE(output.videoSize(), size);
 
+        // A paused screen share zooms using a transform without changing the item size.
+        output.setTransformOrigin(QQuickItem::TopLeft);
+        output.setScale(4);
+        output.setProperty("softwareZoom", 4.0);
+        const auto zoomed = window.grabWindow();
+        // Each output pixel covers a pair of source columns at 4x zoom.
+        QVERIFY(zoomed.pixelColor(0, 10).green() < 70);
+        QVERIFY(zoomed.pixelColor(1, 10).green() > 115);
+        output.setScale(1);
+        output.setProperty("softwareZoom", 1.0);
+        QCOMPARE(window.grabWindow(), tile);
+
         // Growing a paused tile must restore source detail without receiving another frame.
         output.setSize(QSizeF(window.size()) * 8);
         const auto enlarged = window.grabWindow();

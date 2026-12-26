@@ -149,11 +149,13 @@ QVariantList ProxyVersions::versions() const {
     QVariantList result;
     for (const auto& release : proxy_versions::releases()) {
         const auto v = release.version;
-        QFileInfo file(executable(v));
-        result.append(QVariantMap{{"version", v},
-                                  {"bundled", v == bundled()},
-                                  {"unavailable", v == selected && unavailable},
-                                  {"installed", file.isFile() && !file.isSymLink() && file.isExecutable()}});
+        const QFileInfo file(executable(v));
+        const bool installed = file.isFile() && !file.isSymLink();
+        result.append(
+            QVariantMap{{"version", v},
+                        {"bundled", v == bundled()},
+                        {"unavailable", (v == selected && unavailable) || (installed && !file.isExecutable())},
+                        {"installed", installed}});
     }
     return result;
 }

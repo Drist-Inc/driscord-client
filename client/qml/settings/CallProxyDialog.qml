@@ -144,6 +144,8 @@ DiscordDialog {
             return checkHint;
         if (status === "checking")
             return qsTr("Checking…");
+        if (status === "previousInUse")
+            return qsTr("Previous proxy still in use")
         if (status === "switchRequired")
             return browsing ? qsTr("Apply this profile first") : qsTr("Save this profile first");
         let result = qsTr("Connection failed");

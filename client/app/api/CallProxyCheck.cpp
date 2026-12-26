@@ -1,6 +1,7 @@
 #include "api/CallProxyCheck.h"
 
 #include "api/CallProxyRoute.h"
+#include "api/ServerRoute.h"
 
 #include "api/ProxyManager.h"
 #include "api/ProxyTunnel.h"
@@ -14,9 +15,9 @@ namespace {
     constexpr auto kTimeoutKey = "network/proxyCheckTimeoutSeconds";
 }
 
-CallProxyCheck::CallProxyCheck(QUrl origin, QObject* parent)
+CallProxyCheck::CallProxyCheck(std::shared_ptr<const ServerRoute> route, QObject* parent)
     : QObject(parent)
-    , m_origin(std::move(origin)) {
+    , m_route(std::move(route)) {
     m_timeoutSeconds = std::clamp(QSettings().value(kTimeoutKey, 8).toInt(), 1, 60);
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, [this] { finish(QStringLiteral("timeout")); });
@@ -73,7 +74,11 @@ void CallProxyCheck::check(const driscord::media::CallProxy& proxy, const ProxyM
     m_timer.start();
     m_timeout.start(m_timeoutSeconds * 1000);
     if (proxy.type == driscord::media::CallProxy::Type::Link) {
-        m_temporary = !manager || !manager->tunnel();
+        if (manager && manager->hasDrainingTunnel()) {
+            finish(QStringLiteral("previousInUse"));
+            return;
+        }
+        m_temporary = !manager || !manager->tunnel() || manager->tunnel()->state() == ProxyTunnel::State::Stopped;
         if (!m_temporary && !manager->matchesLink(proxy)) {
             finish(QStringLiteral("switchRequired"));
             return;
@@ -92,7 +97,7 @@ void CallProxyCheck::check(const driscord::media::CallProxy& proxy, const ProxyM
                 m_tunnel->start();
         }
     } else {
-        probe(call_proxy::resolve(m_origin, proxy));
+        probe(call_proxy::resolve(m_route->origin(), proxy));
     }
     emit changed();
 }
@@ -100,9 +105,11 @@ void CallProxyCheck::check(const driscord::media::CallProxy& proxy, const ProxyM
 void CallProxyCheck::probe(const driscord::media::CallProxy& resolved) {
     // Exclude proxy engine startup and system proxy discovery from the network measurement.
     m_probeStartMs = int(m_timer.elapsed());
-    const auto host = m_origin.host();
-    const bool plain = m_origin.scheme() == QStringLiteral("http");
-    const auto port = m_origin.port(plain ? 80 : 443);
+    const auto& origin = m_route->origin();
+    const auto address = m_route->address();
+    const auto host = address.isNull() ? origin.host() : address.toString();
+    const bool plain = origin.scheme() == QStringLiteral("http");
+    const auto port = origin.port(plain ? 80 : 443);
     if (!call_proxy::valid(resolved) || host.isEmpty() || port <= 0 || QHostAddress(host).isLoopback() ||
         host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0) {
         finish(QStringLiteral("unavailable"));
@@ -116,9 +123,9 @@ void CallProxyCheck::probe(const driscord::media::CallProxy& resolved) {
     if (plain) {
         socket->setReadBufferSize(4096);
         connect(socket, &QTcpSocket::connected, this, [this, socket] {
-            socket->write(
-                "HEAD / HTTP/1.1\r\nHost: " + m_origin.authority(QUrl::RemoveUserInfo | QUrl::FullyEncoded).toLatin1() +
-                "\r\nConnection: close\r\n\r\n");
+            socket->write("HEAD / HTTP/1.1\r\nHost: " +
+                          m_route->origin().authority(QUrl::RemoveUserInfo | QUrl::FullyEncoded).toLatin1() +
+                          "\r\nConnection: close\r\n\r\n");
         });
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
             if (!socket->canReadLine() && socket->bytesAvailable() < socket->readBufferSize())
@@ -131,6 +138,6 @@ void CallProxyCheck::probe(const driscord::media::CallProxy& resolved) {
         socket->connectToHost(host, quint16(port));
     } else {
         connect(socket, &QSslSocket::encrypted, this, [this] { finish(QStringLiteral("ok")); });
-        socket->connectToHostEncrypted(host, quint16(port));
+        socket->connectToHostEncrypted(host, quint16(port), origin.host());
     }
 }

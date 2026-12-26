@@ -48,7 +48,7 @@ namespace {
 
     void touch(const QString& path) {
         QFile file(path);
-        if (file.open(QIODevice::Append))
+        if (file.open(QIODevice::Append | QIODevice::ExistingOnly))
             file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
     }
 
@@ -113,6 +113,7 @@ struct AttachmentCache::PosterCheck : QObject {
         PosterResult done;
     };
     QList<Viewer> viewers;
+    bool waitingForTrim = false;
 
     void finish(const std::optional<QString>& url) {
         for (const auto& viewer : std::as_const(viewers))
@@ -141,7 +142,17 @@ void AttachmentCache::checkVideoPoster(handlers::AttachmentId attachment, QObjec
     });
     if (!start)
         return;
+    // A trim already running has its own snapshot and may still remove this file.
+    if (m_trimming)
+        check->waitingForTrim = true;
+    else
+        readPoster(attachment, check);
+}
 
+void AttachmentCache::readPoster(handlers::AttachmentId attachment, const std::shared_ptr<PosterCheck>& check) {
+    const auto id = attachment.value;
+    const std::weak_ptr<PosterCheck> weak = check;
+    const QPointer<AttachmentCache> self(this);
     const auto path = videoPosterPath(attachment);
     const auto* previous = m_verifiedPosters.object(id);
     const QByteArray verified = previous ? *previous : QByteArray{};
@@ -254,8 +265,12 @@ void AttachmentCache::trim() {
         return;
     }
     m_trimming = true;
+    // A validated file stays pinned until its queued reply transfers it to m_handed.
+    auto keep = m_handed;
+    for (auto it = m_posterChecks.cbegin(); it != m_posterChecks.cend(); ++it)
+        keep.insert(videoPosterPath(handlers::AttachmentId{it.key()}));
     QThreadPool::globalInstance()->start(
-        [self = QPointer<AttachmentCache>(this), dir = m_dir, limit = m_limit, keep = m_handed] {
+        [self = QPointer<AttachmentCache>(this), dir = m_dir, limit = m_limit, keep = std::move(keep)] {
             const QStringList removed = evict(dir, limit, keep);
             if (auto* app = QCoreApplication::instance())
                 QMetaObject::invokeMethod(
@@ -267,6 +282,10 @@ void AttachmentCache::trim() {
                         if (!self)
                             return;
                         self->m_trimming = false;
+                        for (auto it = self->m_posterChecks.cbegin(); it != self->m_posterChecks.cend(); ++it) {
+                            if (std::exchange((*it)->waitingForTrim, false))
+                                self->readPoster(handlers::AttachmentId{it.key()}, *it);
+                        }
                         if (std::exchange(self->m_trimPending, false))
                             self->trimSoon();
                     },

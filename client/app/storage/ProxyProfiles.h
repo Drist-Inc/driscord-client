@@ -16,6 +16,7 @@ public:
     bool readable() const { return m_readable; }
     bool contains(const QString& id) const;
     std::optional<driscord::media::CallProxy> credentials(const QString& id) const;
+    std::optional<driscord::media::CallProxy> restore(const QVariantMap& stored);
     bool save(QVariantMap& entry, const driscord::media::CallProxy& proxy);
     bool remove(const QString& id);
 

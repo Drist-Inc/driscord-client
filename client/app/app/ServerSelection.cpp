@@ -286,9 +286,13 @@ void ServerSelection::refreshServerDirectory() {
         bool lookupPending = true;
     };
     auto refresh = std::make_shared<Refresh>();
-    const auto finish = [this, refresh] {
+    const auto route = m_serverRoute->directoryRoute();
+    const auto stale = [this, route] { return route != m_serverRoute->directoryRoute(); };
+    const auto finish = [this, refresh, stale] {
         if (--refresh->pending == 0) {
             m_serverDirectoryInProgress = false;
+            if (stale())
+                return refreshServerDirectory();
             if (m_serverOptions.isEmpty())
                 announceReady();
         }
@@ -305,7 +309,7 @@ void ServerSelection::refreshServerDirectory() {
             announceReady();
         return true;
     };
-    const auto fetch = [this, refresh, finish, accept](const QHostAddress& address, bool direct) {
+    const auto fetch = [this, refresh, finish, accept, stale](const QHostAddress& address, bool direct) {
         if (!direct) {
             if (refresh->accepted || !address.isGlobal() || refresh->tried.contains(address) ||
                 refresh->tried.size() >= kServerDirectoryLimit)
@@ -318,7 +322,10 @@ void ServerSelection::refreshServerDirectory() {
             request = m_serverRoute->requestFor(std::move(request), address);
         // A normal DNS/TLS request gives the API origin precedence over cached routes.
         auto* reply = requestServerProbe(*m_serverDirectoryNetwork, request, kServerDirectoryByteLimit);
-        connect(reply, &QNetworkReply::finished, this, [reply, refresh, finish, accept, direct] {
+        connect(reply, &QNetworkReply::finished, this, [reply, refresh, finish, accept, direct, stale] {
+            reply->deleteLater();
+            if (stale())
+                return finish();
             if (direct) {
                 refresh->directPending = false;
                 const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -338,18 +345,21 @@ void ServerSelection::refreshServerDirectory() {
                 else
                     accept(body);
             }
-            reply->deleteLater();
             finish();
         });
     };
     fetch({}, true);
     for (const auto& server : m_serverOptions) fetch(server.address, false);
+    // QHostInfo uses the system resolver directly, outside the application proxy.
+    if (!route.allowHostLookup)
+        return finish();
     const auto lookup =
-        QHostInfo::lookupHost(QUrl(m_apiBaseUrl).host(), this, [refresh, fetch, finish](const QHostInfo& info) {
+        QHostInfo::lookupHost(QUrl(m_apiBaseUrl).host(), this, [refresh, fetch, finish, stale](const QHostInfo& info) {
             if (!refresh->lookupPending)
                 return;
             refresh->lookupPending = false;
-            for (const auto& address : info.addresses()) fetch(address, false);
+            if (!stale())
+                for (const auto& address : info.addresses()) fetch(address, false);
             finish();
         });
     QTimer::singleShot(kServerProbeTimeoutMs, this, [refresh, lookup, finish] {
@@ -384,6 +394,7 @@ void ServerSelection::probeServers(bool measureLatency) {
     auto probe = std::make_shared<Probe>(Probe{{}, m_serverOptions.size()});
     m_serverProbeInProgress = true;
     const auto revision = m_serverDirectoryRevision;
+    const auto route = m_serverRoute->directoryRoute();
     const auto request = serverProbeRequest(m_apiBaseUrl, QLatin1StringView("/healthz"));
     for (const auto& option : m_serverOptions) {
         const auto target = option.address;
@@ -391,11 +402,11 @@ void ServerSelection::probeServers(bool measureLatency) {
         const auto elapsed = std::make_shared<QElapsedTimer>();
         if (measureLatency)
             connect(reply, &QNetworkReply::requestSent, reply, [elapsed] { elapsed->start(); });
-        connect(reply, &QNetworkReply::finished, this, [this, reply, probe, revision, target, elapsed] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, probe, revision, target, elapsed, route] {
             const bool healthy = serverProbeSucceeded(*reply) && reply->read(32).trimmed() == "ok";
             reply->deleteLater();
             const bool complete = --probe->pending == 0;
-            if (revision != m_serverDirectoryRevision) {
+            if (revision != m_serverDirectoryRevision || route != m_serverRoute->directoryRoute()) {
                 if (complete) {
                     m_serverProbeInProgress = false;
                     probeServers(false);

@@ -32,7 +32,9 @@ private:
 
 class QtSignalingSocket final : public SignalingSocket {
 public:
-    explicit QtSignalingSocket(SignalingThread& thread);
+    struct ProxyRoute;
+    using CallRoute = std::weak_ptr<const ProxyRoute>;
+    explicit QtSignalingSocket(SignalingThread& thread, CallRoute* call = nullptr);
     ~QtSignalingSocket() override;
     const std::optional<driscord::media::CallProxy>& callProxy() const;
     std::expected<void, std::string>
@@ -45,7 +47,6 @@ public:
 private:
     void retire();
     const std::shared_ptr<SignalingThread::State> m_thread;
-    std::shared_ptr<ProxyTunnel> m_tunnel;
-    std::optional<driscord::media::CallProxy> m_proxy;
+    std::shared_ptr<const ProxyRoute> m_proxyRoute;
     std::shared_ptr<Channel> m_channel;
 };

@@ -119,6 +119,24 @@ private slots:
         manager.select(candidate.version);
         QCOMPARE(manager.current(), releases.first().version);
     }
+    void inactiveEngineWithoutExecutePermissionCanBeRemoved() {
+#ifndef Q_OS_WIN
+        const auto release = proxy_versions::releases().at(1);
+        const auto path = ProxyVersions::executable(release.version);
+        createDamagedEngine(path);
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        ProxyVersions manager(nullptr);
+        const auto row = manager.versions().at(1).toMap();
+        QVERIFY(row.value("installed").toBool());
+        QVERIFY(row.value("unavailable").toBool());
+        manager.select(release.version);
+        QVERIFY(manager.current() != release.version);
+        manager.remove(release.version);
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(!manager.versions().at(1).toMap().value("installed").toBool());
+#endif
+    }
+
     void repairPreservesVersionAndFileOnFailure() {
         Network network;
         network.payload = "invalid archive";

@@ -23,6 +23,7 @@ class FusedVideoOutput
     Q_PROPERTY(QSize videoSize READ videoSize NOTIFY videoSizeChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(FillMode fillMode READ fillMode WRITE setFillMode NOTIFY fillModeChanged)
+    Q_PROPERTY(qreal softwareZoom READ softwareZoom WRITE setSoftwareZoom NOTIFY softwareZoomChanged)
     Q_PROPERTY(QRectF sourceRect READ sourceRect NOTIFY sourceRectChanged)
     Q_PROPERTY(QRectF contentRect READ contentRect NOTIFY contentRectChanged)
     Q_PROPERTY(QString activeShaderVariant READ activeShaderVariant NOTIFY activeShaderVariantChanged)
@@ -44,6 +45,8 @@ public:
     [[nodiscard]] bool hasFrame() const noexcept { return m_videoSize.width() > 0 && m_videoSize.height() > 0; }
     [[nodiscard]] FillMode fillMode() const noexcept { return m_fillMode; }
     void setFillMode(FillMode mode);
+    [[nodiscard]] qreal softwareZoom() const noexcept { return m_softwareZoom; }
+    void setSoftwareZoom(qreal zoom);
     void setVideoFrame(const QVideoFrame& frame) override;
     void setGuidedCameraFrame(const GuidedCameraFrame& frame) override;
     [[nodiscard]] bool supportsGuidedCamera() const noexcept override;
@@ -60,6 +63,7 @@ signals:
     void hasFrameChanged();
     void videoFrameChanged();
     void fillModeChanged();
+    void softwareZoomChanged();
     void sourceRectChanged();
     void contentRectChanged();
     void activeShaderVariantChanged();
@@ -91,6 +95,7 @@ private:
     uint64_t m_frameSerial = 0;
     uint64_t m_preparedSerial = 0;
     QSize m_softwareImageSize;
+    qreal m_softwareZoom = 1;
     PaintNodeKind m_paintNodeKind = PaintNodeKind::None;
     FillMode m_fillMode = PreserveAspectFit;
     QSize m_videoSize;

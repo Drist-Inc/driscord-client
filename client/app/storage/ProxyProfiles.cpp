@@ -86,6 +86,22 @@ std::optional<Proxy> ProxyProfiles::credentials(const QString& id) const {
     return {};
 }
 
+std::optional<Proxy> ProxyProfiles::restore(const QVariantMap& stored) {
+    // The active selection can reach QSettings before the asynchronous JSON write.
+    // Never auto-connect with older credentials for the same profile ID.
+    const auto id = stored.value("id").toString();
+    const auto row =
+        std::ranges::find_if(m_profiles, [&](const auto& item) { return item.value("id").toString() == id; });
+    if (row == m_profiles.end())
+        return {};
+    if (row->value("revision") != stored.value("revision")) {
+        // Do not offer the stale profile in the picker or reuse its credentials on repair.
+        m_profiles.erase(row);
+        return {};
+    }
+    return credentials(id);
+}
+
 bool ProxyProfiles::save(QVariantMap& entry, const Proxy& proxy) {
     auto id = entry.value("id").toString();
     if (id.isEmpty()) {
@@ -113,8 +129,17 @@ bool ProxyProfiles::save(QVariantMap& entry, const Proxy& proxy) {
     auto profiles = m_profiles;
     const auto found =
         std::ranges::find_if(profiles, [&](const auto& item) { return item.value("id").toString() == id; });
-    if (found != profiles.end() && *found == row && !m_writeFailed)
-        return true;
+    if (found != profiles.end()) {
+        const auto revision = found->take("revision");
+        if (*found == row && !m_writeFailed && revision.isValid()) {
+            entry.insert("revision", revision);
+            return true;
+        }
+    }
+    // A random revision binds the two files without storing credentials or their digest in QSettings.
+    const auto revision = QUuid::createUuid().toString(QUuid::Id128);
+    entry.insert("revision", revision);
+    row.insert("revision", revision);
     if (found != profiles.end())
         *found = std::move(row);
     else

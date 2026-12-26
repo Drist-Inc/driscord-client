@@ -1779,6 +1779,14 @@ namespace driscord::call {
         if (impl_->client)
             impl_->client->resume();
     }
+    void Session::drop_transport() {
+        // Keep the user's watches, audio settings and capture alive for the next join.
+        impl_->active_attempt = ++impl_->attempt;
+        impl_->cancel_standby();
+        impl_->suspend();
+        if (auto old = std::move(impl_->client))
+            old->disconnect();
+    }
     void Session::disconnect() { impl_->disconnect(); }
     bool Session::connected() const { return impl_->state == Impl::State::Ready; }
     std::string Session::self_key() const { return impl_->self_key(); }

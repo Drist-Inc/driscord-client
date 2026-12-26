@@ -5,13 +5,13 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
-#include <QUrl>
 #include <QtQml/qqmlregistration.h>
 #include <memory>
 
 class QTcpSocket;
 class ProxyTunnel;
 class ProxyManager;
+class ServerRoute;
 
 class CallProxyCheck final : public QObject {
     Q_OBJECT
@@ -23,7 +23,7 @@ class CallProxyCheck final : public QObject {
     Q_PROPERTY(int totalMs READ totalMs NOTIFY changed FINAL)
 
 public:
-    explicit CallProxyCheck(QUrl origin, QObject* parent = nullptr);
+    explicit CallProxyCheck(std::shared_ptr<const ServerRoute> route, QObject* parent = nullptr);
 
     QString status() const;
     int elapsedMs() const;
@@ -44,7 +44,7 @@ private:
     std::shared_ptr<ProxyTunnel> m_tunnel;
     bool m_temporary = false;
 
-    const QUrl m_origin;
+    const std::shared_ptr<const ServerRoute> m_route;
     QTcpSocket* m_socket = nullptr;
     QTimer m_timeout;
     QElapsedTimer m_timer;

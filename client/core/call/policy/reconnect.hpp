@@ -20,6 +20,7 @@ namespace driscord::call {
         {
             Server,
             RouteChanged,
+            ProxyChanged,
             Migration
         };
         struct Ports {
@@ -29,6 +30,7 @@ namespace driscord::call {
             std::function<bool()> primary_connected;
             std::function<void()> resume;
             std::function<void()> disconnect;
+            std::function<void()> drop_transport{};
             std::function<void(Timer, uint64_t, Clock::time_point)> wake;
             std::function<void(EndReason)> end;
             std::function<void(const Phase&)> changed;

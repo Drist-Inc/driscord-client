@@ -97,6 +97,7 @@ private:
     QSet<qint64> m_lastUnreadThreads;
     QDate m_projectionDay;
     QByteArray m_projectionZone;
+    bool m_uncachedMentions = false;
     bool m_projecting = false;
     bool m_dirty = false;
     bool m_clearPending = false;

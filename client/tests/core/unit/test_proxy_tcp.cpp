@@ -223,6 +223,24 @@ namespace {
         EXPECT_EQ(std::string_view(data, 7), "payload");
     }
 
+    TEST_F(ProxyTcp, HttpBasicCredentialsAreNotBoundBySocksByteLengths) {
+        proxy.type = CallProxy::Type::Http;
+        proxy.username.assign(256, 'u');
+        proxy.password.assign(300, 'p');
+        socket = detail::proxy_tcp_socket(factory, AF_INET, proxy);
+        ASSERT_TRUE(socket);
+        observe();
+        ASSERT_EQ(socket->Connect(target), 0);
+        auto& stream = *factory.stream;
+        stream.connected();
+        const auto header = stream.sent.find("Proxy-Authorization: Basic ");
+        ASSERT_NE(header, std::string::npos);
+        const auto start = header + std::string_view("Proxy-Authorization: Basic ").size();
+        EXPECT_EQ(stream.sent.find("\r\n", start) - start, 4 * ((256 + 1 + 300 + 2) / 3));
+        stream.receive("HTTP/1.1 200 OK\r\n\r\n");
+        EXPECT_EQ(connected, 1);
+    }
+
     TEST_F(ProxyTcp, HttpRejectionCannotFallBackToDirect) {
         proxy.type = CallProxy::Type::Http;
         socket = detail::proxy_tcp_socket(factory, AF_INET, proxy);

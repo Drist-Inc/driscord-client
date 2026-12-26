@@ -527,6 +527,98 @@ private slots:
         QCOMPARE(std::ranges::count(api.http.requests(), QByteArray("/auth/refresh"), &HttpRequest::path), 1);
     }
 
+    void switchingFromApplicationProxyToCallsOnlyLinkRefreshesCompatibility() {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(Q_PROCESSOR_X86_64)
+        ScriptedApi api;
+        AppConfig config;
+        config.prepareUpdatesBeforeAuth = true;
+        Application app(config, api.http.baseUrl(), session_storage::port());
+        QTRY_VERIFY(api.asked("/auth/client-compatibility"));
+        const QVariantMap manual{{"type", "http"}, {"host", "127.0.0.1"}, {"port", 1}, {"allTraffic", true}};
+        QVERIFY(app.saveCallProxy(manual, {}, {}).isEmpty());
+        // Qt bypasses the proxy for loopback. Account for the request made on the first change.
+        QTRY_COMPARE(api.count("/auth/client-compatibility"), 2);
+        const QVariantMap link{{"type", "link"}, {"allTraffic", false}, {"link", "hy2://example@127.0.0.1:443"}};
+        QVERIFY(app.saveCallProxy(link, {}, {}).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(api.count("/auth/client-compatibility"), 3, 1500);
+        for (const auto& saved : app.savedProxies())
+            QVERIFY(app.removeCallProxy(saved.toMap().value("id").toString()).isEmpty());
+#endif
+    }
+
+    void lostProxyCredentialsCanBeReplaced_data() {
+        QTest::addColumn<bool>("missing");
+        QTest::newRow("missing-file") << true;
+        QTest::newRow("previous-revision") << false;
+    }
+
+    void lostProxyCredentialsCanBeReplaced() {
+        QFETCH(bool, missing);
+        const auto origin = QStringLiteral("https://proxy-recovery.test");
+        const auto digest =
+            QCryptographicHash::hash(SecretStore::canonicalOrigin(origin).toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto group = QStringLiteral("network/apiOrigins/") + QString::fromLatin1(digest);
+        const auto key = group + "/callProxy";
+        const auto path = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/proxies/" +
+                          QString::fromLatin1(digest) + ".json";
+        QSettings settings;
+        const auto before = settings.value(key);
+        const auto cleanup = qScopeGuard([&] {
+            if (before.isValid())
+                settings.setValue(key, before);
+            else
+                settings.remove(key);
+            QFile::remove(path);
+        });
+        settings.remove(key);
+        QFile::remove(path);
+        QByteArray previous;
+        QString id;
+        {
+            Application app(AppConfig{}, origin, session_storage::port());
+            const QVariantMap manual{{"type", "socks5"},
+                                     {"host", "127.0.0.1"},
+                                     {"port", "1080"},
+                                     {"authenticate", true},
+                                     {"allTraffic", true}};
+            QVERIFY(app.saveCallProxy(manual, "alice", "old").isEmpty());
+            const auto profile = app.callProxySettings();
+            id = profile.value("id").toString();
+            QTRY_VERIFY(ProxyProfiles(group).contains(id));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            previous = file.readAll();
+            file.close();
+            QVERIFY(app.saveCallProxy(profile, "alice", "new").isEmpty());
+            QTRY_VERIFY(ProxyProfiles(group).credentials(id).value_or(driscord::media::CallProxy{}).password == "new");
+        }
+        // Recreate a missing file or an interrupted write that left the old JSON on disk.
+        if (missing) {
+            QVERIFY(QFile::remove(path));
+        } else {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(previous), previous.size());
+        }
+        Application restarted(AppConfig{}, origin, session_storage::port());
+        const auto recovery = restarted.callProxySettings();
+        QVERIFY(recovery.value("needsCredentials").toBool());
+        QVERIFY(!recovery.contains("id"));
+        QVERIFY(restarted.savedProxies().isEmpty());
+        QCOMPARE(QNetworkProxy::applicationProxy().port(), 1);
+        auto stale = recovery;
+        stale["id"] = id;
+        QVERIFY(!restarted.checkCallProxy(stale, {}, {}).isEmpty());
+        QVERIFY(!restarted.saveCallProxy(stale, {}, {}).isEmpty());
+        QVERIFY(!restarted.saveCallProxy(recovery, {}, {}).isEmpty());
+        QVERIFY(restarted.saveCallProxy(recovery, "alice", "replacement").isEmpty());
+        const auto savedId = restarted.callProxySettings().value("id").toString();
+        QVERIFY(!savedId.isEmpty());
+        QCOMPARE(QNetworkProxy::applicationProxy().password(), "replacement");
+        QTRY_VERIFY(ProxyProfiles(group).credentials(savedId).value_or(driscord::media::CallProxy{}).password ==
+                    "replacement");
+    }
+
     void proxyProfilesSurviveRestartAndKeepCredentialsOutOfQml() {
         const auto origin = QStringLiteral("https://proxy-settings.test");
         const auto digest =
@@ -564,7 +656,9 @@ private slots:
             expected["name"] = "xn--bcher-kva.example:1080";
             QCOMPARE(app.callProxySettings(), expected);
             QCOMPARE(app.savedProxies(), QVariantList{expected});
-            QCOMPARE(settings.value(key).toMap(), expected);
+            auto persisted = settings.value(key).toMap();
+            QVERIFY(!persisted.take("revision").toString().isEmpty());
+            QCOMPARE(persisted, expected);
             QTRY_VERIFY(QFile::exists(path));
             QFile file(path);
             QVERIFY(file.open(QIODevice::ReadOnly));
@@ -589,7 +683,10 @@ private slots:
             auto expectedAll = expected;
             expectedAll["allTraffic"] = true;
             QCOMPARE(app.callProxySettings(), expectedAll);
-            QCOMPARE(settings.value(key).toMap(), expectedAll);
+            persisted = settings.value(key).toMap();
+            QVERIFY(!persisted.take("revision").toString().isEmpty());
+            QCOMPARE(persisted, expectedAll);
+            QTRY_COMPARE(ProxyProfiles(key.chopped(10)).entries(), QVariantList{expectedAll});
         }
         {
             Application other(AppConfig{}, QStringLiteral("https://proxy-other.test"), session_storage::port());
@@ -639,6 +736,7 @@ private slots:
             QTRY_VERIFY(ProxyProfiles(key.chopped(10)).contains(entry.value("id").toString()));
             settings.setValue(key, entry);
             Application restarted(AppConfig{}, origin, session_storage::port());
+            entry.remove("revision");
             QCOMPARE(restarted.callProxySettings(), entry);
             QVERIFY(restarted.proxyVersions()->repairNeeded());
             QCOMPARE(QNetworkProxy::applicationProxy().hostName(), "127.0.0.1");

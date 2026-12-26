@@ -16,6 +16,11 @@ ProxyManager::~ProxyManager() {
     restoreSystem();
 }
 
+bool ProxyManager::hasDrainingTunnel() const {
+    auto previous = m_draining.lock();
+    return previous && previous->state() == ProxyTunnel::State::Ready;
+}
+
 bool ProxyManager::matchesLink(const Proxy& proxy) const {
     return m_tunnel && m_configured && m_configured->type == Proxy::Type::Link && proxy.type == Proxy::Type::Link &&
            m_configured->link == proxy.link;
@@ -38,9 +43,20 @@ bool ProxyManager::apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTun
             return false;
         effective = tunnel->endpoint();
     }
+    const bool applicationRoute = m_overridden || (effective && effective->all_traffic);
+    if (applicationRoute) {
+        if (auto previous = m_draining.lock())
+            previous->stop();
+        m_draining.reset();
+    }
     if (m_tunnel) {
         m_tunnel->disconnect(this);
-        m_tunnel->stop();
+        // Calls-only edits leave the current socket in charge of the old tunnel's lifetime.
+        // Its replacement will wait for that process to exit before launching.
+        if (!applicationRoute && m_tunnel->state() == ProxyTunnel::State::Ready)
+            m_draining = m_tunnel;
+        else
+            m_tunnel->stop();
     }
     m_configured = std::move(settings);
     m_tunnel = std::move(tunnel);
@@ -66,7 +82,12 @@ bool ProxyManager::apply(std::optional<Proxy> settings, std::shared_ptr<ProxyTun
     } else {
         restoreSystem();
     }
+    const bool replaceTransports = applicationRoute && m_route->callProxy() != effective;
     m_route->setCallProxy(std::move(effective), m_tunnel);
+    if (replaceTransports)
+        emit applicationRouteChanged();
+    else if (m_tunnel && hasDrainingTunnel())
+        emit releasePreviews();
     if (m_tunnel)
         m_tunnel->start();
     return true;

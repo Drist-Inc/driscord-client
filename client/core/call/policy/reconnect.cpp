@@ -127,18 +127,24 @@ namespace driscord::call {
         }
 
         migrating_ = false;
-        if (reason == RejoinReason::RouteChanged) {
+        const bool proxy_changed = reason == RejoinReason::ProxyChanged;
+        const bool route_changed = proxy_changed || reason == RejoinReason::RouteChanged;
+        if (route_changed) {
             // HTTP routing can change while both LiveKit transports are healthy.
             // A later reconnect resolves the new route through the socket factory.
-            if (stage_ == Stage::Up)
+            if (stage_ == Stage::Up && !proxy_changed)
                 return;
+            // A proxy switch invalidates even healthy sockets. Close them before
+            // requesting access, since the new route might never become available.
+            if (proxy_changed)
+                (ports_.drop_transport ? ports_.drop_transport : ports_.disconnect)();
             armed_.fill(0);
             attempts_ = 0;
             refusals_ = 0;
         } else if (stage_ == Stage::AwaitingToken || stage_ == Stage::WaitingJoin)
             return;
 
-        publish(joining_phase(reason == RejoinReason::RouteChanged ? Retry::Lost : Retry::ServerRestarting));
+        publish(joining_phase(route_changed ? Retry::Lost : Retry::ServerRestarting));
         ask_token(api::Freshness::Fresh, now);
     }
     void Reconnect::network_changed(Clock::time_point now) {

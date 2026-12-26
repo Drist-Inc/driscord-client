@@ -376,7 +376,7 @@ Application::Application(const AppConfig& config,
     , m_proxyProfiles(m_serverSettingsGroup)
     , m_proxyVersions(new ProxyVersions(this))
     , m_proxyManager(new ProxyManager(m_serverRoute, this))
-    , m_callProxyCheck(new CallProxyCheck(QUrl(apiBaseUrl), this))
+    , m_callProxyCheck(new CallProxyCheck(m_serverRoute, this))
     , m_languageSettings(new LanguageSettings(this))
     , m_appearance(new AppearanceSettings(this))
     , m_network(new RouteNetworkAccessManager(m_serverRoute, this))
@@ -422,6 +422,20 @@ Application::Application(const AppConfig& config,
     , m_uiScale(loadUiScale())
     , m_renderRelay(std::make_shared<RenderAdapterRelay>())
     , m_qmlNetwork(m_serverRoute) {
+    connect(m_proxyManager, &ProxyManager::applicationRouteChanged, this, [this] {
+        m_network->clearConnectionCache();
+        m_api->bulkNetwork()->clearConnectionCache();
+        if (m_session) {
+            m_refreshMinimum.clear();
+            m_session->routeChanged(true);
+        } else if (!m_callProxySettings.value("allTraffic").toBool() || m_callProxySettings.value("type") != "link") {
+            serverAddressChanged();
+        }
+    });
+    connect(m_proxyManager, &ProxyManager::releasePreviews, this, [this] {
+        if (m_session)
+            m_session->releaseProxyPreviews();
+    });
     connect(m_proxyManager, &ProxyManager::routeReady, this, [this] {
         if (m_callProxySettings.value("allTraffic").toBool()) {
             m_network->clearConnectionCache();
@@ -1117,14 +1131,15 @@ void Application::restoreCallProxy() {
     m_callProxySettings = proxySettings(*proxy);
     const auto id = stored.value("id").toString();
     if (!id.isEmpty()) {
-        m_callProxySettings.insert("id", id);
         m_callProxySettings.insert("name", stored.value("name").toString());
         if (proxy->type == CallProxy::Type::Link)
             m_callProxySettings.insert("protocol", stored.value("protocol").toString());
         if (manual)
             m_callProxySettings.insert("authenticate", auth.toBool());
-        auto restored = configuredProxy(m_callProxySettings, {}, {}, m_proxyProfiles.credentials(id));
-        if (m_proxyProfiles.contains(id) && restored) {
+        const auto credentials = m_proxyProfiles.restore(stored);
+        auto restored = configuredProxy(m_callProxySettings, {}, {}, credentials);
+        if (credentials && restored) {
+            m_callProxySettings.insert("id", id);
             if (!m_proxyManager->apply(*restored)) {
                 CallProxy blocked;
                 blocked.all_traffic = proxy->all_traffic;
@@ -1203,8 +1218,9 @@ QString Application::saveCallProxy(const QVariantMap& settings, const QString& u
             if (!m_proxyProfiles.save(metadata, *proxy))
                 return tr("Could not save proxy profiles.");
         }
+        QSettings().setValue(key, metadata);
+        metadata.remove("revision");
         m_callProxySettings = std::move(metadata);
-        QSettings().setValue(key, m_callProxySettings);
         if (keepTunnel) {
             emit callProxyChanged();
             return {};
@@ -1212,13 +1228,6 @@ QString Application::saveCallProxy(const QVariantMap& settings, const QString& u
         m_proxyManager->apply(std::move(*proxy), std::move(tunnel));
     }
     emit callProxyChanged();
-    const bool nowAllTraffic = m_callProxySettings.value("allTraffic").toBool();
-    if (wasAllTraffic || nowAllTraffic) {
-        m_network->clearConnectionCache();
-        m_api->bulkNetwork()->clearConnectionCache();
-        if (!nowAllTraffic || m_callProxySettings.value("type") != "link")
-            serverAddressChanged();
-    }
     return {};
 }
 

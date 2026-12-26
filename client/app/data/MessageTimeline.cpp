@@ -337,7 +337,7 @@ bool MessageTimeline::needsRefreshForReads(const Core& core) const {
 }
 
 bool MessageTimeline::invalidateUser(handlers::UserId userId, bool checkMentions) {
-    bool invalidated = false;
+    bool invalidated = checkMentions && m_uncachedMentions;
     for (auto it = m_projections.begin(); it != m_projections.end();) {
         const auto& message = it->source;
         const bool referenced =
@@ -363,6 +363,7 @@ void MessageTimeline::resetWithoutNotify() {
     m_projections.clear();
     m_rows.clear();
     m_attachmentRows.clear();
+    m_uncachedMentions = false;
     m_lastReadBeforeOpen = 0;
     m_lastUnreadThreads.clear();
     m_dirty = false;
@@ -373,6 +374,7 @@ void MessageTimeline::clear() {
     m_projections.clear();
     m_rows.clear();
     m_attachmentRows.clear();
+    m_uncachedMentions = false;
     m_lastReadBeforeOpen = 0;
     m_lastUnreadThreads.clear();
     if (m_projecting) {
@@ -704,10 +706,15 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
     QVariantList rows;
     rows.reserve(static_cast<qsizetype>(totalCount));
     m_attachmentRows.clear();
+    m_uncachedMentions = false;
     for (std::size_t at = 0; at < totalCount; ++at) {
         const auto& message = messageAt(at);
         for (const auto& file : message.attachments) m_attachmentRows.insert(file.id.value, static_cast<int>(at));
         const bool pending = message.id.value == 0;
+        // invalidateUser only visits projections. A rename may also affect an older visible row.
+        const bool cacheable = !pending && at - pendingCount < kActiveWindow;
+        if (!cacheable && message.content.find('@') != std::string::npos)
+            m_uncachedMentions = true;
         const auto& time = times[at];
         const bool oldest = at + 1 == totalCount;
         const bool newDay = oldest ? !core.has_more() : times[at + 1].date() != time.date();
@@ -825,7 +832,7 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             {"threadReplyCount", static_cast<qlonglong>(message.thread_reply_count.value_or(0))},
             {"threadUnread", threadUnread},
         });
-        if (!pending && at - pendingCount < kActiveWindow) {
+        if (cacheable) {
             m_projections.insert(message.id.value,
                                  Projection{
                                      .source = message,
@@ -860,6 +867,7 @@ void MessageTimeline::refresh(const Core& core) {
             m_projections.clear();
             m_rows.clear();
             m_attachmentRows.clear();
+            m_uncachedMentions = false;
             m_model->setRecords({});
             if (!alive)
                 return;

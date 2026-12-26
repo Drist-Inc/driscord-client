@@ -2506,6 +2506,15 @@ namespace {
         call::CallId id = 0;
     };
 
+    TEST_F(CallControllerStreamFocus, ProxySwitchReplacesTransportAndKeepsStreamSubscription) {
+        const auto original = port();
+        controller->route_changed(id, true);
+        ASSERT_TRUE(test_util::wait_until([&] { return port() != original && port()->saw("ws://test"); }, 3s));
+        EXPECT_TRUE(original->is_closed());
+        EXPECT_EQ(original->count("disconnect"), 1u);
+        EXPECT_TRUE(port()->saw("42:watch"));
+    }
+
     TEST_F(CallControllerStreamFocus, RestartRewatchesOnceAndPreservesOtherWatches) {
         publish(false, 2);
         ASSERT_TRUE(test_util::wait_until(

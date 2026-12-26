@@ -761,13 +761,20 @@ void Session::reconnectGateway() {
         m_gateway->reconnect();
 }
 
-void Session::routeChanged() {
+void Session::releaseProxyPreviews() {
+    if (!ended())
+        clearPreviewOwners(true);
+}
+
+void Session::routeChanged(bool replaceTransports) {
     if (ended())
         return;
 
-    m_gateway->reconnect();
+    if (replaceTransports)
+        releaseProxyPreviews();
     if (m_call && m_call->id() && !m_call->ended())
-        m_calls->routeChanged(m_call->id());
+        m_calls->routeChanged(m_call->id(), replaceTransports);
+    m_gateway->reconnect();
 }
 
 Gateway* Session::gateway() const { return m_gateway; }

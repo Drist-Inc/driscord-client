@@ -46,6 +46,8 @@ public:
 
 private:
     void evicted(const QStringList& paths);
+    struct PosterCheck;
+    void readPoster(handlers::AttachmentId attachment, const std::shared_ptr<PosterCheck>& check);
 
     const QString m_dir;
     const qint64 m_limit;
@@ -57,6 +59,5 @@ private:
     QSet<QString> m_handed;
     // Retain only fingerprints of recently decoded JPEGs, never the frames.
     QCache<qint64, QByteArray> m_verifiedPosters{128};
-    struct PosterCheck;
     QHash<qint64, std::shared_ptr<PosterCheck>> m_posterChecks;
 };

@@ -230,6 +230,15 @@ void FusedVideoOutput::setFillMode(FillMode mode) {
     update();
 }
 
+void FusedVideoOutput::setSoftwareZoom(qreal zoom) {
+    zoom = qMax<qreal>(1, zoom);
+    if (m_softwareZoom == zoom)
+        return;
+    m_softwareZoom = zoom;
+    emit softwareZoomChanged();
+    update();
+}
+
 QString FusedVideoOutput::activeShaderVariant() const { return videoShaderVariantName(m_activeVariant); }
 
 void FusedVideoOutput::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) {
@@ -437,9 +446,11 @@ QSGNode* FusedVideoOutput::updateSoftwarePaintNode(QSGNode* oldNode) {
 
     auto* node = static_cast<QSGImageNode*>(oldNode);
     const auto* matrix = window()->rhi() ? nullptr : softwareMatrix(m_frame);
-    const auto target = matrix && m_sourceRect.size() == m_frame.size()
-                            ? softwareSize(m_frame.size(), m_contentRect.size() * window()->effectiveDevicePixelRatio())
-                            : m_frame.size();
+    const auto target =
+        matrix && m_sourceRect.size() == m_frame.size()
+            ? softwareSize(m_frame.size(),
+                           m_contentRect.size() * (window()->effectiveDevicePixelRatio() * m_softwareZoom))
+            : m_frame.size();
     if (!node || m_preparedSerial != m_frameSerial || (matrix && target != m_softwareImageSize)) {
         const QImage image = matrix ? softwareImage(m_frame, target, matrix) : m_frame.toImage();
         if (image.isNull()) {

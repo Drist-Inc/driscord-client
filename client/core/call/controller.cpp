@@ -296,6 +296,12 @@ namespace driscord::call {
             .primary_connected = [this] { return core_->connected(); },
             .resume = [this] { core_->resume(); },
             .disconnect = [this] { core_->disconnect(); },
+            .drop_transport =
+                [this] {
+                    call_->attempt = 0;
+                    call_->migration_attempt = 0;
+                    core_->drop_transport();
+                },
             .wake = [this](Reconnect::Timer timer, uint64_t serial, Clock::time_point at) { wake(timer, serial, at); },
             .end = [this](EndReason) { tear_down(); },
             .changed = [this](const Phase& phase) { publish(phase); },
@@ -461,9 +467,11 @@ namespace driscord::call {
     void CallController::network_changed(CallId call) {
         impl_->post(call, [p = impl_.get()] { p->call_->policy.network_changed(Impl::Clock::now()); });
     }
-    void CallController::route_changed(CallId call) {
-        impl_->post(call, [p = impl_.get()] {
-            p->call_->policy.rejoin_requested(Impl::Clock::now(), Reconnect::RejoinReason::RouteChanged);
+    void CallController::route_changed(CallId call, bool replace_transports) {
+        impl_->post(call, [p = impl_.get(), replace_transports] {
+            p->call_->policy.rejoin_requested(Impl::Clock::now(),
+                                              replace_transports ? Reconnect::RejoinReason::ProxyChanged
+                                                                 : Reconnect::RejoinReason::RouteChanged);
         });
     }
     void CallController::set_publishing_permissions(CallId call, bool speak, bool video, bool stream, bool reconnect) {

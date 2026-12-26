@@ -135,6 +135,72 @@ private slots:
         QCOMPARE(results.size(), 3);
     }
 
+    void trimBetweenPosterReadAndDeliveryDoesNotInvalidateTheUrl() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 5, {}, {});
+        const handlers::AttachmentId id{42};
+        const auto path = cache.videoPosterPath(id);
+        QImage picture(32, 18, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QVERIFY(picture.save(path, "JPEG"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(-2), QFileDevice::FileModificationTime));
+        file.close();
+
+        auto* pool = QThreadPool::globalInstance();
+        QObject viewer;
+        QStringList results;
+        cache.checkVideoPoster(id, &viewer, [&](const auto& url) { results.append(url.value()); });
+        QVERIFY(pool->waitForDone(5000));
+        QVERIFY(results.isEmpty());
+        cache.trim();
+        QVERIFY(pool->waitForDone(5000));
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(QUrl(results.first()).toLocalFile(), path);
+        QVERIFY(pool->waitForDone(5000));
+        QCOMPARE(QImage(path).size(), picture.size());
+    }
+
+    void posterChecksDuringTrimWaitForTheNewContents() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 5, {}, {});
+        const handlers::AttachmentId id{42};
+        const auto path = cache.videoPosterPath(id);
+        auto* pool = QThreadPool::globalInstance();
+        cache.trim();
+        QVERIFY(pool->waitForDone(5000));
+
+        // Until trim's queued reply is processed, its snapshot still owns the file.
+        QStringList results;
+        QObject remaining;
+        const auto done = [&](const auto& url) { results.append(url.value()); };
+        {
+            QObject first;
+            cache.checkVideoPoster(id, &first, done);
+            cache.checkVideoPoster(id, &remaining, done);
+        }
+        QVERIFY(pool->waitForDone(5000));
+        QImage picture(32, 18, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QVERIFY(picture.save(path, "JPEG"));
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(QUrl(results.first()).toLocalFile(), path);
+        QVERIFY(pool->waitForDone(5000));
+    }
+
+    void touchingEvictedFilesDoesNotRecreateThem() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AttachmentCache cache(dir.path(), 5, {}, {});
+        const auto path = cache.videoPosterPath(handlers::AttachmentId{42});
+        cache.handOut(path.toStdString());
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(!QFileInfo::exists(path));
+    }
+
     void trimCoalescesAndProtectsCurrentFiles() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

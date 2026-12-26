@@ -21,6 +21,7 @@ namespace driscord::media {
         std::string password;
         std::string link{};
         bool all_traffic = false;
+        bool operator==(const CallProxy&) const = default;
     };
 
 } // namespace driscord::media

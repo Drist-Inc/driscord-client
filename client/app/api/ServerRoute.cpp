@@ -41,6 +41,10 @@ QHostAddress ServerRoute::address() const {
     std::scoped_lock lock(m_mutex);
     return m_endpoint.address;
 }
+ServerRoute::DirectoryRoute ServerRoute::directoryRoute() const {
+    std::scoped_lock lock(m_mutex);
+    return m_directoryRoute;
+}
 ServerRoute::Endpoint ServerRoute::endpoint() const {
     std::scoped_lock lock(m_mutex);
     return m_endpoint;
@@ -54,6 +58,12 @@ std::optional<driscord::media::CallProxy> ServerRoute::callProxy(std::shared_ptr
 
 void ServerRoute::setCallProxy(std::optional<driscord::media::CallProxy> proxy, std::shared_ptr<ProxyTunnel> tunnel) {
     std::scoped_lock lock(m_mutex);
+    const bool allTraffic = proxy && proxy->all_traffic;
+    // Invalidate outstanding directory probes even if the proxy changes back
+    // before their callbacks run. Calls-only profiles never route the directory.
+    if (allTraffic || !m_directoryRoute.allowHostLookup)
+        ++m_directoryRoute.revision;
+    m_directoryRoute.allowHostLookup = !allTraffic;
     m_callProxy = std::move(proxy);
     m_tunnel = std::move(tunnel);
 }

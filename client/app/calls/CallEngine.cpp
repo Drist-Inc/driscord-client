@@ -87,8 +87,8 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
     m_renderRelay->engine = this;
     auto* sinks = m_videoSinks.get();
     m_controller = std::make_unique<CallController>(
-        [this](auto& runtime, auto callbacks) {
-            auto socket = std::make_shared<QtSignalingSocket>(*m_signalingThread);
+        [this, call = QtSignalingSocket::CallRoute{}](auto& runtime, auto callbacks) mutable {
+            auto socket = std::make_shared<QtSignalingSocket>(*m_signalingThread, &call);
             return std::make_unique<driscord::media::LiveKitClient>(runtime,
                                                                     socket,
                                                                     std::move(callbacks),
@@ -279,9 +279,9 @@ void CallEngine::networkChanged(CallId call) {
         m_controller->network_changed(call);
 }
 
-void CallEngine::routeChanged(CallId call) {
+void CallEngine::routeChanged(CallId call, bool replaceTransports) {
     if (m_controller)
-        m_controller->route_changed(call);
+        m_controller->route_changed(call, replaceTransports);
 }
 
 void CallEngine::setPublishingPermissions(CallId call, bool speak, bool video, bool stream, bool reconnect) {

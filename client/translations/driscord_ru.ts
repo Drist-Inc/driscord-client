@@ -1888,6 +1888,11 @@
         <translation>Проверить</translation>
     </message>
     <message>
+        <location filename="../qml/settings/CallProxyDialog.qml" line="148"/>
+        <source>Previous proxy still in use</source>
+        <translation>Прежний прокси ещё используется</translation>
+    </message>
+    <message>
         <location filename="../qml/settings/CallProxyDialog.qml" line="144"/>
         <source>Checking…</source>
         <translation>Проверка…</translation>

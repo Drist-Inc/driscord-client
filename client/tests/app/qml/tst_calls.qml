@@ -5090,11 +5090,13 @@ UiTestCase {
             const point = video.mapFromItem(tile, 100, 84);
             mouseWheel(tile, 100, 84, 0, 600);
             verify(tile.zoom > 2);
+            compare(video.softwareZoom, tile.zoom);
             const zoomed = video.mapToItem(tile, point.x, point.y);
             fuzzyCompare(zoomed.x, 100, 0.01);
             fuzzyCompare(zoomed.y, 84, 0.01);
             mouseClick(child(tile, "zoomPill"));
             fuzzyCompare(bottom(), tile.height - data.edge, 0.01);
+            compare(video.softwareZoom, 1);
             tile.fullscreen = true;
             compare(video.height, tile.height);
             compare(tile.shownPanY, 0);

@@ -41,8 +41,7 @@ namespace driscord::media::detail {
                     return proxy.username.size() <= 255 && proxy.password.size() <= 255 &&
                            proxy.username.empty() == proxy.password.empty();
                 case CallProxy::Type::Http:
-                    return command == Command::Connect && proxy.username.find(':') == std::string::npos &&
-                           proxy.username.size() <= 255 && proxy.password.size() <= 255;
+                    return command == Command::Connect && proxy.username.find(':') == std::string::npos;
                 case CallProxy::Type::System:
                     return false;
             }

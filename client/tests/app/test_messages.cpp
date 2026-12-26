@@ -168,13 +168,14 @@ namespace {
         QTemporaryDir directory;
         AttachmentCache cache{directory.path(), 1024, {}, {}};
         int lookups = 0;
+        std::vector<handlers::User> mentions;
         MessageTimeline view{handlers::UserId{42},
                              &cache,
                              [this](handlers::UserId) {
                                  ++lookups;
                                  return QVariantMap{{"displayName", QStringLiteral("Ada")}};
                              },
-                             [] { return std::vector<handlers::User>{}; },
+                             [this] { return mentions; },
                              [] { return std::span<const handlers::ServerRole>{}; },
                              [] { return std::pair{true, false}; },
                              [] { return std::string{}; },
@@ -416,6 +417,28 @@ private slots:
         t.core.received(older);
         t.view.refresh(t.core);
         QCOMPARE(model->get(13000).value("text").toString(), QStringLiteral("edited"));
+    }
+
+    void mentionOutsideProjectionWindowRefreshesOnRename() {
+        Timeline t;
+        t.load(12801);
+        auto older = t.core.messages().back();
+        older.content = "hello @robert";
+        t.core.received(older);
+        t.view.refresh(t.core);
+        auto* model = t.view.model();
+        const auto link = QStringLiteral("href=\"user:8\"");
+        const auto linked = [&] { return model->get(12800).value("html").toString().contains(link); };
+        QVERIFY(!linked());
+        QVERIFY(!t.view.invalidateUser(handlers::UserId{8}, false));
+        t.mentions.push_back(user(8, "robert", 2, "Robert"));
+        QVERIFY(t.view.invalidateUser(handlers::UserId{8}, true));
+        t.view.refresh(t.core);
+        QVERIFY(linked());
+        older.content = "no mentions";
+        t.core.received(older);
+        t.view.refresh(t.core);
+        QVERIFY(!t.view.invalidateUser(handlers::UserId{8}, true));
     }
 
     void downloadProgressOnlyUpdatesVisibleAttachments() {

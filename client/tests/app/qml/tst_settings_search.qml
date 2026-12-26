@@ -2867,6 +2867,10 @@ UiTestCase {
             verify(listNotice.visible && listNotice.text.includes("sing-box"));
             verify(!child(dialog, "proxyVersionsButton").visible);
             verify(listNotice.width <= dialog.availableWidth);
+            dialog.rememberResult(second, "previousInUse", -1, -1);
+            compare(child(dialog, "proxyResult-" + second).text,
+                data.language === "ru" ? "Прежний прокси ещё используется" : "Previous proxy still in use");
+            verify(!child(dialog, "proxyLatency-" + second).visible);
             dialog.rememberResult(second, "switchRequired", -1, -1);
             compare(child(dialog, "proxyResult-" + second).text,
                 data.language === "ru" ? "Сначала примените профиль" : "Apply this profile first");
