@@ -3989,7 +3989,7 @@ test("WEB-01: unauthenticated boot hides login during restore check, reveals ena
             registerTab: "Зарегистрироваться",
             usernamePlaceholder: "Имя пользователя",
             passwordPlaceholder: "Пароль",
-            invitePlaceholder: "Код приглашения (необязательно)",
+            invitePlaceholder: "Код приглашения",
             submit: "Войти",
             resetPassword: "Забыли пароль?",
             startupError: "Не удалось запустить Driscord. Обновите страницу.",
@@ -4001,7 +4001,7 @@ test("WEB-01: unauthenticated boot hides login during restore check, reveals ena
             registerTab: "Register",
             usernamePlaceholder: "Username",
             passwordPlaceholder: "Password",
-            invitePlaceholder: "Invite code (optional)",
+            invitePlaceholder: "Invite code",
             submit: "Log In",
             resetPassword: "Forgot your password?",
             startupError: "Couldn't start Driscord. Reload the page.",
@@ -4097,10 +4097,11 @@ test("WEB-01: unauthenticated boot hides login during restore check, reveals ena
             assert.equal(email.disabled, true);
             assert.equal(submit.disabled, true, `${expected.lang}: submit stays disabled with empty credentials`);
 
-            // Switching to registration tab reveals and enables invite/email fields, then returning to login hides them.
+            // The invite field stays hidden until the server asks for a code.
             registerTab.click();
             assertControlInteractive(username, `${expected.lang}: register username`);
-            assertControlInteractive(invite, `${expected.lang}: register invite`);
+            assert.equal(invite.hidden, true);
+            assert.equal(invite.disabled, true);
             assertControlInteractive(email, `${expected.lang}: register email`);
             assertControlInteractive(password, `${expected.lang}: register password`);
             assertControlInteractive(submit, `${expected.lang}: register submit (empty credentials)`, { allowDisabled: true });
@@ -4171,6 +4172,64 @@ test("WEB-01: unauthenticated boot hides login during restore check, reveals ena
         assertControlInteractive(app.document.getElementById("username"), "fallback login username");
         assertControlInteractive(app.document.getElementById("password"), "fallback login password");
     });
+});
+
+test("registration asks for an invite only on invite_required and retries with the same credentials", async t => {
+    const attempts = [];
+    const app = await bootStagedWebApp(t, {
+        async onFetch(url, options) {
+            if (url.pathname !== "/auth/register") return;
+            const body = JSON.parse(new TextDecoder().decode(options.body));
+            attempts.push(body);
+            if (attempts.length === 1)
+                return Response.json({code:"other", message:"Denied"}, {status:403});
+            if (!body.invite_code)
+                return Response.json({code:"invite_required", message:"Enter an invite code."}, {status:403});
+            if (body.invite_code !== "valid")
+                return Response.json({code:"invite_spent", message:"Invalid code."}, {status:403});
+            return Response.json({user_id:7, access_token:"access", refresh_token:makeRefreshJwt(7)}, {status:201});
+        },
+    });
+    const field = id => app.document.getElementById(id);
+    await waitFor(() => !app.auth.hidden && !field("register-tab").disabled, "registration available");
+    field("register-tab").click();
+    const invite = field("register-invite");
+    const submit = field("submit");
+    const error = field("login-error");
+    const credentials = {username:"tester", email:"test@example.com", password:"secret"};
+    field("username").value = credentials.username;
+    field("register-email").value = credentials.email;
+    field("password").value = credentials.password;
+    field("login").dispatchEvent(new Event("input"));
+    submit.click();
+    await waitFor(() => error.textContent === "Denied", "unrelated 403");
+    assert.equal(invite.hidden, true);
+    assert.deepEqual(attempts[0], credentials);
+    submit.click();
+    await waitFor(() => error.textContent === "Enter an invite code.", "daily quota reached");
+    assertControlInteractive(invite, "registration invite");
+    assert.equal(app.document.activeElement, invite);
+    invite.value = "   ";
+    field("login").dispatchEvent(new Event("input"));
+    assert.equal(submit.disabled, true);
+    invite.value = " wrong ";
+    field("login").dispatchEvent(new Event("input"));
+    submit.click();
+    await waitFor(() => error.textContent === "Invalid code.", "rejected code");
+    assert.deepEqual(attempts[2], {...credentials, invite_code:"wrong"});
+    assertControlInteractive(invite, "correct rejected invite");
+    field("login-tab").click();
+    field("register-tab").click();
+    assert.equal(invite.hidden, true);
+    assert.equal(invite.value, "");
+    submit.click();
+    await waitFor(() => !invite.hidden, "daily quota still exhausted");
+    invite.value = "valid";
+    field("login").dispatchEvent(new Event("input"));
+    submit.click();
+    await waitFor(() => !field("app").hidden, "successful registration");
+    assert.deepEqual(attempts.at(-1), {...credentials, invite_code:"valid"});
+    assert.equal(invite.value, "");
 });
 
 test("WEB-06: negative DOM parity guard proves desktop-only controls never mount across login, workspace, voice, and settings", async t => {

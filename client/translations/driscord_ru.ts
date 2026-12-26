@@ -5371,7 +5371,7 @@
         <translation>Имя пользователя</translation>
     </message>
     <message>
-        <location filename="../qml/session/LoginScreen.qml" line="284"/>
+        <location filename="../qml/session/LoginScreen.qml" line="355"/>
         <source>Invite code</source>
         <translation>Код приглашения</translation>
     </message>
@@ -6918,6 +6918,11 @@
         <location filename="../app/app/Notices.cpp" line="20"/>
         <source>The log archive is too large. Export the logs and contact support.</source>
         <translation>Архив логов слишком большой. Экспортируйте логи и свяжитесь с поддержкой.</translation>
+    </message>
+    <message>
+        <location filename="../app/app/Notices.cpp" line="22"/>
+        <source>Daily free registration limit reached. Enter an invite code to register.</source>
+        <translation>Дневной лимит открытой регистрации исчерпан. Для регистрации нужен код приглашения.</translation>
     </message>
     <message>
         <location filename="../app/app/Notices.cpp" line="23"/>

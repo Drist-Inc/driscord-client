@@ -721,7 +721,12 @@ namespace driscord::web {
                                 if (kind == account::SignInKind::Register) {
                                     registrationPending = false;
                                     project();
-                                    action("register", "error", message, {}, std::nullopt, formError);
+                                    action("register",
+                                           "error",
+                                           message,
+                                           failure.status == 403 ? failure.code : "",
+                                           std::nullopt,
+                                           formError);
                                 } else if (isUpdateRequired) {
                                     project();
                                 } else {

@@ -77,9 +77,9 @@
       </div>
       <fieldset id="login-panel" class="account-auth-panel" role="tabpanel" aria-labelledby="login-tab">
         <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Имя пользователя" aria-label="Имя пользователя" enterkeyhint="next" required>
-        <input id="register-invite" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Код приглашения (необязательно)" aria-label="Код приглашения (необязательно)" enterkeyhint="next" hidden disabled>
         <input id="register-email" type="email" autocomplete="email" placeholder="Электронная почта (необязательно)" aria-label="Электронная почта (необязательно)" enterkeyhint="next" hidden disabled>
         <input id="password" type="password" autocomplete="current-password" placeholder="Пароль" aria-label="Пароль" enterkeyhint="go" required>
+        <input id="register-invite" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Код приглашения" aria-label="Код приглашения" aria-describedby="login-error" enterkeyhint="go" required hidden disabled>
         <p id="auth-hint" aria-live="polite" hidden></p>
         <p id="login-error" role="alert" hidden></p>
         <button class="primary" type="submit" id="submit" disabled>Войти</button>

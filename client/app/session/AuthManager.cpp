@@ -430,6 +430,8 @@ void AuthManager::signInFailed(account::SignInKind kind, const api::Failure& fai
         m_formError = message;
         emit formErrorChanged();
     }
+    if (kind == account::SignInKind::Register && failure.status == 403 && failure.code == "invite_required")
+        emit registrationInviteRequired();
     emit loginError(message);
 }
 

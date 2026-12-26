@@ -137,6 +137,7 @@ signals:
     void authChanged();
     void accessTokenChanged(const QString& token);
     void loginError(const QString& message);
+    void registrationInviteRequired();
     void formErrorChanged();
     void sessionRestoreFailed();
     void sessionRestoreDeferred();

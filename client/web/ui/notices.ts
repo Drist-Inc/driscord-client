@@ -48,6 +48,7 @@ function reasonText(code: string, message: string, status: number, fault: string
     }
     if (message) return message;
     switch (code) {
+        case "invite_required": return "Дневной лимит открытой регистрации исчерпан. Для регистрации нужен код приглашения.";
         case "log_report_too_large": return "Архив логов слишком большой. Экспортируйте логи и свяжитесь с поддержкой.";
         case "request_timeout": return "Время ожидания ответа истекло. Проверьте соединение и повторите попытку.";
         case "host_not_found": return "Не удалось найти адрес сервера. Проверьте соединение и адрес сервера.";

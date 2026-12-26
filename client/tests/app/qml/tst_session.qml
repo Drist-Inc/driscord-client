@@ -583,12 +583,9 @@ UiTestCase {
         tabs.currentIndex = 1;
         tryCompare(screen, "isLogin", false);
 
-        const invite = child(screen, "inviteField");
         username.text = "new-user";
         password.text = "secret";
         compare(submit.enabled, true, "registration works without an invite");
-        invite.text = "INVITE";
-        tryCompare(submit, "enabled", true);
         email.text = "not-an-email";
         compare(submit.enabled, false);
 
@@ -606,8 +603,55 @@ UiTestCase {
         compare(authManager.lastUsername, "new-user");
         compare(authManager.lastEmail, "  user@example.test  ");
         compare(authManager.lastPassword, "secret");
-        compare(authManager.lastInvite, "INVITE");
+        compare(authManager.lastInvite, "");
         screen.destroy();
+    }
+
+    function test_registrationPromptsForInviteOnlyAfterDailyLimit() {
+        const screen = load("LoginScreen", {width: 360, height: 410}, testCase.Window.contentItem);
+        const tabs = child(screen, "authModeTabs");
+        const invite = child(screen, "inviteField");
+        const submit = child(screen, "authSubmitButton");
+        try {
+            tabs.currentIndex = 1;
+            child(screen, "usernameField").text = "new-user";
+            child(screen, "emailField").text = "user@example.test";
+            child(screen, "passwordField").text = "secret";
+            verify(!invite.visible);
+            submit.clicked();
+            compare(authManager.lastInvite, "");
+            authManager.formError = "Choose another username.";
+            verify(!invite.visible);
+
+            authManager.formError = "Daily limit reached. Enter an invite code.";
+            authManager.registrationInviteRequired();
+            tryCompare(invite, "visible", true);
+            tryCompare(invite, "activeFocus", true);
+            compare(invite.Accessible.description, authManager.formError);
+            verify(!submit.enabled);
+            invite.text = "  ";
+            verify(!submit.enabled);
+            invite.text = "INVITE";
+            tryCompare(submit, "enabled", true);
+            keyClick(Qt.Key_Return);
+            tryCompare(authManager, "registrationCalls", 2);
+            compare(authManager.lastUsername, "new-user");
+            compare(authManager.lastEmail, "user@example.test");
+            compare(authManager.lastPassword, "secret");
+            compare(authManager.lastInvite, "INVITE");
+            authManager.formError = "Invalid invite.";
+            verify(invite.visible);
+            compare(invite.text, "INVITE");
+
+            tabs.currentIndex = 0;
+            verify(!invite.visible);
+            compare(invite.text, "");
+            tabs.currentIndex = 1;
+            verify(!invite.visible);
+            verify(submit.enabled);
+        } finally {
+            screen.destroy();
+        }
     }
 
     function test_registrationExplainsWhySubmitIsDisabled() {

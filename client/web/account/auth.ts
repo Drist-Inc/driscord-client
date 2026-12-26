@@ -37,15 +37,17 @@ export function mountAuth(api: Client, recovery: HTMLDialogElement) {
     let registering = false;
     let pending = true;
     let selecting = false;
+    const inviteCode = () => invite.hidden ? "" : invite.value.trim();
 
     function refresh(message = "") {
-        const form = api.accountForm(registering, username.value, email.value, password.value, invite.value);
+        const code = inviteCode();
+        const form = api.accountForm(registering, username.value, email.value, password.value, code);
         hint.hidden = !form.hint;
         hint.textContent = hints[form.hint];
         error.hidden = !message;
         error.textContent = message;
         const busy = pending || selecting;
-        submit.disabled = busy || !form.ready;
+        submit.disabled = busy || !form.ready || (!invite.hidden && !code);
         submit.textContent = busy ? "Подождите…" : registering ? "Зарегистрироваться" : "Войти";
         forgot.disabled = busy;
         for (const tab of tabs) tab.disabled = busy;
@@ -62,7 +64,12 @@ export function mountAuth(api: Client, recovery: HTMLDialogElement) {
             tab.tabIndex = active ? 0 : -1;
             if (active) panel.setAttribute("aria-labelledby", tab.id);
         }
-        for (const field of [invite, email]) field.disabled = field.hidden = !register;
+        email.disabled = email.hidden = !register;
+        if (!register) {
+            invite.disabled = invite.hidden = true;
+            invite.value = "";
+            password.enterKeyHint = "go";
+        }
         password.autocomplete = register ? "new-password" : "current-password";
         password.placeholder = register
             ? "Пароль (не менее %1 символов)".replace("%1", String(limits.minimum)) : "Пароль";
@@ -89,9 +96,11 @@ export function mountAuth(api: Client, recovery: HTMLDialogElement) {
     login.onkeydown = event => {
         if (event.key !== "Enter" || event.isComposing || !(event.target instanceof HTMLInputElement)) return;
         event.preventDefault();
-        if (event.target === password) login.requestSubmit();
-        else if (matchMedia("(pointer: coarse)").matches) {
-            const fields = registering ? [username, invite, email, password] : [username, password];
+        const mobile = matchMedia("(pointer: coarse)").matches;
+        if (event.target === password && !invite.hidden && (mobile || !inviteCode())) invite.focus();
+        else if (event.target === password || event.target === invite) login.requestSubmit();
+        else if (mobile) {
+            const fields = registering ? [username, email, password] : [username, password];
             fields[fields.indexOf(event.target) + 1]?.focus();
         }
     };
@@ -100,7 +109,7 @@ export function mountAuth(api: Client, recovery: HTMLDialogElement) {
         refresh();
         if (submit.disabled) return;
         if (matchMedia("(pointer: coarse)").matches) (document.activeElement as HTMLElement)?.blur();
-        if (registering) api.registerAccount(username.value.trim(), email.value.trim(), password.value, invite.value.trim());
+        if (registering) api.registerAccount(username.value.trim(), email.value.trim(), password.value, inviteCode());
         else api.login(username.value.trim(), password.value);
     };
     window.addEventListener("driscord-account", event => {
@@ -117,7 +126,14 @@ export function mountAuth(api: Client, recovery: HTMLDialogElement) {
     });
     window.addEventListener("driscord-account-action", event => {
         const action = (event as CustomEvent<AccountAction>).detail;
-        if (action.action === "register" && action.state === "error") refresh(action.formError === false ? "" : action.message);
+        if (!registering || action.action !== "register" || action.state !== "error") return;
+        const askForInvite = action.value === "invite_required";
+        if (askForInvite) {
+            invite.disabled = invite.hidden = false;
+            password.enterKeyHint = "next";
+        }
+        refresh(action.formError === false ? "" : action.message);
+        if (askForInvite) invite.focus();
     });
     return (busy: boolean, message = "") => {
         selecting = busy;

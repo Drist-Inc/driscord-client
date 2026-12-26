@@ -13,6 +13,7 @@ Item {
     required property App.UpdateManager updateManager
 
     property bool isLogin: true
+    property bool inviteRequired: false
     // Main keeps the proxy button available even while this screen is unloaded.
     property real proxyButtonWidth: 0
     readonly property real controlsRightMargin: Theme.space16 + root.SafeArea.margins.right
@@ -24,6 +25,8 @@ Item {
 
     onWidthChanged: root.unoccludedHeight = 0
     onIsLoginChanged: {
+        root.inviteRequired = false;
+        inviteField.clear();
         root.authManager.clearFormError();
         if (Platform.isMobile) {
             root.forceActiveFocus();
@@ -35,7 +38,8 @@ Item {
     readonly property bool updateGateActive: root.updateManager.startupPending || root.updateManager.updateRequired
     readonly property bool canSubmit: !root.updateGateActive && (root.isLogin
         ? root.authManager.canLogIn(usernameField.text, passwordField.text)
-        : root.authManager.canRegister(usernameField.text, emailField.text, passwordField.text, inviteField.text))
+        : (!root.inviteRequired || inviteField.text.trim().length > 0)
+            && root.authManager.canRegister(usernameField.text, emailField.text, passwordField.text, inviteField.text))
     readonly property string hint: root.isLogin
         ? root.authManager.loginHint(usernameField.text, passwordField.text)
         : root.authManager.registrationHint(usernameField.text, emailField.text, passwordField.text, inviteField.text)
@@ -74,7 +78,7 @@ Item {
             return;
         let top = field.mapToItem(loginScroll.contentItem, 0, 0).y - Theme.space16;
         let bottom = top + field.height + Theme.space32;
-        if (field === passwordField) {
+        if (field === passwordField || field === inviteField) {
             const submitBottom = submitBtn.mapToItem(loginScroll.contentItem, 0, submitBtn.height).y + Theme.space16;
             if (submitBottom - top <= loginScroll.height)
                 bottom = submitBottom;
@@ -122,6 +126,13 @@ Item {
 
     Connections {
         target: root.authManager
+        function onRegistrationInviteRequired() {
+            if (root.isLogin)
+                return;
+            root.inviteRequired = true;
+            if (!root.updateGateActive)
+                inviteField.forceActiveFocus();
+        }
         function onRecoveryChanged() {
             if (!root.authManager.passwordResetComplete)
                 return;
@@ -266,6 +277,7 @@ Item {
                         TabBar {
                             id: tabBar
                             objectName: "authModeTabs"
+                            enabled: !root.authManager.authPending
                             background: Rectangle { color: "transparent" }
                             Layout.fillWidth: true
                             onCurrentIndexChanged: root.isLogin = (currentIndex === 0)
@@ -291,36 +303,9 @@ Item {
                                 if (root.isLogin)
                                     passwordField.forceActiveFocus();
                                 else
-                                    inviteField.forceActiveFocus();
+                                    emailField.forceActiveFocus();
                             }
                         }
-                    }
-
-                    DiscordTextField {
-                        id: inviteField
-                        Accessible.description: root.authManager.formError
-                        objectName: "inviteField"
-                        placeholderText: qsTr("Invite code (optional)")
-                        visible: !root.isLogin
-                        maximumLength: root.authManager.inviteMaxLength
-                        inputMethodHints: Platform.isMobile ? Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText : Qt.ImhNone
-                        EnterKey.type: Platform.isMobile ? Qt.EnterKeyNext : Qt.EnterKeyDefault
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Platform.isMobile ? Theme.controlHeight + Theme.space8 : implicitHeight
-                        onTextEdited: root.authManager.clearFormError()
-                        onActiveFocusChanged: root.ensureFieldVisible(inviteField)
-                        onAccepted: if (Platform.isMobile) emailField.forceActiveFocus()
-                    }
-
-                    Text {
-                        visible: !root.isLogin
-                        text: qsTr("Only needed if the daily free registration limit is reached.")
-                        color: Theme.textMuted
-                        textFormat: Text.PlainText
-                        font.pixelSize: Theme.fontCaption
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                        Layout.topMargin: -Theme.space8
                     }
 
                     DiscordTextField {
@@ -349,19 +334,34 @@ Item {
                         echoMode: TextInput.Password
                         maximumLength: root.authManager.passwordMaxBytes
                         inputMethodHints: Platform.isMobile ? Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText : Qt.ImhNone
-                        EnterKey.type: Platform.isMobile ? Qt.EnterKeyGo : Qt.EnterKeyDefault
+                        EnterKey.type: !Platform.isMobile ? Qt.EnterKeyDefault
+                            : root.inviteRequired ? Qt.EnterKeyNext : Qt.EnterKeyGo
                         Layout.fillWidth: true
                         Layout.preferredHeight: Platform.isMobile ? Theme.controlHeight + Theme.space8 : implicitHeight
                         onTextEdited: root.authManager.clearFormError()
                         onActiveFocusChanged: root.ensureFieldVisible(passwordField)
-                        onAccepted: if (Platform.isMobile) root.submit()
-                        Keys.onPressed: event => {
-                            if (!Platform.isMobile && event.key === Qt.Key_Return) {
-                                if (submitBtn.enabled)
-                                    submitBtn.clicked();
-                                event.accepted = true;
-                            }
+                        onAccepted: {
+                            if (root.inviteRequired && (Platform.isMobile || inviteField.text.trim().length === 0))
+                                inviteField.forceActiveFocus();
+                            else
+                                root.submit();
                         }
+                    }
+
+                    DiscordTextField {
+                        id: inviteField
+                        Accessible.description: root.authManager.formError
+                        objectName: "inviteField"
+                        placeholderText: qsTr("Invite code")
+                        visible: root.inviteRequired
+                        maximumLength: root.authManager.inviteMaxLength
+                        inputMethodHints: Platform.isMobile ? Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText : Qt.ImhNone
+                        EnterKey.type: Platform.isMobile ? Qt.EnterKeyGo : Qt.EnterKeyDefault
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Platform.isMobile ? Theme.controlHeight + Theme.space8 : implicitHeight
+                        onTextEdited: root.authManager.clearFormError()
+                        onActiveFocusChanged: root.ensureFieldVisible(inviteField)
+                        onAccepted: root.submit()
                     }
 
                     Text {

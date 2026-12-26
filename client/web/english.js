@@ -851,7 +851,7 @@ export const translations = {
     "Регистрация": "Create account",
     "Электронная почта, необязательно": "Email (optional)",
     "Код приглашения": "Invite code",
-    "Код приглашения (необязательно)": "Invite code (optional)",
+    "Дневной лимит открытой регистрации исчерпан. Для регистрации нужен код приглашения.": "Daily free registration limit reached. Enter an invite code to register.",
     "Восстановление пароля": "Password recovery",
     "Электронная почта": "Email",
     "Отправить код": "Send code",

@@ -192,6 +192,7 @@ public:
 
 signals:
     void formErrorChanged();
+    void registrationInviteRequired();
     void callsChanged();
     void authPendingChanged();
     void savedAccountsChanged();

@@ -186,7 +186,7 @@ private slots:
         h.auth.registerUser("bob", "bob@example.com", "secret", "  ");
         QTRY_VERIFY(h.auth.loggedIn());
         const auto body = QJsonDocument::fromJson(h.http.requests().first().body).object();
-        QVERIFY(body.value("invite_code").toString().isEmpty());
+        QVERIFY(!body.contains("invite_code"));
     }
 
     void registerUserInviteRequiredSurfacesError() {
@@ -195,12 +195,28 @@ private slots:
                    .body = R"({"code":"invite_required","message":"Daily limit reached. Enter an invite code."})"});
 
         QSignalSpy loginError(&h.auth, &AuthManager::loginError);
+        QSignalSpy inviteRequired(&h.auth, &AuthManager::registrationInviteRequired);
 
         h.auth.registerUser("bob", "bob@example.com", "secret", "");
         QTRY_COMPARE(loginError.count(), 1);
+        QCOMPARE(inviteRequired.count(), 1);
         QCOMPARE(loginError.first().first().toString(), QStringLiteral("Daily limit reached. Enter an invite code."));
         QCOMPARE(h.auth.formError(), QStringLiteral("Daily limit reached. Enter an invite code."));
         QVERIFY(!h.auth.loggedIn());
+
+        h.enqueue({.status = 403, .body = R"({"code":"invite_spent","message":"Invalid invite."})"});
+        h.auth.registerUser("bob", "bob@example.com", "secret", "bad-code");
+        QTRY_COMPARE(loginError.count(), 2);
+        QCOMPARE(inviteRequired.count(), 1);
+        QCOMPARE(h.auth.formError(), QStringLiteral("Invalid invite."));
+
+        h.enqueue(tokenResponse());
+        h.account = test_support::accountResponse(42, QStringLiteral("bob"));
+        h.auth.registerUser("bob", "bob@example.com", "secret", " INVITE ");
+        QTRY_VERIFY(h.auth.loggedIn());
+        const auto body = QJsonDocument::fromJson(h.http.requests()[2].body).object();
+        QCOMPARE(body.value("invite_code").toString(), QStringLiteral("INVITE"));
+        QVERIFY(h.auth.formError().isEmpty());
     }
 
     void registerUserFailureSurfacesDetail() {
