@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/../DriscordHelpers.cmake)
 
-driscord_cache_from_env(DRISCORD_DCAPTURE_TAG STRING "v0.3.2" "Git tag or commit of Drist-Inc/dcapture")
+driscord_cache_from_env(DRISCORD_DCAPTURE_TAG STRING "v0.3.3" "Git tag or commit of Drist-Inc/dcapture")
 driscord_cache_from_env(DRISCORD_DCAPTURE_GIT_REPOSITORY STRING "" "Optional git repository URL override for Drist-Inc/dcapture")
 
 set(DCAPTURE_BUILD_TESTS OFF CACHE BOOL "Build dcapture unit tests" FORCE)
