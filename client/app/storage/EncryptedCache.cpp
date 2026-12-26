@@ -5,11 +5,13 @@
 #include <QDataStream>
 #include <QDateTime>
 #include <QDir>
+#include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QSaveFile>
 #include <QThread>
+#include <QTimeZone>
 #include <QUrl>
 #include <algorithm>
 #include <atomic>
@@ -70,19 +72,35 @@ namespace {
     }
 
     void trim(const QString& directory, qint64 quota, EncryptedCache::Kind kind, const QString& catalogue) {
-        const auto files = QDir(directory).entryInfoList({QStringLiteral("*.cache")},
-                                                         QDir::Files | QDir::NoSymLinks,
-                                                         QDir::Time | QDir::Reversed);
+        QFileInfoList files;
+        constexpr auto serverLimit = static_cast<qsizetype>(driscord::client_config::kCachedServerDocuments);
+        constexpr auto chatLimit = static_cast<qsizetype>(driscord::message_config::kCachedConversations);
+        const auto maxFileSize = std::min<qint64>(quota, blobLimit(kind) + kHeaderBytes + kNonceBytes + kTagBytes);
         qint64 total = 0;
         qsizetype servers = 0;
         qsizetype chats = 0;
-        for (const auto& file : files) {
-            total += file.size();
+        bool oversized = false;
+        for (const auto& entry : QDirListing(directory, QDirListing::IteratorFlag::FilesOnly)) {
+            const auto name = entry.fileName();
+            if (!name.endsWith(QStringLiteral(".cache"), Qt::CaseInsensitive))
+                continue;
+            const auto& file = files.emplaceBack(entry.fileInfo());
+            const auto size = file.size();
+            total += size;
+            oversized |= size > maxFileSize;
             if (kind == EncryptedCache::Kind::Metadata) {
-                servers += file.fileName().startsWith(QStringLiteral("server-"));
-                chats += file.fileName().startsWith(QStringLiteral("chat-"));
+                servers += name.startsWith(QStringLiteral("server-"));
+                chats += name.startsWith(QStringLiteral("chat-"));
             }
         }
+        if (!oversized && total <= quota && servers <= serverLimit && chats <= chatLimit)
+            return;
+
+        // Preserve QDir::Time | QDir::Reversed, including the tie-break for equal timestamps.
+        std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
+            const auto delta = a.lastModified(QTimeZone::UTC).msecsTo(b.lastModified(QTimeZone::UTC));
+            return delta ? delta > 0 : a.fileName() > b.fileName();
+        });
         // The filename carries only a nonsecret category. Identities remain
         // authenticated inside AAD, without a plaintext metadata index.
         for (const auto& file : files) {
@@ -90,9 +108,7 @@ namespace {
                 kind == EncryptedCache::Kind::Metadata && file.fileName().startsWith(QStringLiteral("server-"));
             const bool chat =
                 kind == EncryptedCache::Kind::Metadata && file.fileName().startsWith(QStringLiteral("chat-"));
-            if (file.size() > blobLimit(kind) + kHeaderBytes + kNonceBytes + kTagBytes || file.size() > quota ||
-                (server && servers > static_cast<qsizetype>(driscord::client_config::kCachedServerDocuments)) ||
-                (chat && chats > static_cast<qsizetype>(driscord::message_config::kCachedConversations))) {
+            if (file.size() > maxFileSize || (server && servers > serverLimit) || (chat && chats > chatLimit)) {
                 if (QFile::remove(file.absoluteFilePath())) {
                     total -= file.size();
                     servers -= server;

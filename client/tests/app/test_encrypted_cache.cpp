@@ -1,6 +1,8 @@
 #include "storage/EncryptedCache.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QSignalSpy>
@@ -182,6 +184,62 @@ private slots:
         const auto result = read(cache, Kind::Metadata, QStringLiteral("state"));
         QCOMPARE(result.status, Status::Rejected);
         QVERIFY(result.bytes.isEmpty());
+    }
+
+    void trimRemovesOversizedSnapshotEvenBelowAccountQuota() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("catalogue"), "old"), Status::Stored);
+        const auto snapshot = onlyFile(directory.path(), cache);
+        QVERIFY(QFile::resize(snapshot, driscord::client_config::kMetadataSnapshotBytes + 100));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/1"), "new"), Status::Stored);
+        QVERIFY(!QFile::exists(snapshot));
+        QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/1")).bytes, QByteArray("new"));
+    }
+
+    void equalAgeEvictionUsesDescendingFilename() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path(), nullptr, 500, 500);
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        const QByteArray bytes(200, 'a');
+        QCOMPARE(write(cache, Kind::Avatar, QStringLiteral("one"), bytes), Status::Stored);
+        QCOMPARE(write(cache, Kind::Avatar, QStringLiteral("two"), bytes), Status::Stored);
+        const QDir avatars(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/avatars"));
+        const auto files = avatars.entryInfoList(QDir::Files, QDir::Name);
+        QCOMPARE(files.size(), 2);
+        for (const auto& entry : files) {
+            QFile file(entry.filePath());
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000), QFileDevice::FileModificationTime));
+        }
+        QCOMPARE(write(cache, Kind::Avatar, QStringLiteral("three"), bytes), Status::Stored);
+        QVERIFY(QFile::exists(files.first().filePath()));
+        QVERIFY(!QFile::exists(files.last().filePath()));
+        QCOMPARE(read(cache, Kind::Avatar, QStringLiteral("three")).bytes, bytes);
+    }
+
+    void avatarWritesBelowQuota() {
+        QTemporaryDir directory;
+        EncryptedCache cache(directory.path());
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        const QDir avatars(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/avatars"));
+        QVERIFY(QDir().mkpath(avatars.path()));
+        // Trim inspects only file metadata. Prefill outside the timed writes.
+        for (int i = 0; i < 1024; ++i) {
+            QFile file(avatars.filePath(QStringLiteral("%1.cache").arg(i, 64, 16, QLatin1Char('0'))));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.resize(4096));
+        }
+        const QByteArray payload(4096, 'a');
+        const auto id = QStringLiteral("avatar");
+        QCOMPARE(write(cache, Kind::Avatar, id, payload), Status::Stored);
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 10; ++i) QCOMPARE(write(cache, Kind::Avatar, id, payload), Status::Stored);
+        qInfo() << "CACHE_AVATAR_10_WRITES_US" << timer.nsecsElapsed() / 1000;
+        QCOMPARE(read(cache, Kind::Avatar, id).bytes, payload);
+        QCOMPARE(avatars.entryList(QDir::Files).size(), 1025);
     }
 
     void quotasEvictLeastRecentlyUsedAndKeepKindsSeparate() {
