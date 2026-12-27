@@ -29,7 +29,6 @@ namespace driscord::media {
 }
 
 namespace driscord::call {
-    struct CallStatsSnapshot;
     struct ParticipantView;
 } // namespace driscord::call
 
@@ -216,7 +215,8 @@ private:
     uint64_t m_tokenRequest = 0;
     Participants* m_participants;
     Tiles* m_tiles;
-    QVariantMap m_stats;
+    driscord::call::CallStatsSnapshot m_statsSnapshot;
+    mutable QVariantMap m_stats;
     QString m_focusKey;
     QString m_pictureInPictureKey;
     bool m_focusEnded = false;

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -259,6 +260,68 @@ namespace {
         EXPECT_EQ(changed, std::vector{id});
         cache.clear_presence();
         EXPECT_EQ(cache.activity(id), directory::UserCache::Activity{});
+    }
+
+    TEST_F(UserCacheTest, RoomUpdatesMatchSnapshotsAcrossOverlapsAndReconnects) {
+        std::vector<handlers::UserId> expected;
+        directory::UserCache snapshot{handlers::RestApi{api}, [&](auto id) { expected.push_back(id); }};
+        const auto alice = user(7, "alice");
+        const auto bob = user(8, "bob");
+        const auto carol = user(9, "carol");
+        auto first = test_support::room(10, {bob, alice});
+        auto second = test_support::room(20, {alice, carol, alice});
+        second.server_id = handlers::ServerId{2};
+        second.peers.back().watching = true;
+        first.peers.back().publishing = {handlers::ConnectionId::Screen};
+        std::map<handlers::ChannelId, handlers::PresenceRoom> rooms{{second.channel_id, second}};
+        cache.replace_activity(rooms);
+        snapshot.replace_activity(rooms);
+
+        const auto update = [&](const handlers::PresenceRoom& room) {
+            changed.clear();
+            expected.clear();
+            if (room.peers.empty())
+                rooms.erase(room.channel_id);
+            else
+                rooms.insert_or_assign(room.channel_id, room);
+            snapshot.replace_activity(rooms);
+            cache.update_room_activity(room);
+            EXPECT_EQ(changed, expected);
+            for (const auto id : {handlers::UserId{7}, handlers::UserId{8}, handlers::UserId{9}})
+                EXPECT_EQ(cache.activity(id), snapshot.activity(id));
+        };
+        update(first);
+        EXPECT_EQ(changed, (std::vector{handlers::UserId{7}, handlers::UserId{8}}));
+        const auto active = cache.activity(handlers::UserId{7});
+        EXPECT_EQ(active.voice_channel, first.channel_id);
+        EXPECT_TRUE(active.streaming);
+        EXPECT_TRUE(active.watching);
+        update(first);
+        EXPECT_TRUE(changed.empty());
+        second.peers.front().publishing = {handlers::ConnectionId::Screen};
+        update(second);
+        EXPECT_TRUE(changed.empty());
+        first.peers.back().user.id.reset();
+        update(first);
+        EXPECT_EQ(cache.activity(handlers::UserId{7}).voice_channel, second.channel_id);
+        second.peers.pop_back();
+        update(second);
+        EXPECT_FALSE(cache.activity(handlers::UserId{7}).watching);
+        update(test_support::room(20, {}));
+        update(test_support::room(20, {}));
+        EXPECT_TRUE(changed.empty());
+
+        cache.clear_presence();
+        rooms = {{second.channel_id, second}};
+        cache.replace_activity(rooms);
+        snapshot.replace_activity(rooms);
+        update(first);
+        update(test_support::room(20, {}));
+        cache.end();
+        changed.clear();
+        cache.update_room_activity(second);
+        EXPECT_TRUE(changed.empty());
+        EXPECT_EQ(cache.activity(handlers::UserId{8}), directory::UserCache::Activity{});
     }
 
     TEST_F(UserCacheTest, EndedCachesIgnorePresenceUpdates) {

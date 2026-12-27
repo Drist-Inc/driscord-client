@@ -5,15 +5,11 @@
 #include "media/VideoSinks.h"
 #include "utils/log.hpp"
 #include <QDebug>
-#include <QStringList>
 #include <QVariantMap>
-#include <algorithm>
-#include <string_view>
 
 namespace {
     namespace call = driscord::call;
     using driscord::call::ParticipantView;
-    using driscord::call::Stream;
 } // namespace
 
 Participants::Participants(QObject* parent)
@@ -28,18 +24,13 @@ int Participants::rowCount(const QModelIndex& parent) const {
 QVariant Participants::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_entries.size())
         return {};
-    if (role == ViewersRole)
-        return viewerEntries(m_entries.at(index.row()));
-    return value(m_entries.at(index.row()), role);
-}
-
-QVariant Participants::value(const Entry& entry, int role) {
+    const auto& entry = m_entries.at(index.row());
     const ParticipantView& view = entry.view;
     switch (static_cast<Role>(role)) {
         case KeyRole:
-            return QString::fromStdString(view.key);
+            return entry.key;
         case PeerIdRole:
-            return QString::fromStdString(view.peer_id);
+            return entry.peerId;
         case UserIdRole:
             return view.user.id ? static_cast<int>(view.user.id->value) : -1;
         case DisplayNameStyleRole:
@@ -53,9 +44,7 @@ QVariant Participants::value(const Entry& entry, int role) {
         case AvatarUrlRole:
             return entry.avatarUrl;
         case LabelRole:
-            return user_models::label(entry.displayName,
-                                      QString::fromStdString(view.user.username.value),
-                                      QString::fromStdString(view.key));
+            return entry.label;
         case VoiceRole:
             return QVariant::fromValue(VoiceMode::fromCore(view.voice));
         case StreamingRole:
@@ -69,9 +58,7 @@ QVariant Participants::value(const Entry& entry, int role) {
         case IsYouRole:
             return view.self;
         case SinkIdRole:
-            if (!view.camera)
-                return QString();
-            return view.self ? VideoSinks::kSelfCamera : VideoSinks::cameraId(QString::fromStdString(view.key));
+            return entry.sinkId;
         case ScreenPausedRole:
             return view.screen_paused;
         case CameraPausedRole:
@@ -79,12 +66,9 @@ QVariant Participants::value(const Entry& entry, int role) {
         case ConnectionQualityRole:
             return view.connection_quality;
         case StreamSinkIdRole:
-            return view.self || watched(view.stream) ? QString::fromStdString(view.key) : QString();
-        case ViewersRole: {
-            QStringList keys;
-            for (const auto& key : view.viewers) keys.append(QString::fromStdString(key));
-            return keys;
-        }
+            return entry.streamSinkId;
+        case ViewersRole:
+            return viewerEntries(entry);
     }
     return {};
 }
@@ -114,12 +98,23 @@ QHash<int, QByteArray> Participants::roleNames() const {
     };
 }
 
-int Participants::indexOfKey(const std::string& key) const {
-    const auto it = m_rowByKey.find(key);
-    return it == m_rowByKey.end() ? -1 : it->second;
+void Participants::Entry::refreshStrings(const Entry* before) {
+    const bool keyChanged = !before || before->key != key;
+    if (!before || before->view.peer_id != view.peer_id)
+        peerId = QString::fromStdString(view.peer_id);
+    if (keyChanged || before->displayName != displayName || before->view.user.username != view.user.username)
+        label = user_models::label(displayName, QString::fromStdString(view.user.username.value), key);
+    if (keyChanged || before->view.camera != view.camera || before->view.self != view.self)
+        sinkId = !view.camera ? QString{} : view.self ? VideoSinks::kSelfCamera : VideoSinks::cameraId(key);
+    streamSinkId = view.self || watched(view.stream) ? key : QString{};
+    if (!before || before->view.viewers != view.viewers) {
+        viewerKeys.clear();
+        viewerKeys.reserve(static_cast<qsizetype>(view.viewers.size()));
+        for (const auto& viewer : view.viewers) viewerKeys.append(QString::fromStdString(viewer));
+    }
 }
 
-int Participants::indexOf(const QString& key) const { return indexOfKey(key.toStdString()); }
+int Participants::indexOf(const QString& key) const { return m_rowByKey.value(key, -1); }
 
 int Participants::selfIndex() const {
     for (int i = 0; i < m_entries.size(); ++i) {
@@ -150,23 +145,27 @@ void Participants::upsert(const ParticipantView& participant,
 }
 
 void Participants::upsert(const ParticipantView& participant, const std::optional<Identity>& identity) {
-    int at = indexOfKey(participant.key);
+    const auto key = QString::fromStdString(participant.key);
+    int at = indexOf(key);
     if (at < 0 && participant.self)
         at = selfIndex();
     if (at < 0) {
-        insert(participant.self ? 0 : static_cast<int>(m_entries.size()), participant, identity.value_or(Identity{}));
+        insert(participant.self ? 0 : static_cast<int>(m_entries.size()),
+               key,
+               participant,
+               identity.value_or(Identity{}));
         return;
     }
-    update(at, participant, identity);
+    update(at, key, participant, identity);
     if (participant.self && at != 0) {
         beginMoveRows(QModelIndex(), at, at, QModelIndex(), 0);
         m_entries.move(at, 0);
-        for (int i = 0; i <= at; ++i) m_rowByKey[m_entries.at(i).view.key] = i;
+        for (int i = 0; i <= at; ++i) m_rowByKey[m_entries.at(i).key] = i;
         endMoveRows();
     }
 }
 
-void Participants::insert(int at, const ParticipantView& participant, const Identity& identity) {
+void Participants::insert(int at, const QString& key, const ParticipantView& participant, const Identity& identity) {
     if (participant.self && call::streaming(participant.stream))
         LOG_INFO() << "call.local_share state=started";
     if (participant.self && participant.camera)
@@ -176,22 +175,23 @@ void Participants::insert(int at, const ParticipantView& participant, const Iden
     beginInsertRows(QModelIndex(), at, at);
     m_entries.insert(at,
                      Entry{.view = participant,
+                           .key = key,
                            .displayName = identity.displayName,
                            .avatarUrl = identity.avatarUrl,
                            .displayNameStyle = identity.displayNameStyle,
                            .displayNameFont = identity.displayNameFont,
                            .displayNameColor = identity.displayNameColor,
-                           .speaking = m_speaking.contains(QString::fromStdString(participant.key))});
-    if (at == m_entries.size() - 1) {
-        m_rowByKey[participant.key] = at;
-    } else {
-        for (int i = at; i < m_entries.size(); ++i) m_rowByKey[m_entries.at(i).view.key] = i;
-    }
+                           .speaking = m_speaking.contains(key)});
+    m_entries[at].refreshStrings();
+    for (int i = at; i < m_entries.size(); ++i) m_rowByKey[m_entries.at(i).key] = i;
     endInsertRows();
-    refreshViewerIdentity(QString::fromStdString(participant.key));
+    refreshViewerIdentity(key);
 }
 
-void Participants::update(int at, const ParticipantView& participant, const std::optional<Identity>& identity) {
+void Participants::update(int at,
+                          const QString& key,
+                          const ParticipantView& participant,
+                          const std::optional<Identity>& identity) {
     Entry& entry = m_entries[at];
     const ParticipantView& previous = entry.view;
     if (participant.self) {
@@ -203,9 +203,10 @@ void Participants::update(int at, const ParticipantView& participant, const std:
         LOG_INFO() << "call.stream_watch state=" << (call::watched(participant.stream) ? "watching" : "stopped");
     }
     const Entry before = entry;
-    if (before.view.key != participant.key) {
-        m_rowByKey.erase(before.view.key);
-        m_rowByKey[participant.key] = at;
+    if (before.key != key) {
+        m_rowByKey.remove(before.key);
+        m_rowByKey[key] = at;
+        entry.key = key;
     }
     entry.view = participant;
     if (identity) {
@@ -215,7 +216,7 @@ void Participants::update(int at, const ParticipantView& participant, const std:
         entry.displayNameFont = identity->displayNameFont;
         entry.displayNameColor = identity->displayNameColor;
     }
-    entry.speaking = m_speaking.contains(QString::fromStdString(participant.key));
+    entry.speaking = m_speaking.contains(key);
     report(at, before);
 }
 
@@ -224,9 +225,9 @@ void Participants::remove(const QString& key) {
     if (row < 0)
         return;
     beginRemoveRows(QModelIndex(), row, row);
-    m_rowByKey.erase(m_entries.at(row).view.key);
+    m_rowByKey.remove(key);
     m_entries.removeAt(row);
-    for (int i = row; i < m_entries.size(); ++i) m_rowByKey[m_entries.at(i).view.key] = i;
+    for (int i = row; i < m_entries.size(); ++i) m_rowByKey[m_entries.at(i).key] = i;
     endRemoveRows();
     refreshViewerIdentity(key);
 }
@@ -254,7 +255,7 @@ void Participants::setSpeaking(const QSet<QString>& keys) {
     m_speaking = keys;
     for (int i = 0; i < m_entries.size(); ++i) {
         Entry& entry = m_entries[i];
-        const bool speaking = keys.contains(QString::fromStdString(entry.view.key));
+        const bool speaking = keys.contains(entry.key);
         if (entry.speaking == speaking)
             continue;
         entry.speaking = speaking;
@@ -264,26 +265,18 @@ void Participants::setSpeaking(const QSet<QString>& keys) {
 }
 
 void Participants::report(int at, const Entry& before) {
-    const Entry& entry = m_entries.at(at);
+    Entry& entry = m_entries[at];
+    entry.refreshStrings(&before);
     const ParticipantView& prev = before.view;
     const ParticipantView& curr = entry.view;
 
     QList<int> roles;
-    const bool keyChanged = prev.key != curr.key;
-    if (keyChanged)
+    if (before.key != entry.key)
         roles.append(KeyRole);
     if (before.avatarUrl != entry.avatarUrl)
         roles.append(AvatarUrlRole);
-    if (before.displayName != entry.displayName || prev.user.username.value != curr.user.username.value || keyChanged) {
-        const auto prevLabel = user_models::label(before.displayName,
-                                                  QString::fromStdString(prev.user.username.value),
-                                                  QString::fromStdString(prev.key));
-        const auto currLabel = user_models::label(entry.displayName,
-                                                  QString::fromStdString(curr.user.username.value),
-                                                  QString::fromStdString(curr.key));
-        if (prevLabel != currLabel)
-            roles.append(LabelRole);
-    }
+    if (before.label != entry.label)
+        roles.append(LabelRole);
     if (VoiceMode::fromCore(prev.voice) != VoiceMode::fromCore(curr.voice))
         roles.append(VoiceRole);
     if (call::streaming(prev.stream) != call::streaming(curr.stream))
@@ -299,8 +292,7 @@ void Participants::report(int at, const Entry& before) {
     if (prev.self != curr.self)
         roles.append(IsYouRole);
 
-    const bool cameraSinkChanged =
-        prev.camera != curr.camera || (curr.camera && (prev.self != curr.self || (!curr.self && keyChanged)));
+    const bool cameraSinkChanged = before.sinkId != entry.sinkId;
     if (cameraSinkChanged)
         roles.append(SinkIdRole);
     if (prev.screen_paused != curr.screen_paused)
@@ -322,42 +314,36 @@ void Participants::report(int at, const Entry& before) {
     if (before.displayNameColor != entry.displayNameColor)
         roles.append(DisplayNameColorRole);
 
-    if (!cameraSinkChanged) {
-        const std::string_view prevStreamSink =
-            (prev.self || prevWatched) ? std::string_view(prev.key) : std::string_view{};
-        const std::string_view currStreamSink =
-            (curr.self || currWatched) ? std::string_view(curr.key) : std::string_view{};
-        if (prevStreamSink != currStreamSink)
-            roles.append(SinkIdRole);
-    }
+    if (!cameraSinkChanged && before.streamSinkId != entry.streamSinkId)
+        roles.append(SinkIdRole);
 
     if (roles.isEmpty())
         return;
 
+    const QString key = entry.key;
     const QModelIndex idx = index(at);
     emit dataChanged(idx, idx, roles);
     if (roles.contains(LabelRole) || roles.contains(AvatarUrlRole) || roles.contains(IsYouRole))
-        refreshViewerIdentity(QString::fromStdString(curr.key));
+        refreshViewerIdentity(key);
 }
 
 QVariantList Participants::viewerEntries(const Entry& entry) const {
     QVariantList result;
-    for (const auto& key : entry.view.viewers) {
-        const QString viewerKey = QString::fromStdString(key);
-        const int at = indexOfKey(key);
+    result.reserve(entry.viewerKeys.size());
+    for (const auto& viewerKey : entry.viewerKeys) {
+        const int at = indexOf(viewerKey);
         const Entry* viewer = at >= 0 ? &m_entries.at(at) : nullptr;
-        result.append(QVariantMap{{"key", viewerKey},
-                                  {"label", viewer ? value(*viewer, LabelRole) : QVariant(viewerKey)},
-                                  {"avatarUrl", viewer ? viewer->avatarUrl : QString()},
-                                  {"isYou", viewer && viewer->view.self}});
+        result.append(QVariantMap{{QStringLiteral("key"), viewerKey},
+                                  {QStringLiteral("label"), viewer ? viewer->label : viewerKey},
+                                  {QStringLiteral("avatarUrl"), viewer ? viewer->avatarUrl : QString()},
+                                  {QStringLiteral("isYou"), viewer && viewer->view.self}});
     }
     return result;
 }
 
 void Participants::refreshViewerIdentity(const QString& key) {
-    const auto wanted = key.toStdString();
     for (int at = 0; at < m_entries.size(); ++at) {
-        if (std::ranges::find(m_entries.at(at).view.viewers, wanted) != m_entries.at(at).view.viewers.end())
+        if (m_entries.at(at).viewerKeys.contains(key))
             emit dataChanged(index(at), index(at), {ViewersRole});
     }
 }

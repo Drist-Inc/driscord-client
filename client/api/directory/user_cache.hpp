@@ -43,6 +43,7 @@ namespace driscord::directory {
         void replace_presence(const std::vector<handlers::UserPresence>& presence, bool available = true);
         void clear_presence();
         [[nodiscard]] Activity activity(handlers::UserId user_id) const;
+        void update_room_activity(const handlers::PresenceRoom& room);
         void replace_activity(const std::map<handlers::ChannelId, handlers::PresenceRoom>& rooms);
 
         void end();
@@ -56,6 +57,9 @@ namespace driscord::directory {
             Ended,
         };
         void ask();
+        using Activities = std::map<handlers::UserId, Activity>;
+        void add_room(handlers::ChannelId channel, const handlers::PresenceRoom& room, Activities& before);
+        void notify_activity(Activities& before);
 
         handlers::RestApi api_;
         const Changed changed_;
@@ -65,7 +69,8 @@ namespace driscord::directory {
         std::map<handlers::UserId, handlers::User> users_;
         std::set<handlers::UserId> restored_;
         std::map<handlers::UserId, handlers::UserStatus> statuses_;
-        std::map<handlers::UserId, Activity> activities_;
+        std::map<handlers::UserId, std::vector<Activity>> activities_;
+        std::map<handlers::ChannelId, std::vector<handlers::UserId>> room_users_;
         std::set<handlers::UserId> wanted_;
         std::set<handlers::UserId> asking_;
     };

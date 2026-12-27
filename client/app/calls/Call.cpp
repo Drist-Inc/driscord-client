@@ -153,7 +153,6 @@ Call::Call(CallBackend* backend,
                                   : directory->channelName(spaceChannelId.value > 0 ? spaceChannelId : channelId))
     , m_participants(new Participants(this))
     , m_tiles(new Tiles(m_participants, this))
-    , m_stats(statsOf({}))
     , m_permissions({
           .refresh = [this] { m_directory->core().refresh_permissions(m_serverId); },
           .leave = [this] { leave(); },
@@ -500,10 +499,10 @@ void Call::setState(State state, double roomStartedAtMs) {
 void Call::onStats(call::CallId call, call::CallStatsSnapshot stats) {
     if (call != m_id || m_state == State::Ended)
         return;
-    auto shown = statsOf(stats);
-    if (shown == m_stats)
+    if (stats == m_statsSnapshot)
         return;
-    m_stats = std::move(shown);
+    m_statsSnapshot = std::move(stats);
+    m_stats.clear();
     emit statsChanged();
 }
 
@@ -729,7 +728,11 @@ Participants* Call::participants() const { return m_participants; }
 
 Tiles* Call::tiles() const { return m_tiles; }
 
-QVariantMap Call::stats() const { return m_stats; }
+QVariantMap Call::stats() const {
+    if (m_stats.isEmpty())
+        m_stats = statsOf(m_statsSnapshot);
+    return m_stats;
+}
 
 QString Call::focusKey() const { return m_focusKey; }
 

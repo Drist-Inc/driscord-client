@@ -216,6 +216,8 @@ QVariant Tiles::data(const QModelIndex& index, int role) const {
     const Tile& tile = m_tiles.at(index.row());
     if (role == Participants::KindRole)
         return QVariant::fromValue(QmlTileKind::fromCore(tile.kind));
+    if (role == Participants::KeyRole)
+        return tile.key;
     const int row = m_participants->indexOf(tile.key);
     if (row < 0)
         return {};

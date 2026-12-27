@@ -66,7 +66,7 @@ private:
         handlers::UserStatus status = handlers::UserStatus::Unknown;
         int channelId = -1;
         QString channelName;
-        bool inVoice = false;
+        driscord::directory::UserCache::Activity activity;
         std::vector<handlers::RoleId> roleIds;
         QString displayNameFolded;
         QString sectionKey;

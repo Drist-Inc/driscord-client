@@ -206,53 +206,86 @@ namespace driscord::directory {
 
     UserCache::Activity UserCache::activity(handlers::UserId user_id) const {
         const auto it = activities_.find(user_id);
-        return it == activities_.end() ? Activity{} : it->second;
+        Activity result;
+        if (it == activities_.end())
+            return result;
+        // A move can temporarily leave peers in both rooms. Match the ordered snapshot.
+        for (const auto& peer : it->second) {
+            if (!result.voice_channel || peer.voice_channel < result.voice_channel)
+                result.voice_channel = peer.voice_channel;
+            result.streaming |= peer.streaming;
+            result.watching |= peer.watching;
+        }
+        return result;
+    }
+
+    void UserCache::add_room(handlers::ChannelId channel, const handlers::PresenceRoom& room, Activities& before) {
+        auto& users = room_users_[channel];
+        users.reserve(room.peers.size());
+        for (const auto& peer : room.peers) {
+            if (!peer.user.id)
+                continue;
+            const auto id = *peer.user.id;
+            if (const auto [it, added] = before.try_emplace(id); added)
+                it->second = activity(id);
+            users.push_back(id);
+            activities_[id].push_back({
+                .voice_channel = channel,
+                .streaming =
+                    std::ranges::find(peer.publishing, handlers::ConnectionId::Screen) != peer.publishing.end(),
+                .watching = peer.watching.value_or(false),
+            });
+        }
+        if (users.empty())
+            room_users_.erase(channel);
+    }
+
+    void UserCache::notify_activity(Activities& before) {
+        std::erase_if(before, [this](const auto& entry) { return entry.second == activity(entry.first); });
+        if (changed_) {
+            for (const auto& [id, previous] : before) changed_(id);
+        }
+    }
+
+    void UserCache::update_room_activity(const handlers::PresenceRoom& room) {
+        if (state_ == State::Ended)
+            return;
+        Activities before;
+        const auto channel = room.channel_id;
+        if (auto held = room_users_.find(channel); held != room_users_.end()) {
+            for (const auto id : held->second) {
+                if (!before.try_emplace(id, activity(id)).second)
+                    continue;
+                std::erase_if(activities_.at(id),
+                              [channel](const Activity& entry) { return entry.voice_channel == channel; });
+            }
+            held->second.clear();
+        }
+        add_room(channel, room, before);
+        for (const auto& [id, previous] : before) {
+            if (activities_.at(id).empty())
+                activities_.erase(id);
+        }
+        notify_activity(before);
     }
 
     void UserCache::replace_activity(const std::map<handlers::ChannelId, handlers::PresenceRoom>& rooms) {
-        if (state_ == State::Ended) {
+        if (state_ == State::Ended)
             return;
-        }
-        std::map<handlers::UserId, Activity> next;
-        for (const auto& [channel, room] : rooms) {
-            for (const auto& peer : room.peers) {
-                if (!peer.user.id) {
-                    continue;
-                }
-                auto& active = next[*peer.user.id];
-                if (!active.voice_channel) {
-                    active.voice_channel = channel;
-                }
-                active.streaming =
-                    active.streaming ||
-                    std::ranges::find(peer.publishing, handlers::ConnectionId::Screen) != peer.publishing.end();
-                active.watching = active.watching || peer.watching.value_or(false);
-            }
-        }
-        std::set<handlers::UserId> changed;
-        for (const auto& [id, previous] : activities_) {
-            const auto it = next.find(id);
-            if (it == next.end() || it->second != previous) {
-                changed.insert(id);
-            }
-        }
-        for (const auto& [id, current] : next) {
-            if (activity(id) != current) {
-                changed.insert(id);
-            }
-        }
-        activities_ = std::move(next);
-        if (changed_) {
-            for (const auto id : changed) {
-                changed_(id);
-            }
-        }
+        Activities before;
+        for (const auto& [id, peers] : activities_) before.emplace(id, activity(id));
+        activities_.clear();
+        room_users_.clear();
+        for (const auto& [channel, room] : rooms) add_room(channel, room, before);
+        notify_activity(before);
     }
 
     void UserCache::end() {
         state_ = State::Ended;
         wanted_.clear();
         asking_.clear();
+        activities_.clear();
+        room_users_.clear();
     }
 
     bool UserCache::ended() const noexcept { return state_ == State::Ended; }

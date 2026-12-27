@@ -1,13 +1,13 @@
 #pragma once
 #include "call/room_events.hpp"
 #include <QAbstractListModel>
+#include <QHash>
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QtQml/qqmlregistration.h>
 #include <optional>
-#include <string>
-#include <unordered_map>
 
 class Participants : public QAbstractListModel {
     Q_OBJECT
@@ -76,26 +76,35 @@ private:
 
     struct Entry {
         driscord::call::ParticipantView view{};
+        QString key;
+        QString peerId{};
+        QString label{};
+        QString sinkId{};
+        QString streamSinkId{};
+        QStringList viewerKeys{};
         QString displayName{};
         QString avatarUrl{};
         QString displayNameStyle{};
         QString displayNameFont{};
         QString displayNameColor{};
         bool speaking = false;
+
+        void refreshStrings(const Entry* before = nullptr);
     };
 
-    static QVariant value(const Entry& entry, int role);
-
-    int indexOfKey(const std::string& key) const;
     int selfIndex() const;
     void upsert(const driscord::call::ParticipantView& participant, const std::optional<Identity>& identity);
-    void insert(int at, const driscord::call::ParticipantView& participant, const Identity& identity);
-    void update(int at, const driscord::call::ParticipantView& participant, const std::optional<Identity>& identity);
+    void
+    insert(int at, const QString& key, const driscord::call::ParticipantView& participant, const Identity& identity);
+    void update(int at,
+                const QString& key,
+                const driscord::call::ParticipantView& participant,
+                const std::optional<Identity>& identity);
     void report(int at, const Entry& before);
     QVariantList viewerEntries(const Entry& entry) const;
     void refreshViewerIdentity(const QString& key);
 
     QList<Entry> m_entries;
-    std::unordered_map<std::string, int> m_rowByKey;
+    QHash<QString, int> m_rowByKey;
     QSet<QString> m_speaking;
 };

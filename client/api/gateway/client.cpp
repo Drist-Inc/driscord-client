@@ -465,9 +465,9 @@ namespace driscord::gateway {
                 }
             },
             [this](const handlers::PresenceFrame& presence) {
-                offer_rooms({presence.room});
+                for (const auto& peer : presence.room.peers) users_.offer(peer.user);
                 rooms_.update(presence.room);
-                users_.replace_activity(rooms_.rooms());
+                users_.update_room_activity(presence.room);
             },
             [this](const handlers::UserPresenceFrame& presence) {
                 users_.presence({.user_id = presence.user_id, .status = presence.status});

@@ -4,6 +4,7 @@
 #include "data/UserDirectory.h"
 #include "utils/log.hpp"
 
+#include <QAnyStringView>
 #include <QCoreApplication>
 #include <QHash>
 #include <QTimer>
@@ -20,13 +21,24 @@ namespace {
         return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
     }
 
-    QVariantMap serverActivity(const std::optional<driscord::presence::MemberPresence>& presence) {
-        const auto& publishing = presence ? presence->peer.publishing : std::vector<handlers::ConnectionId>{};
+    using Activity = driscord::directory::UserCache::Activity;
+
+    Activity serverActivity(const std::optional<driscord::presence::MemberPresence>& presence) {
+        if (!presence)
+            return {};
+        const auto& peer = presence->peer;
+        return {.voice_channel = presence->channel_id,
+                .streaming =
+                    std::ranges::find(peer.publishing, handlers::ConnectionId::Screen) != peer.publishing.end(),
+                .watching = peer.watching.value_or(false)};
+    }
+
+    QVariantMap activityRecord(const Activity& activity) {
         return {
-            {QStringLiteral("voiceChannelId"), presence ? static_cast<int>(presence->channel_id.value) : 0},
-            {QStringLiteral("streaming"),
-             std::ranges::find(publishing, handlers::ConnectionId::Screen) != publishing.end()},
-            {QStringLiteral("watching"), presence && presence->peer.watching.value_or(false)},
+            {QStringLiteral("voiceChannelId"),
+             activity.voice_channel ? static_cast<int>(activity.voice_channel->value) : 0},
+            {QStringLiteral("streaming"), activity.streaming},
+            {QStringLiteral("watching"), activity.watching},
         };
     }
 } // namespace
@@ -252,7 +264,7 @@ QVariantMap DirectoryMembers::memberProfile(const Core& core, int userId) const 
             peerKey = text(presence->peer.id.value);
             inCurrentCall = presence->local;
         }
-        record.insert(QStringLiteral("activity"), serverActivity(presence));
+        record.insert(QStringLiteral("activity"), activityRecord(serverActivity(presence)));
     }
     record.insert(QStringLiteral("inVoice"), inVoice);
     record.insert(QStringLiteral("channelId"), channelId);
@@ -317,7 +329,8 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         return;
     }
 
-    const auto& docRoles = document->roles ? *document->roles : std::vector<handlers::ServerRole>{};
+    const std::vector<handlers::ServerRole> noRoles;
+    const auto& docRoles = document->roles ? *document->roles : noRoles;
     if (m_cachedServerId != document->id || m_cachedServerRoles != docRoles) {
         m_memberCache.clear();
         m_cachedServerId = document->id;
@@ -351,52 +364,49 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         m_cachedLabelOffline = labelOffline;
     }
 
+    const auto& userCache = std::as_const(*m_userDirectory).cache();
+    const std::vector<handlers::RoleId> noRoleIds;
     for (const auto& member : roster) {
         if (!member.user.id)
             continue;
         const auto id = *member.user.id;
         m_memberIds.insert(id.value);
-        const auto* cachedUser = m_userDirectory->cache().find(id);
+        const auto* cachedUser = userCache.find(id);
         const auto& profile = cachedUser && cachedUser->id == member.user.id ? *cachedUser : member.user;
-        const auto userStatus = m_userDirectory->cache().status(id);
+        const auto userStatus = userCache.status(id);
         const bool online = userStatus == handlers::UserStatus::Online || userStatus == handlers::UserStatus::Dnd;
         const bool unknown = userStatus == handlers::UserStatus::Unknown;
 
-        int channelId = -1;
-        QString channelName;
-        bool inVoice = false;
-        std::optional<driscord::presence::MemberPresence> presence;
-        if (online || unknown) {
-            presence = m_rooms->member_in_server(id, document->id, voiceChannels);
-            if (presence) {
-                const auto* channel = core.channel(presence->channel_id);
-                inVoice = true;
-                channelId = channel ? static_cast<int>(channel->id.value) : -1;
-                channelName = channel ? text(channel->name) : labelSpaceVoice;
-            }
+        Activity activity;
+        if (online || unknown)
+            activity = serverActivity(m_rooms->member_in_server(id, document->id, voiceChannels));
+        const bool inVoice = activity.voice_channel.has_value();
+        const auto* channel = inVoice ? core.channel(*activity.voice_channel) : nullptr;
+        const int channelId = channel ? static_cast<int>(channel->id.value) : -1;
+        QAnyStringView name;
+        if (inVoice)
+            name = channel ? QAnyStringView(channel->name) : QAnyStringView(labelSpaceVoice);
+
+        const auto& memberRoleIds = member.role_ids ? *member.role_ids : noRoleIds;
+        const auto cachedIt = m_memberCache.constFind(id.value);
+        if (cachedIt != m_memberCache.cend() && cachedIt->status == userStatus && cachedIt->activity == activity &&
+            cachedIt->channelId == channelId && name == cachedIt->channelName && cachedIt->roleIds == memberRoleIds &&
+            cachedIt->profile == profile) {
+            entries.push_back(RosterEntry{
+                .displayNameFolded = cachedIt->displayNameFolded,
+                .sectionKey = cachedIt->sectionKey,
+                .sectionOrder = cachedIt->sectionOrder,
+                .id = id.value,
+                .inVoice = inVoice,
+                .record = cachedIt->record,
+            });
+            continue;
         }
 
-        const auto& memberRoleIds = member.role_ids ? *member.role_ids : std::vector<handlers::RoleId>{};
-        if (!presence) {
-            const auto cachedIt = m_memberCache.constFind(id.value);
-            if (cachedIt != m_memberCache.cend() && cachedIt->status == userStatus && cachedIt->inVoice == inVoice &&
-                cachedIt->channelId == channelId && cachedIt->roleIds == memberRoleIds &&
-                cachedIt->profile == profile) {
-                entries.push_back(RosterEntry{
-                    .displayNameFolded = cachedIt->displayNameFolded,
-                    .sectionKey = cachedIt->sectionKey,
-                    .sectionOrder = cachedIt->sectionOrder,
-                    .id = id.value,
-                    .inVoice = cachedIt->inVoice,
-                    .record = cachedIt->record,
-                });
-                continue;
-            }
-        }
-
+        const QString channelName = name.toString();
         auto record = m_userDirectory->shown(profile);
         if (online || unknown)
-            record.insert(QStringLiteral("activity"), serverActivity(presence));
+            record.insert(QStringLiteral("activity"), activityRecord(activity));
         record.insert(QStringLiteral("isYou"), id == m_userId);
         record.insert(QStringLiteral("inVoice"), inVoice);
         record.insert(QStringLiteral("channelId"), channelId);
@@ -433,23 +443,19 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         record.insert(QStringLiteral("sectionOrder"), sectionOrder);
         auto displayNameFolded = record.value(QStringLiteral("displayName")).toString().toCaseFolded();
 
-        if (!presence) {
-            m_memberCache.insert(id.value,
-                                 MemberCacheEntry{
-                                     .profile = profile,
-                                     .status = userStatus,
-                                     .channelId = channelId,
-                                     .channelName = channelName,
-                                     .inVoice = inVoice,
-                                     .roleIds = memberRoleIds,
-                                     .displayNameFolded = displayNameFolded,
-                                     .sectionKey = sectionKey,
-                                     .sectionOrder = sectionOrder,
-                                     .record = record,
-                                 });
-        } else {
-            m_memberCache.remove(id.value);
-        }
+        m_memberCache.insert(id.value,
+                             MemberCacheEntry{
+                                 .profile = profile,
+                                 .status = userStatus,
+                                 .channelId = channelId,
+                                 .channelName = channelName,
+                                 .activity = activity,
+                                 .roleIds = memberRoleIds,
+                                 .displayNameFolded = displayNameFolded,
+                                 .sectionKey = sectionKey,
+                                 .sectionOrder = sectionOrder,
+                                 .record = record,
+                             });
 
         entries.push_back(RosterEntry{
             .displayNameFolded = std::move(displayNameFolded),

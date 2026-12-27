@@ -45,6 +45,8 @@ namespace {
         QString translate(const char* context, const char* source, const char*, int) const override {
             if (qstrcmp(context, "Directory") == 0 && qstrcmp(source, "Members") == 0)
                 return QStringLiteral("Mitglieder");
+            if (qstrcmp(context, "Directory") == 0 && qstrcmp(source, "Space voice chat") == 0)
+                return QStringLiteral("Sprachchat im Space");
             return {};
         }
     };
@@ -54,7 +56,7 @@ class TestDirectoryMembers final : public QObject {
     Q_OBJECT
 
 private slots:
-    void spaceVoiceBypassesCachedRowsUntilLeave() {
+    void voiceRowsStaySharedUntilTheirActivityOrChannelChanges() {
         Roster roster;
         const auto alice = user(2, "alice");
         roster.show({alice});
@@ -71,11 +73,50 @@ private slots:
         QVERIFY(speaking.value("inVoice").toBool());
         QCOMPARE(speaking.value("channelId").toInt(), -1);
         QCOMPARE(speaking.value("channelName").toString(), QStringLiteral("Space voice chat"));
+        ++room.elapsed_ms;
+        roster.rooms.update(room);
+        roster.refresh();
+        QVERIFY(roster.row().isSharedWith(speaking));
+
+        SectionTranslator translator;
+        QVERIFY(QCoreApplication::installTranslator(&translator));
+        roster.refresh();
+        QCOMPARE(roster.row().value("channelName").toString(), QStringLiteral("Sprachchat im Space"));
+        QVERIFY(QCoreApplication::removeTranslator(&translator));
+        roster.refresh();
+        QCOMPARE(roster.row().value("channelName").toString(), QStringLiteral("Space voice chat"));
 
         room.peers.front().publishing = {handlers::ConnectionId::Screen};
         roster.rooms.update(room);
         roster.refresh();
-        QVERIFY(roster.row().value("activity").toMap().value("streaming").toBool());
+        const auto streaming = roster.row();
+        QVERIFY(streaming.value("activity").toMap().value("streaming").toBool());
+        QVERIFY(!streaming.value("activity").toMap().value("watching").toBool());
+        room.peers.front().watching = true;
+        roster.rooms.update(room);
+        roster.refresh();
+        QVERIFY(roster.row().value("activity").toMap().value("watching").toBool());
+
+        room.channel_id = handlers::ChannelId{43};
+        roster.rooms.replace({room});
+        roster.refresh();
+        QCOMPARE(roster.row().value("channelId").toInt(), -1);
+        QCOMPARE(roster.row().value("activity").toMap().value("voiceChannelId").toInt(), 43);
+        auto server =
+            test_support::server(1, "Server", handlers::Role::Member, {test_support::channel(43, "Lobby")}, {alice}, 2);
+        roster.core.received(server);
+        roster.refresh();
+        const auto lobby = roster.row();
+        QCOMPARE(lobby.value("channelId").toInt(), 43);
+        QCOMPARE(lobby.value("channelName").toString(), QStringLiteral("Lobby"));
+        roster.refresh();
+        QVERIFY(roster.row().isSharedWith(lobby));
+        server.channels.front().name = "Studio";
+        ++server.version;
+        roster.core.received(server);
+        roster.refresh();
+        QCOMPARE(roster.row().value("channelName").toString(), QStringLiteral("Studio"));
+
         roster.rooms.replace({});
         roster.refresh();
         QCOMPARE(roster.members.voiceMemberCount(), 0);
