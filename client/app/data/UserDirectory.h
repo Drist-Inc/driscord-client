@@ -1,6 +1,7 @@
 #pragma once
 #include "api/directory/user_cache.hpp"
 #include "api/gen/schemas.hpp"
+#include <QCache>
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
@@ -24,6 +25,7 @@ public:
     UserDirectory(ApiClient* api, const QString& apiBaseUrl, QObject* parent = nullptr);
 
     driscord::directory::UserCache& cache();
+    const driscord::directory::UserCache& cache() const { return m_cache; }
 
     std::optional<QVariantMap> user(handlers::UserId id) const;
     QVariantMap shown(const handlers::User& user) const;
@@ -38,4 +40,5 @@ private:
 
     QString m_apiBaseUrl;
     driscord::directory::UserCache m_cache;
+    mutable QCache<qint64, QVariantMap> m_recentUsers{64};
 };

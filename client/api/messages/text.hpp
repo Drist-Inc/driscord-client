@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace driscord::messages {
 
@@ -23,6 +24,23 @@ namespace driscord::messages {
                                  std::span<const handlers::User> users,
                                  std::span<const handlers::ServerRole> roles = {},
                                  std::span<const handlers::RoleId> self_roles = {});
+    // The source users and roles must outlive the batch.
+    class HtmlMentions {
+    public:
+        HtmlMentions(std::span<const handlers::User> users, std::span<const handlers::ServerRole> roles);
+        [[nodiscard]] std::string to_html(std::string_view text) const;
+
+    private:
+        struct Entry {
+            std::string_view name;
+            const handlers::User* user = nullptr;
+            const handlers::ServerRole* role = nullptr;
+        };
+        std::span<const handlers::ServerRole> roles_;
+        std::vector<Entry> names_;
+        std::size_t longest_ = 0;
+    };
+
     [[nodiscard]] std::string to_html(std::string_view text,
                                       std::span<const handlers::User> users = {},
                                       std::span<const handlers::ServerRole> roles = {});

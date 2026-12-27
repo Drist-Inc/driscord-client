@@ -1,18 +1,28 @@
 #include "data/UserDirectory.h"
 #include "api/ApiClient.h"
-#include "api/directory/users.hpp"
 #include "data/UserModels.h"
 
 UserDirectory::UserDirectory(ApiClient* api, const QString& apiBaseUrl, QObject* parent)
     : QObject(parent)
     , m_apiBaseUrl(apiBaseUrl)
-    , m_cache(handlers::RestApi{*api}, [this](handlers::UserId id) { emit changed(id.value); }) {}
+    , m_cache(handlers::RestApi{*api}, [this](handlers::UserId id) {
+        // Bulk presence updates can change several users before the first notification.
+        m_recentUsers.clear();
+        emit changed(id.value);
+    }) {}
 
 std::optional<QVariantMap> UserDirectory::user(handlers::UserId id) const {
+    if (m_cache.ended())
+        m_recentUsers.clear();
+    if (const auto* record = m_recentUsers.object(id.value))
+        return *record;
     const auto* user = m_cache.find(id);
     if (user == nullptr)
         return std::nullopt;
-    return shown(*user);
+    auto record = shown(*user);
+    if (!m_cache.ended())
+        m_recentUsers.insert(id.value, new QVariantMap(record));
+    return record;
 }
 
 const handlers::User& UserDirectory::current(const handlers::User& user) const {
@@ -82,4 +92,8 @@ UserDirectory::Identity UserDirectory::identity(const handlers::User& user, cons
     };
 }
 
-driscord::directory::UserCache& UserDirectory::cache() { return m_cache; }
+driscord::directory::UserCache& UserDirectory::cache() {
+    // A mutable borrow can end the session without a change notification.
+    m_recentUsers.clear();
+    return m_cache;
+}

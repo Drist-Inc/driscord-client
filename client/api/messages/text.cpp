@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <iterator>
+#include <unordered_map>
 #include <utility>
 
 namespace driscord::messages {
@@ -152,6 +153,10 @@ namespace driscord::messages {
                    std::string_view(".,;:!?)]}").find(text[end]) != std::string_view::npos;
         }
 
+        std::string_view mention_name(const handlers::ServerRole& role) {
+            return role.name == "@everyone" ? std::string_view("everyone") : std::string_view(role.name);
+        }
+
         Mention mention_at(std::string_view text,
                            std::span<const handlers::User> users,
                            std::span<const handlers::ServerRole> roles) {
@@ -185,8 +190,7 @@ namespace driscord::messages {
             for (const auto& role : roles) {
                 if (role.id.value <= 0 || role.name.empty())
                     continue;
-                const std::string_view name =
-                    role.name == "@everyone" ? std::string_view("everyone") : std::string_view(role.name);
+                const auto name = mention_name(role);
                 if (name.empty() || name[0] != firstChar || name.size() + 1 <= longest.size ||
                     !text.starts_with(name) || !mention_end(text, name.size()))
                     continue;
@@ -307,10 +311,9 @@ namespace driscord::messages {
         return plain;
     }
 
-    std::string
-    to_html(std::string_view text, std::span<const handlers::User> users, std::span<const handlers::ServerRole> roles) {
+    static std::string render_html(std::string_view text, const auto& match) {
         std::string html;
-        html.reserve(text.size() + text.size() / 4);
+        html.reserve(text.size() + (text.find('@') == std::string_view::npos ? text.size() / 4 : 56));
         bool link_may_start = true;
         bool mention_may_start = true;
         bool space_is_hard = true;
@@ -331,14 +334,16 @@ namespace driscord::messages {
                 }
             }
             if (mention_may_start) {
-                if (const auto mention = mention_at(text.substr(at), users, roles); mention.size > 0) {
+                if (const auto mention = match(text.substr(at)); mention.size > 0) {
                     if (mention.user) {
-                        html += "<a href=\"user:" + std::to_string(mention.user->id->value) +
-                                "\" style=\"text-decoration:none\">";
+                        html += "<a href=\"user:";
+                        html += std::to_string(mention.user->id->value);
+                        html += "\" style=\"text-decoration:none\">";
                         escape(html, text.substr(at, mention.size));
                     } else {
-                        html += "<a href=\"role:" + std::to_string(mention.role->id.value) +
-                                "\" style=\"text-decoration:none\">@";
+                        html += "<a href=\"role:";
+                        html += std::to_string(mention.role->id.value);
+                        html += "\" style=\"text-decoration:none\">@";
                         escape(html, role_label(*mention.role));
                     }
                     html += "</a>";
@@ -370,6 +375,51 @@ namespace driscord::messages {
             at += c.bytes;
         }
         return html;
+    }
+
+    std::string
+    to_html(std::string_view text, std::span<const handlers::User> users, std::span<const handlers::ServerRole> roles) {
+        return render_html(text, [&](std::string_view rest) { return mention_at(rest, users, roles); });
+    }
+
+    HtmlMentions::HtmlMentions(std::span<const handlers::User> users, std::span<const handlers::ServerRole> roles)
+        : roles_(roles) {
+        names_.reserve(users.size() + roles.size());
+        for (const auto& user : users)
+            if (user.id && !user.username.value.empty())
+                names_.push_back({.name = user.username.value, .user = &user});
+
+        std::unordered_map<std::string_view, handlers::RoleId> unique;
+        for (const auto& role : roles) {
+            const auto [it, inserted] = unique.try_emplace(role.name, role.id);
+            if (!inserted && it->second != role.id)
+                it->second = {};
+        }
+        for (const auto& role : roles)
+            if (role.id.value > 0 && !role.name.empty() && unique.at(role.name) == role.id)
+                names_.push_back({.name = mention_name(role), .role = &role});
+
+        // Equal names keep the first user ahead of roles, as in mention_at.
+        std::ranges::stable_sort(names_, {}, &Entry::name);
+        for (const auto& entry : names_) longest_ = std::max(longest_, entry.name.size());
+    }
+
+    std::string HtmlMentions::to_html(std::string_view text) const {
+        return render_html(text, [this](std::string_view rest) -> Mention {
+            if (!rest.starts_with('@'))
+                return mention_at(rest, {}, roles_);
+            rest.remove_prefix(1);
+            // Names can contain spaces and punctuation. Try the longest valid boundary first.
+            for (auto end = std::min(longest_, rest.size()); end > 0; --end) {
+                if (!mention_end(rest, end))
+                    continue;
+                const auto name = rest.substr(0, end);
+                const auto it = std::ranges::lower_bound(names_, name, {}, &Entry::name);
+                if (it != names_.end() && it->name == name)
+                    return {.user = it->user, .role = it->role, .size = end + 1};
+            }
+            return {};
+        });
     }
 
     std::string_view emoji_graphic(std::string_view emoji) {

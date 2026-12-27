@@ -419,6 +419,76 @@ private slots:
         QCOMPARE(model->get(13000).value("text").toString(), QStringLiteral("edited"));
     }
 
+    void coldProjectionRechecksAuthorsMentionsAndAttachments() {
+        Timeline t;
+        t.load(3, 1);
+        auto first = t.core.messages().front();
+        first.content = "hello @ada";
+        auto second = t.core.messages()[1];
+        second.content = "again @ada";
+        t.core.received(first);
+        t.core.received(second);
+        t.view.refresh(t.core);
+        auto* model = t.view.model();
+        const auto before = model->get(0);
+        const auto roles = model->roleNames();
+        QCOMPARE(before.size(), roles.size());
+        for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+            QCOMPARE(model->data(model->index(0), it.key()), before.value(QString::fromUtf8(it.value())));
+
+        QSignalSpy changes(model, &QAbstractItemModel::dataChanged);
+        t.lookups = 0;
+        t.view.clearCache();
+        t.view.refresh(t.core);
+        QCOMPARE(t.lookups, 3);
+        QCOMPARE(model->get(0), before);
+        QCOMPARE(changes.size(), 0);
+
+        t.mentions.push_back(user(8, "ada"));
+        first.attachments.front().filename = "updated.txt";
+        t.core.received(first);
+        t.view.clearCache();
+        t.view.refresh(t.core);
+        for (int row = 0; row < 2; ++row)
+            QVERIFY(model->get(row).value("html").toString().contains(QStringLiteral("href=\"user:8\"")));
+        QCOMPARE(attachmentOf(model, first.id.value, 1).value("name").toString(), QStringLiteral("updated.txt"));
+    }
+
+    void repeatedAuthorLookupsFollowProfileAndPresenceUpdates() {
+        Chat h;
+        UserDirectory directory(&h.api, QString());
+        auto& cache = directory.cache();
+        const handlers::UserId id{7};
+        cache.offer(user(7, "ada"));
+        const auto first = directory.user(id);
+        QVERIFY(first);
+        QVERIFY(first->isSharedWith(directory.user(id).value()));
+        cache.offer(user(7, "ada", 2, "Ada"));
+        QCOMPARE(directory.user(id)->value("displayName").toString(), QStringLiteral("Ada"));
+        cache.replace_presence({{.user_id = id, .status = handlers::UserStatus::Dnd}});
+        QCOMPARE(directory.user(id)->value("status").toString(), QStringLiteral("dnd"));
+        cache.end();
+        const auto ended = directory.user(id);
+        QVERIFY(ended);
+        QVERIFY(!ended->isSharedWith(directory.user(id).value()));
+    }
+
+    void indexedMentionsMatchSingleMessageFormatting() {
+        const std::vector users{user(7, "anna"), user(8, "anna smith"), user(9, "кот"), user(10, "anna")};
+        const std::vector roles{
+            handlers::ServerRole{.id = handlers::RoleId{1}, .name = "anna smith"},
+            handlers::ServerRole{.id = handlers::RoleId{2}, .name = "anna smith support"},
+            handlers::ServerRole{.id = handlers::RoleId{3}, .name = "duplicate"},
+            handlers::ServerRole{.id = handlers::RoleId{4}, .name = "duplicate"},
+            handlers::ServerRole{.id = handlers::RoleId{5}, .name = "@everyone", .is_everyone = true},
+        };
+        const driscord::messages::HtmlMentions index(users, roles);
+        for (const auto* body : {"@anna smith, @anna smith support. (@кот)! @anna",
+                                 "@duplicate <@&3> <@&04> @everyone",
+                                 "@annabelle mail@anna https://example.test/@anna <b>& @unknown"})
+            QCOMPARE(index.to_html(body), driscord::messages::to_html(body, users, roles));
+    }
+
     void mentionOutsideProjectionWindowRefreshesOnRename() {
         Timeline t;
         t.load(12801);

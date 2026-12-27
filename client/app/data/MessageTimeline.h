@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QLocale>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -54,9 +55,9 @@ public:
     void refresh(const Core& core);
     void refreshAttachment(const Core& core, handlers::AttachmentId attachment);
 
-    QVariantList attachments(const Core& core, const handlers::Message& message) const;
+    QVariantList
+    attachments(const Core& core, const handlers::Message& message, const QVariantList& previous = {}) const;
     QVariantList reactions(const handlers::Message& message) const;
-    QVariantMap replyRecord(const handlers::Message& message, bool channel) const;
     QVariantMap previewFields(const std::optional<handlers::MessagePreview>& preview) const;
     QVariantList summaries(const std::vector<handlers::Message>& messages) const;
     QVariantMap threadRoot(const Core& core) const;
@@ -69,6 +70,9 @@ public:
     static QString systemPhrase(handlers::MessageKind kind, handlers::MessageId message, bool group = false);
 
 private:
+    struct Reply;
+    Reply replyRecord(const handlers::Message& message, bool channel) const;
+
     struct Projection {
         handlers::Message source;
         QVariantMap row;
@@ -97,6 +101,7 @@ private:
     QSet<qint64> m_lastUnreadThreads;
     QDate m_projectionDay;
     QByteArray m_projectionZone;
+    QLocale m_projectionLocale;
     bool m_uncachedMentions = false;
     bool m_projecting = false;
     bool m_dirty = false;

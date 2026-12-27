@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <optional>
 #include <utility>
 
@@ -34,6 +35,23 @@ namespace {
     }
 
     QString text(const std::string& value) { return QString::fromStdString(value); }
+
+    // Fields in QMap order let a reprojection reuse the model's snapshot in one pass.
+    QVariantMap projectRecord(const QVariantMap& previous, std::initializer_list<std::pair<QString, QVariant>> fields) {
+        if (previous.size() == static_cast<qsizetype>(fields.size())) {
+            auto it = previous.cbegin();
+            for (const auto& [key, value] : fields) {
+                if (it.key() != key || it.value() != value)
+                    break;
+                ++it;
+            }
+            if (it == previous.cend())
+                return previous;
+        }
+        QVariantMap record;
+        for (const auto& [key, value] : fields) record.insert(record.cend(), key, value);
+        return record;
+    }
 
     QString kindText(gifs::LinkedKind kind) {
         switch (kind) {
@@ -207,11 +225,9 @@ namespace {
         return QDateTime::fromString(text(stamp), Qt::ISODateWithMs).toLocalTime();
     }
 
-    QString timeText(const QDateTime& time, QDate today) {
+    QString timeText(const QDateTime& time, QDate today, const QLocale& locale, const QString& clock) {
         if (!time.isValid())
             return {};
-        const QLocale locale;
-        const QString clock = locale.toString(time.time(), QLocale::ShortFormat);
         if (time.date() == today)
             return trMsg("Today at %1").arg(clock);
         if (time.date() == today.addDays(-1))
@@ -219,7 +235,9 @@ namespace {
         return locale.toString(time, QLocale::ShortFormat);
     }
 
-    QString dayText(QDate day) { return day.isValid() ? QLocale().toString(day, trMsg("MMMM d, yyyy")) : QString(); }
+    QString dayText(QDate day, const QLocale& locale) {
+        return day.isValid() ? locale.toString(day, trMsg("MMMM d, yyyy")) : QString();
+    }
 
 } // namespace
 
@@ -454,25 +472,29 @@ QString MessageTimeline::systemText(const handlers::Message& message, const QStr
                              rich && message.actor_id ? userLink(*message.actor_id, actorName) : actorName);
 }
 
-QVariantList MessageTimeline::attachments(const Core& core, const handlers::Message& message) const {
+QVariantList
+MessageTimeline::attachments(const Core& core, const handlers::Message& message, const QVariantList& previous) const {
     QVariantList records;
+    records.reserve(static_cast<qsizetype>(message.attachments.size()));
     for (const auto& attachment : message.attachments) {
         const auto progress = core.progress(attachment.id, false);
-        records.append(QVariantMap{
-            {"id", static_cast<qlonglong>(attachment.id.value)},
-            {"kind", attachmentKindText(attachment.kind)},
-            {"name", text(attachment.filename)},
-            {"sizeText", sizeText(attachment.size)},
-            {"bytes", static_cast<qlonglong>(attachment.size)},
-            {"width", static_cast<int>(attachment.width.value_or(0))},
-            {"height", static_cast<int>(attachment.height.value_or(0))},
-            {"title", attachment.title ? text(*attachment.title) : QString()},
-            {"artist", attachment.artist ? text(*attachment.artist) : QString()},
-            {"preview", handOut(core, attachment.id, true)},
-            {"source", handOut(core, attachment.id, false)},
-            // The UI displays whole percentages. Keep terminal states synchronous.
-            {"progress", progress ? qRound(*progress * 100) / 100.0 : -1.0},
-        });
+        // The UI displays whole percentages. Keep terminal states synchronous.
+        records.append(
+            projectRecord(previous.value(records.size()).toMap(),
+                          {
+                              {QStringLiteral("artist"), attachment.artist ? text(*attachment.artist) : QString()},
+                              {QStringLiteral("bytes"), static_cast<qlonglong>(attachment.size)},
+                              {QStringLiteral("height"), static_cast<int>(attachment.height.value_or(0))},
+                              {QStringLiteral("id"), static_cast<qlonglong>(attachment.id.value)},
+                              {QStringLiteral("kind"), attachmentKindText(attachment.kind)},
+                              {QStringLiteral("name"), text(attachment.filename)},
+                              {QStringLiteral("preview"), handOut(core, attachment.id, true)},
+                              {QStringLiteral("progress"), progress ? qRound(*progress * 100) / 100.0 : -1.0},
+                              {QStringLiteral("sizeText"), sizeText(attachment.size)},
+                              {QStringLiteral("source"), handOut(core, attachment.id, false)},
+                              {QStringLiteral("title"), attachment.title ? text(*attachment.title) : QString()},
+                              {QStringLiteral("width"), static_cast<int>(attachment.width.value_or(0))},
+                          }));
     }
     return records;
 }
@@ -513,45 +535,45 @@ QVariantList MessageTimeline::reactions(const handlers::Message& message) const 
     return records;
 }
 
-QVariantMap MessageTimeline::replyRecord(const handlers::Message& message, bool channel) const {
+struct MessageTimeline::Reply {
+    qlonglong id = -1;
+    int authorId = -1;
+    QString authorName;
+    QString avatar;
+    QString color;
+    QString excerpt;
+    QString attachment;
+    bool deleted = false;
+    QString kind;
+    QString gif;
+};
+
+MessageTimeline::Reply MessageTimeline::replyRecord(const handlers::Message& message, bool channel) const {
     if (!message.reply_to)
-        return {
-            {"replyId", -1LL},
-            {"replyAuthorId", -1},
-            {"replyAuthorName", QString()},
-            {"replyAvatar", QString()},
-            {"replyColor", QString()},
-            {"replyExcerpt", QString()},
-            {"replyAttachment", QString()},
-            {"replyDeleted", false},
-            {"replyKind", QString()},
-            {"replyGif", QString()},
-        };
+        return {};
     const auto& reply = *message.reply_to;
     const bool quoted = reply.quoted.value_or(false);
     const auto author = reply.author_id ? m_lookupUser(*reply.author_id) : QVariantMap{};
     const auto name =
         reply.author_id ? author.value(QStringLiteral("displayName"), trMsg("Unknown user")).toString() : QString();
     return {
-        {"replyId", static_cast<qlonglong>(reply.id.value)},
-        {"replyAuthorId", reply.author_id ? static_cast<int>(reply.author_id->value) : -1},
-        {"replyAuthorName", name},
-        {"replyAvatar", author.value(QStringLiteral("avatarUrl"), QString())},
-        {"replyColor", channel && reply.author_id ? m_roleColors.value(reply.author_id->value) : QString()},
-        {"replyExcerpt",
-         reply.author_id ? quoted ? text(reply.excerpt.value_or(std::string()))
-                                  : excerpt(plainText(reply.excerpt.value_or(std::string())),
-                                            reply.attachment,
-                                            reply.kind,
-                                            reply.id,
-                                            name,
-                                            message.conversation_id.has_value())
-                         : QString()},
-        {"replyAttachment", !quoted && reply.attachment ? attachmentKindText(*reply.attachment) : QString()},
-        {"replyDeleted", !reply.author_id.has_value()},
-        {"replyKind", kindName(reply.kind)},
-        {"replyGif",
-         reply.author_id && !quoted ? linkedStill(reply.excerpt.value_or(std::string()), reply.kind) : QString()},
+        .id = static_cast<qlonglong>(reply.id.value),
+        .authorId = reply.author_id ? static_cast<int>(reply.author_id->value) : -1,
+        .authorName = name,
+        .avatar = author.value(QStringLiteral("avatarUrl")).toString(),
+        .color = channel && reply.author_id ? m_roleColors.value(reply.author_id->value) : QString(),
+        .excerpt = reply.author_id ? quoted ? text(reply.excerpt.value_or(std::string()))
+                                            : excerpt(plainText(reply.excerpt.value_or(std::string())),
+                                                      reply.attachment,
+                                                      reply.kind,
+                                                      reply.id,
+                                                      name,
+                                                      message.conversation_id.has_value())
+                                   : QString(),
+        .attachment = !quoted && reply.attachment ? attachmentKindText(*reply.attachment) : QString(),
+        .deleted = !reply.author_id.has_value(),
+        .kind = kindName(reply.kind),
+        .gif = reply.author_id && !quoted ? linkedStill(reply.excerpt.value_or(std::string()), reply.kind) : QString(),
     };
 }
 
@@ -575,6 +597,8 @@ QVariantMap MessageTimeline::previewFields(const std::optional<handlers::Message
 
 QVariantList MessageTimeline::summaries(const std::vector<handlers::Message>& messages) const {
     QVariantList rows;
+    const QLocale locale;
+    const auto today = QDate::currentDate();
     for (const auto& message : messages) {
         const auto name =
             m_lookupUser(message.author_id)
@@ -582,14 +606,15 @@ QVariantList MessageTimeline::summaries(const std::vector<handlers::Message>& me
                 .toString();
         const auto attachment =
             message.attachments.empty() ? std::nullopt : std::optional(message.attachments.front().kind);
-        rows.append(QVariantMap{{"id", qlonglong(message.id.value)},
-                                {"author", name},
-                                {"text",
-                                 message.kind
-                                     ? systemText(message, name)
-                                     : excerpt(plainText(message.content), attachment, message.kind, message.id, name)},
-                                {"gif", linkedStill(message.content, message.kind)},
-                                {"time", timeText(localTime(message.created_at), QDate::currentDate())}});
+        const auto time = localTime(message.created_at);
+        rows.append(QVariantMap{
+            {"id", qlonglong(message.id.value)},
+            {"author", name},
+            {"text",
+             message.kind ? systemText(message, name)
+                          : excerpt(plainText(message.content), attachment, message.kind, message.id, name)},
+            {"gif", linkedStill(message.content, message.kind)},
+            {"time", timeText(time, today, locale, locale.toString(time.time(), QLocale::ShortFormat))}});
     }
     return rows;
 }
@@ -660,19 +685,28 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         {"floor", 0},
     };
     static const QVariantMap kEmptyLinked = linkedRecord(std::nullopt);
-    if (m_projectionDay != today || m_projectionZone != zone) {
+    if (m_projectionDay != today || m_projectionZone != zone || m_projectionLocale != locale) {
+        m_projectionLocale = locale;
         m_projectionDay = today;
         m_projectionZone = zone;
         m_projections.clear();
     }
     const auto origin = m_origin();
-    std::optional<std::vector<handlers::User>> mentions;
-    const auto getMentions = [&mentions, this]() -> const std::vector<handlers::User>& {
-        if (!mentions)
-            mentions = m_mentionUsers();
-        return *mentions;
-    };
     const auto mentionRoles = m_mentionRoles();
+    std::optional<std::vector<handlers::User>> mentionUsers;
+    std::optional<messages::HtmlMentions> mentions;
+    const auto html = [&](const std::string& content) {
+        if (content.find('@') == std::string::npos)
+            return text(messages::to_html(content));
+        // An incremental refresh usually formats just one message.
+        if (!mentionUsers) {
+            mentionUsers = m_mentionUsers();
+            return text(messages::to_html(content, *mentionUsers, mentionRoles));
+        }
+        if (!mentions)
+            mentions.emplace(*mentionUsers, mentionRoles);
+        return text(mentions->to_html(content));
+    };
 
     std::vector<QDateTime> times;
     times.reserve(totalCount);
@@ -680,6 +714,10 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         const auto& message = messageAt(at);
         if (message.id.value == 0) {
             times.push_back(QDateTime::currentDateTime());
+            continue;
+        }
+        if (at > pendingCount && messageAt(at - 1).created_at == message.created_at) {
+            times.push_back(times.back());
             continue;
         }
         const auto cached = m_projections.constFind(message.id.value);
@@ -711,10 +749,15 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         }
     }
 
+    QDateTime formattedTime;
+    QString clock;
+    QString timestamp;
     QVariantList rows;
     rows.reserve(static_cast<qsizetype>(totalCount));
     m_attachmentRows.clear();
     m_uncachedMentions = false;
+    if (m_projections.isEmpty())
+        m_projections.reserve(static_cast<qsizetype>(std::min(committed.size(), kActiveWindow)));
     for (std::size_t at = 0; at < totalCount; ++at) {
         const auto& message = messageAt(at);
         for (const auto& file : message.attachments) m_attachmentRows.insert(file.id.value, static_cast<int>(at));
@@ -741,7 +784,7 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         if (!pending && projected != m_projections.end() && projected->manage == manage &&
             projected->writable == writable && projected->source == message) {
             auto row = projected->row;
-            const auto day = newDay ? dayText(time.date()) : QString();
+            const auto day = newDay ? dayText(time.date(), locale) : QString();
             const auto roleColor = inChannel ? m_roleColors.value(message.author_id.value) : QString();
             const auto replyColor = inChannel && message.reply_to && message.reply_to->author_id
                                         ? m_roleColors.value(message.reply_to->author_id->value)
@@ -790,10 +833,17 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             continue;
         }
         const auto author = m_lookupUser(message.author_id);
+        const auto previous = m_rows.value(static_cast<qsizetype>(at)).toMap();
+        if (time != formattedTime) {
+            formattedTime = time;
+            clock = time.isValid() ? locale.toString(time.time(), QLocale::ShortFormat) : QString();
+            timestamp = timeText(time, today, locale, clock);
+        }
         // A member who left is often gone from the cache: their name at the time stands in.
-        const auto name =
-            author.value(QStringLiteral("displayName"), message.kind ? text(message.content) : trMsg("Unknown user"))
-                .toString();
+        const auto displayName = author.constFind(QStringLiteral("displayName"));
+        const auto name = displayName != author.cend() ? displayName->toString()
+                          : message.kind               ? text(message.content)
+                                                       : trMsg("Unknown user");
         const bool maybeUrl = !message.kind && message.content.find("://") != std::string::npos;
         // A message that is only a GIF link shows the GIF in place of its text.
         const auto linked = maybeUrl ? gifs::linked(message.content) : std::nullopt;
@@ -809,75 +859,76 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         const auto invite = !maybeUrl || linked || channelLink || message.content.find("/invites/") == std::string::npos
                                 ? std::nullopt
                                 : driscord::directory::Directory::invite_code(message.content, origin);
-        QVariantMap row{
-            {"id", static_cast<qlonglong>(message.id.value)},
-            {"authorId", static_cast<int>(message.author_id.value)},
-            {"displayName", name},
-            {"forwardedAuthor", message.forwarded ? text(message.forwarded->author_name) : QString()},
-            {"avatarUrl", author.value(QStringLiteral("avatarUrl"), QString())},
-            {"avatarFrame", author.value(QStringLiteral("avatarFrame"), QString())},
-            {"displayNameStyle", author.value(QStringLiteral("displayNameStyle"), QString())},
-            {"displayNameFont", author.value(QStringLiteral("displayNameFont"), QString())},
-            {"displayNameColor", author.value(QStringLiteral("displayNameColor"), QString())},
-            {"roleColor", inChannel ? m_roleColors.value(message.author_id.value) : QString()},
-            {"serverTag", author.value(QStringLiteral("serverTag"), QString())},
-            {"serverTagIcon", author.value(QStringLiteral("serverTagIcon"), QString())},
-            {"serverTagColor", author.value(QStringLiteral("serverTagColor"), QString())},
-            {"serverTagServerName", author.value(QStringLiteral("serverTagServerName"), QString())},
-            {"html",
-             message.kind                      ? systemText(message, name, true)
-             : linked || channelLink || invite ? QString()
-             : message.content.find('@') == std::string::npos
-                 ? text(messages::to_html(message.content))
-                 : text(messages::to_html(message.content, getMentions(), mentionRoles))},
-            {"linked", linked ? linkedRecord(linked) : kEmptyLinked},
-            {"channelLink",
-             channelLink || spaceLink
-                 ? QVariantMap{{"serverId", channelLink ? static_cast<int>(channelLink->first.value) : -1},
-                               {"channelId", channelLink ? static_cast<int>(channelLink->second.value) : -1},
-                               {"roomId", spaceLink ? spaceLink->room : 0},
-                               {"floor", spaceLink ? spaceLink->floor : 0}}
-                 : kEmptyChannelLink},
-            {"inviteCode",
-             invite ? QString::fromUtf8(invite->data(), static_cast<qsizetype>(invite->size())) : QString()},
-            {"text",
-             message.kind && (message.conversation_id || message.kind == handlers::MessageKind::Call)
-                 ? systemText(message, name)
-                 : text(message.content)},
-            {"time", timeText(time, today)},
-            {"clockTime", time.isValid() ? locale.toString(time.time(), QLocale::ShortFormat) : QString()},
-            {"day", newDay ? dayText(time.date()) : QString()},
-            {"firstUnread", firstUnread},
-            {"grouped", grouped},
-            {"edited", message.edited_at.has_value()},
-            {"mine", mine},
-            {"pending", pending},
-            {"sendState", sendState(message, m_self)},
-            // Nobody edits a system message; only manage_messages deletes it.
-            {"canEdit", core.can_edit(message)},
-            {"canDelete", writable && !pending && (message.kind ? manage : mine || manage)},
-            {"attachments", message.attachments.empty() ? QVariantList{} : attachments(core, message)},
-            {"kind", kind},
-            {"missedCall", missedCall(message, m_self)},
-            {"reactions", reactions(message)},
-            {"threadRootId", static_cast<qlonglong>(message.thread_root_id ? message.thread_root_id->value : -1)},
-            {"threadReplyCount", static_cast<qlonglong>(message.thread_reply_count.value_or(0))},
-            {"threadUnread", threadUnread},
-        };
-        if (message.reply_to) {
-            row.insert(replyRecord(message, inChannel));
-        } else {
-            row.insert(QStringLiteral("replyId"), -1LL);
-            row.insert(QStringLiteral("replyAuthorId"), -1);
-            row.insert(QStringLiteral("replyAuthorName"), QString());
-            row.insert(QStringLiteral("replyAvatar"), QString());
-            row.insert(QStringLiteral("replyColor"), QString());
-            row.insert(QStringLiteral("replyExcerpt"), QString());
-            row.insert(QStringLiteral("replyAttachment"), QString());
-            row.insert(QStringLiteral("replyDeleted"), false);
-            row.insert(QStringLiteral("replyKind"), QString());
-            row.insert(QStringLiteral("replyGif"), QString());
-        }
+        const auto reply = replyRecord(message, inChannel);
+        auto row = projectRecord(
+            previous,
+            {
+                {QStringLiteral("attachments"),
+                 message.attachments.empty()
+                     ? QVariantList{}
+                     : attachments(core, message, previous.value(QStringLiteral("attachments")).toList())},
+                {QStringLiteral("authorId"), static_cast<int>(message.author_id.value)},
+                {QStringLiteral("avatarFrame"), author.value(QStringLiteral("avatarFrame"), QString())},
+                {QStringLiteral("avatarUrl"), author.value(QStringLiteral("avatarUrl"), QString())},
+                {QStringLiteral("canDelete"), writable && !pending && (message.kind ? manage : mine || manage)},
+                {QStringLiteral("canEdit"), core.can_edit(message)},
+                {QStringLiteral("channelLink"),
+                 channelLink || spaceLink
+                     ? QVariantMap{{"serverId", channelLink ? static_cast<int>(channelLink->first.value) : -1},
+                                   {"channelId", channelLink ? static_cast<int>(channelLink->second.value) : -1},
+                                   {"roomId", spaceLink ? spaceLink->room : 0},
+                                   {"floor", spaceLink ? spaceLink->floor : 0}}
+                     : kEmptyChannelLink},
+                {QStringLiteral("clockTime"), clock},
+                {QStringLiteral("day"), newDay ? dayText(time.date(), locale) : QString()},
+                {QStringLiteral("displayName"), name},
+                {QStringLiteral("displayNameColor"), author.value(QStringLiteral("displayNameColor"), QString())},
+                {QStringLiteral("displayNameFont"), author.value(QStringLiteral("displayNameFont"), QString())},
+                {QStringLiteral("displayNameStyle"), author.value(QStringLiteral("displayNameStyle"), QString())},
+                {QStringLiteral("edited"), message.edited_at.has_value()},
+                {QStringLiteral("firstUnread"), firstUnread},
+                {QStringLiteral("forwardedAuthor"),
+                 message.forwarded ? text(message.forwarded->author_name) : QString()},
+                {QStringLiteral("grouped"), grouped},
+                {QStringLiteral("html"),
+                 message.kind                      ? systemText(message, name, true)
+                 : linked || channelLink || invite ? QString()
+                                                   : html(message.content)},
+                {QStringLiteral("id"), static_cast<qlonglong>(message.id.value)},
+                {QStringLiteral("inviteCode"),
+                 invite ? QString::fromUtf8(invite->data(), static_cast<qsizetype>(invite->size())) : QString()},
+                {QStringLiteral("kind"), kind},
+                {QStringLiteral("linked"), linked ? linkedRecord(linked) : kEmptyLinked},
+                {QStringLiteral("mine"), mine},
+                {QStringLiteral("missedCall"), missedCall(message, m_self)},
+                {QStringLiteral("pending"), pending},
+                {QStringLiteral("reactions"), reactions(message)},
+                {QStringLiteral("replyAttachment"), reply.attachment},
+                {QStringLiteral("replyAuthorId"), reply.authorId},
+                {QStringLiteral("replyAuthorName"), reply.authorName},
+                {QStringLiteral("replyAvatar"), reply.avatar},
+                {QStringLiteral("replyColor"), reply.color},
+                {QStringLiteral("replyDeleted"), reply.deleted},
+                {QStringLiteral("replyExcerpt"), reply.excerpt},
+                {QStringLiteral("replyGif"), reply.gif},
+                {QStringLiteral("replyId"), reply.id},
+                {QStringLiteral("replyKind"), reply.kind},
+                {QStringLiteral("roleColor"), inChannel ? m_roleColors.value(message.author_id.value) : QString()},
+                {QStringLiteral("sendState"), sendState(message, m_self)},
+                {QStringLiteral("serverTag"), author.value(QStringLiteral("serverTag"), QString())},
+                {QStringLiteral("serverTagColor"), author.value(QStringLiteral("serverTagColor"), QString())},
+                {QStringLiteral("serverTagIcon"), author.value(QStringLiteral("serverTagIcon"), QString())},
+                {QStringLiteral("serverTagServerName"), author.value(QStringLiteral("serverTagServerName"), QString())},
+                {QStringLiteral("text"),
+                 message.kind && (message.conversation_id || message.kind == handlers::MessageKind::Call)
+                     ? systemText(message, name)
+                     : text(message.content)},
+                {QStringLiteral("threadReplyCount"), static_cast<qlonglong>(message.thread_reply_count.value_or(0))},
+                {QStringLiteral("threadRootId"),
+                 static_cast<qlonglong>(message.thread_root_id ? message.thread_root_id->value : -1)},
+                {QStringLiteral("threadUnread"), threadUnread},
+                {QStringLiteral("time"), timestamp},
+            });
         if (cacheable) {
             m_projections.insert(message.id.value,
                                  Projection{
