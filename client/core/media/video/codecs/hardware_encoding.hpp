@@ -43,9 +43,14 @@ namespace driscord::media::detail {
         unsigned pending_cleanup = 0;
     };
 
+    class CodecProbeCache;
+
     class HardwareEncoding final : public std::enable_shared_from_this<HardwareEncoding> {
     public:
-        HardwareEncoding(NvencLoader load, bool software_h264, DecodeProbe decode_probe = {});
+        HardwareEncoding(NvencLoader load,
+                         bool software_h264,
+                         DecodeProbe decode_probe = {},
+                         std::shared_ptr<CodecProbeCache> probe_cache = {});
 
         void set_mode(VideoEncodingMode mode);
         [[nodiscard]] VideoEncodingMode mode() const;
@@ -86,6 +91,7 @@ namespace driscord::media::detail {
         const NvencLoader load_;
         const bool software_h264_;
         const DecodeProbe decode_probe_;
+        const std::shared_ptr<CodecProbeCache> probe_cache_;
         std::mutex probe_mutex_;
         utils::DeadlineWorker worker_;
         mutable std::mutex mutex_;

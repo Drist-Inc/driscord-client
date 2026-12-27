@@ -89,6 +89,10 @@ namespace driscord::media {
     inline constexpr auto kHardwareInitDeadline = std::chrono::seconds(3);
     inline constexpr auto kHardwareRetryInterval = std::chrono::seconds(30);
     inline constexpr auto kHardwareFrameDeadline = std::chrono::seconds(1);
+    inline constexpr auto kCodecProbeTimeout = std::chrono::seconds(5);
+    inline constexpr auto kCodecProbeNegativeTtl = std::chrono::minutes(10);
+    inline constexpr size_t kCodecProbeMaxOutputBytes = 256 * 1024;
+    inline constexpr size_t kCodecProbeMaxCacheEntries = 16;
     inline constexpr uint32_t kEncoderRateBitrateHysteresisPercent = 5;
     inline constexpr double kEncoderRateFpsHysteresis = 2.0;
     inline constexpr auto kWgcGpuRetryInterval = std::chrono::seconds(2);

@@ -16,6 +16,7 @@ get_filename_component(_driscord_app_name "${_driscord_bundle}" NAME_WE)
 driscord_require_paths("${_driscord_contents}" "${_driscord_bundle_name}/Contents/"
     "Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
     "Frameworks/Chromium Embedded Framework.framework/Resources/icudtl.dat"
+    MacOS/driscord_codec_probe
     MacOS/proxy/sing-box
     MacOS/proxy/LICENSE
     Resources/CEF-LICENSE.txt)
@@ -27,6 +28,7 @@ endforeach()
 
 # Inspect only our executables: third-party frameworks keep their signed bytes.
 driscord_macho_require_stripped("${CPACK_DRISCORD_OTOOL}" "${_driscord_executable}")
+driscord_macho_require_stripped("${CPACK_DRISCORD_OTOOL}" "${_driscord_contents}/MacOS/driscord_codec_probe")
 foreach(_driscord_suffix IN ITEMS "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)")
     driscord_macho_require_stripped("${CPACK_DRISCORD_OTOOL}"
         "${_driscord_contents}/Frameworks/${_driscord_app_name} Helper${_driscord_suffix}.app/Contents/MacOS/${_driscord_app_name} Helper${_driscord_suffix}")
@@ -127,7 +129,7 @@ list(FILTER _driscord_macho EXCLUDE REGEX "/Versions/A/(Headers|Resources|_CodeS
 file(GLOB_RECURSE _driscord_cef_helpers LIST_DIRECTORIES FALSE
     "${_driscord_contents}/Frameworks/Driscord Helper*.app/Contents/MacOS/*")
 list(APPEND _driscord_macho ${_driscord_cef_helpers})
-list(APPEND _driscord_macho "${_driscord_executable}" "${_driscord_contents}/MacOS/proxy/sing-box")
+list(APPEND _driscord_macho "${_driscord_executable}" "${_driscord_contents}/MacOS/driscord_codec_probe" "${_driscord_contents}/MacOS/proxy/sing-box")
 list(APPEND _driscord_macho
     "${_driscord_contents}/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework")
 foreach(_driscord_suffix IN ITEMS "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)")

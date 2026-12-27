@@ -7,6 +7,7 @@
 #include "media/audio/microphone/test.hpp"
 #include "media/audio/playback/notification_mixer.hpp"
 #include "media/runtime_internal.hpp"
+#include "media/video/codecs/codec_probe_cache.hpp"
 #include "media/video/codecs/factory.hpp"
 #include "soundboard.hpp"
 #if !defined(__ANDROID__)
@@ -507,7 +508,8 @@ namespace driscord::media {
 #else
             hardware_video = std::make_shared<detail::HardwareEncoding>([] { return detail::load_nvenc_api(); },
                                                                         detail::builtin_offers_h264(),
-                                                                        detail::hardware_decode_support);
+                                                                        detail::hardware_decode_support,
+                                                                        std::make_shared<detail::CodecProbeCache>());
 #endif
             hardware_video->set_encoder(std::move(config.video_encoder));
             if (audio == RuntimeAudio::InjectedPlatformPlayout && !set_audio_device(false, kDefaultAudioDeviceId)) {

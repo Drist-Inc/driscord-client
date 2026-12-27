@@ -959,6 +959,12 @@ if(UNIX AND NOT APPLE AND NOT ANDROID AND DRISCORD_ENABLE_PACKAGING)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         COMPONENT Runtime)
 
+    if(TARGET driscord_codec_probe)
+        install(TARGETS driscord_codec_probe
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            COMPONENT Runtime)
+    endif()
+
     install(TARGETS driscord_launcher
         RUNTIME
         DESTINATION .
@@ -1126,6 +1132,12 @@ if(WIN32 AND DRISCORD_ENABLE_PACKAGING)
         RUNTIME DESTINATION .
         COMPONENT Runtime)
 
+    if(TARGET driscord_codec_probe)
+        install(TARGETS driscord_codec_probe
+            RUNTIME DESTINATION .
+            COMPONENT Runtime)
+    endif()
+
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/packaging/qt.conf"
         CONTENT "[Paths]\nPrefix = .\nPlugins = plugins\nQmlImports = qml\nLibraryExecutables = .\nData = .\nTranslations = translations\n"
         NEWLINE_STYLE UNIX)
@@ -1264,6 +1276,10 @@ if(WIN32 AND DRISCORD_ENABLE_PACKAGING)
             "${CMAKE_INSTALL_PREFIX}/qml/*.dll")
         list(APPEND _driscord_pending
             "${CMAKE_INSTALL_PREFIX}/driscord_client.exe")
+        if(EXISTS "${CMAKE_INSTALL_PREFIX}/driscord_codec_probe.exe")
+            list(APPEND _driscord_pending
+                "${CMAKE_INSTALL_PREFIX}/driscord_codec_probe.exe")
+        endif()
         set(_driscord_shipped "")
         file(GLOB _driscord_root_binaries LIST_DIRECTORIES FALSE
             "${CMAKE_INSTALL_PREFIX}/*.dll")
@@ -1340,6 +1356,16 @@ if(APPLE AND DRISCORD_ENABLE_PACKAGING)
     install(TARGETS driscord_client
         RUNTIME DESTINATION "${_driscord_app}/MacOS"
         COMPONENT Runtime)
+
+    if(TARGET driscord_codec_probe)
+        set_target_properties(driscord_codec_probe PROPERTIES
+            MACOSX_BUNDLE FALSE
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "@executable_path/../Frameworks")
+        install(TARGETS driscord_codec_probe
+            RUNTIME DESTINATION "${_driscord_app}/MacOS"
+            COMPONENT Runtime)
+    endif()
 
     configure_file(packaging/macos/Info.plist.in
         "${CMAKE_CURRENT_BINARY_DIR}/packaging/Info.plist" @ONLY)
@@ -1448,6 +1474,9 @@ set(DRISCORD_BUNDLE \"\${CMAKE_INSTALL_PREFIX}/${DRISCORD_CLIENT_MAC_BUNDLE}\")"
 endif()
 
 if(NOT ANDROID)
+    if(TARGET driscord_codec_probe)
+        add_dependencies(driscord_client driscord_codec_probe)
+    endif()
     include("${CMAKE_SOURCE_DIR}/cmake/deps/ProxyEngine.cmake")
     driscord_stage_proxy_engine(driscord_client)
 endif()

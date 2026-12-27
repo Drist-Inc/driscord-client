@@ -14,6 +14,7 @@ driscord_run_checked(_driscord_runtime "Verify Linux runtime"
 driscord_require_paths("${_driscord_package_root}" ""
     driscord
     AppRun
+    bin/driscord_codec_probe
     bin/proxy/sing-box
     bin/proxy/LICENSE
     driscord.desktop

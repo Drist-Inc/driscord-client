@@ -1,5 +1,6 @@
 #include "media/video/codecs/hardware_encoding.hpp"
 #include "media/media_config.hpp"
+#include "media/video/codecs/codec_probe_cache.hpp"
 #include "media/video/codecs/device_discovery.hpp"
 #include "media/video/codecs/factory.hpp"
 #include "rtc_base/logging.h"
@@ -29,12 +30,37 @@ namespace driscord::media::detail {
             LOG_ERROR() << "Hardware video encoding: invalid backend " << static_cast<int>(backend);
             return VideoEncodingMode::Software;
         }
+        std::vector<VideoEncoderInfo>
+        discover_encoders_with_cache(const NvencLoader& load,
+                                     bool software_h264,
+                                     int64_t adapter_luid,
+                                     const std::shared_ptr<CodecProbeCache>& probe_cache) {
+            if (probe_cache) {
+                auto probed = probe_cache->probe_encoders(software_h264, adapter_luid);
+                switch (probed.status) {
+                    case CodecProbeStatus::Ok:
+                        return std::move(probed.encoders);
+                    case CodecProbeStatus::IsolatedFailure:
+                        return default_encoders();
+                    case CodecProbeStatus::HelperMissing:
+                        break;
+                }
+            }
+            utils::DeadlineWorker discovery;
+            auto result =
+                discovery.run(kHardwareInitDeadline * 4, [load, h264 = software_h264] { return discover(load, h264); });
+            return result ? std::move(*result) : default_encoders();
+        }
     } // namespace
 
-    HardwareEncoding::HardwareEncoding(NvencLoader load, bool software_h264, DecodeProbe decode_probe)
+    HardwareEncoding::HardwareEncoding(NvencLoader load,
+                                       bool software_h264,
+                                       DecodeProbe decode_probe,
+                                       std::shared_ptr<CodecProbeCache> probe_cache)
         : load_(std::move(load))
         , software_h264_(software_h264)
-        , decode_probe_(std::move(decode_probe)) {
+        , decode_probe_(std::move(decode_probe))
+        , probe_cache_(std::move(probe_cache)) {
         static std::once_flag log_sink_once;
         std::call_once(log_sink_once, [] {
             ::hwvideo::set_log_sink([](::hwvideo::LogLevel level, std::string_view message) {
@@ -98,17 +124,15 @@ namespace driscord::media::detail {
         return encoder_;
     }
     std::vector<VideoEncoderInfo> HardwareEncoding::available_encoders() {
-        utils::DeadlineWorker discovery;
-        auto result = discovery.run(kHardwareInitDeadline * 4,
-                                    [load = load_, h264 = software_h264_] { return discover(load, h264); });
-        return result ? std::move(*result) : default_encoders();
+        return discover_encoders_with_cache(load_, software_h264_, render_adapter(), probe_cache_);
     }
     void HardwareEncoding::list_encoders(std::function<void(std::vector<VideoEncoderInfo>)> done) {
-        discovery_worker_.schedule([load = load_, h264 = software_h264_, done = std::move(done)] {
-            utils::DeadlineWorker discovery;
-            auto result = discovery.run(kHardwareInitDeadline * 4, [load, h264] { return discover(load, h264); });
-            done(result ? std::move(*result) : default_encoders());
-        });
+        discovery_worker_.schedule(
+            [load = load_,
+             h264 = software_h264_,
+             luid = render_adapter(),
+             probe_cache = probe_cache_,
+             done = std::move(done)] { done(discover_encoders_with_cache(load, h264, luid, probe_cache)); });
     }
     void HardwareEncoding::new_call() {
         std::scoped_lock lock(mutex_);
@@ -243,6 +267,50 @@ namespace driscord::media::detail {
             selected = encoder_;
         }
         const auto automatic = selected == "auto";
+        if (probe_cache_) {
+            const auto preflight = probe_cache_->probe_encoders(software_h264_, render_adapter());
+            switch (preflight.status) {
+                case CodecProbeStatus::IsolatedFailure: {
+                    std::scoped_lock lock(mutex_);
+                    if (state_ == State::Pending && encoder_ == selected) {
+                        LOG_WARNING() << "Hardware video encoding: isolated probe failed (" << preflight.error
+                                      << "); using software video encoding";
+                        state_ = State::Unavailable;
+                        retry_at_ = Clock::now() + kHardwareRetryInterval;
+                    }
+                    return;
+                }
+                case CodecProbeStatus::Ok: {
+                    const bool hw_available =
+                        automatic ? std::ranges::any_of(preflight.encoders,
+                                                        [](const VideoEncoderInfo& info) {
+                                                            return info.available && info.id != "software" &&
+                                                                   info.id != "auto";
+                                                        })
+                                  : std::ranges::any_of(preflight.encoders, [&selected](const VideoEncoderInfo& info) {
+                                        return info.id == selected && info.available;
+                                    });
+                    const bool listed_selected =
+                        automatic || std::ranges::any_of(preflight.encoders, [&selected](const VideoEncoderInfo& info) {
+                            return info.id == selected;
+                        });
+                    if (!hw_available && listed_selected) {
+                        std::scoped_lock lock(mutex_);
+                        if (state_ == State::Pending && encoder_ == selected) {
+                            LOG_INFO() << "Hardware video encoding: no hardware encoder available for '" << selected
+                                       << "' (isolated probe" << (preflight.from_cache ? ", cached" : "")
+                                       << "); using software video encoding";
+                            state_ = State::Unavailable;
+                            retry_at_ = Clock::now() + kHardwareRetryInterval;
+                        }
+                        return;
+                    }
+                    break;
+                }
+                case CodecProbeStatus::HelperMissing:
+                    break;
+            }
+        }
         auto result = worker_.run(automatic ? kHardwareInitDeadline * 2 : kHardwareInitDeadline,
                                   [operation = operation(), load = load_, selected, automatic, h264 = software_h264_] {
                                       return automatic ? probe_auto(load, h264) : probe(load, selected);
@@ -323,6 +391,25 @@ namespace driscord::media::detail {
             luid = render_adapter_;
             if (const auto found = decode_support_.find(luid); found != decode_support_.end())
                 return found->second;
+        }
+        if (probe_cache_) {
+            const auto probed = probe_cache_->probe_decode_support(luid, software_h264_);
+            switch (probed.status) {
+                case CodecProbeStatus::Ok: {
+                    std::scoped_lock lock(mutex_);
+                    decode_support_.emplace(luid, probed.support);
+                    return probed.support;
+                }
+                case CodecProbeStatus::IsolatedFailure: {
+                    LOG_WARNING() << "Hardware video decoding: isolated probe failed (" << probed.error
+                                  << "); using software video decoding";
+                    std::scoped_lock lock(mutex_);
+                    decode_support_.emplace(luid, DecodeSupport{});
+                    return {};
+                }
+                case CodecProbeStatus::HelperMissing:
+                    break;
+            }
         }
         const auto result =
             decode_worker_.run(kHardwareInitDeadline, [probe = decode_probe_, luid] { return probe(luid); });

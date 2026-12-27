@@ -336,6 +336,17 @@ if(BUILD_CORE)
     driscord_add_test(test_decoder_factory ${media_unit_labels}
         LIBS driscord_webrtc_backend driscord::google_webrtc driscord_nv_codec_headers
         COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
+    if(TARGET driscord_codec_probe)
+        add_executable(driscord_codec_probe_mock support/codec_probe_mock.cpp)
+        target_compile_options(driscord_codec_probe_mock PRIVATE ${TEST_WARNING_FLAGS})
+        driscord_add_test(test_codec_probe_cache ${media_unit_labels}
+            LIBS driscord_webrtc_backend driscord::google_webrtc driscord_nv_codec_headers
+            COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>
+            COMPILE_DEFINITIONS
+                DRISCORD_CODEC_PROBE_TEST_BIN="$<TARGET_FILE:driscord_codec_probe>"
+                DRISCORD_CODEC_PROBE_MOCK_BIN="$<TARGET_FILE:driscord_codec_probe_mock>")
+        add_dependencies(test_codec_probe_cache driscord_codec_probe driscord_codec_probe_mock)
+    endif()
     driscord_add_test(test_ffmpeg_decoder ${media_unit_labels}
         LIBS driscord_webrtc_backend driscord::google_webrtc driscord_ffmpeg_headers
         COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)

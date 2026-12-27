@@ -119,6 +119,7 @@ add_library(driscord_webrtc_backend STATIC
     media/video/sinks.cpp
     media/video/codecs/h264_bitstream.cpp
     media/video/codecs/hybrid_rtp.cpp
+    media/video/codecs/codec_probe_cache.cpp
     media/video/codecs/hardware_encoding.cpp
     media/video/codecs/device_discovery.cpp
     ${HARDWARE_ENCODER_SOURCES}
@@ -153,12 +154,45 @@ target_link_libraries(driscord_webrtc_backend PRIVATE
     driscord_denoisers
     driscord_nv_codec_headers
     hwvideo::tilecodec
+    reflectcpp::reflectcpp
 )
 if(MSVC)
     target_compile_options(driscord_webrtc_backend PRIVATE /W4 /GR-)
 else()
     target_compile_options(driscord_webrtc_backend PRIVATE
         -Wall -Wextra -Wpedantic -fno-rtti)
+endif()
+
+if(NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN)
+    add_executable(driscord_codec_probe
+        media/video/codecs/codec_probe_main.cpp
+    )
+    target_include_directories(driscord_codec_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    target_link_libraries(driscord_codec_probe PRIVATE
+        hwvideo::hwvideo
+        reflectcpp::reflectcpp
+    )
+    if(WIN32)
+        target_link_libraries(driscord_codec_probe PRIVATE
+            mfplat mfuuid strmiids d3d11 dxgi ole32)
+    elseif(APPLE)
+        target_link_libraries(driscord_codec_probe PRIVATE
+            "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation"
+            "-framework Metal")
+    elseif(UNIX)
+        target_link_libraries(driscord_codec_probe PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    if(MSVC)
+        target_compile_options(driscord_codec_probe PRIVATE /W4 /GR-)
+    else()
+        target_compile_options(driscord_codec_probe PRIVATE
+            -Wall -Wextra -Wpedantic -fno-rtti)
+    endif()
+    set_target_properties(driscord_codec_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/client"
+    )
 endif()
 
 target_sources(driscord_core PRIVATE
