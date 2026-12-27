@@ -31,6 +31,15 @@ private:
     QRhiTexture* m_texture = nullptr;
 };
 
+struct alignas(16) VideoUniformBlock {
+    float qtMatrix[16];
+    float texRect[4];
+    float qtOpacity;
+    float cornerRadius;
+    float itemSize[2];
+    float texToItem[4];
+};
+
 class FusedVideoMaterial final : public QSGMaterial {
 public:
     explicit FusedVideoMaterial(VideoShaderVariant variant);
@@ -38,7 +47,8 @@ public:
 
     QSGMaterialType* type() const override;
     QSGMaterialShader* createShader(QSGRendererInterface::RenderMode renderMode) const override;
-    int compare(const QSGMaterial* other) const override;
+    [[nodiscard]] const VideoUniformBlock& uniforms() const noexcept { return m_uniforms; }
+    bool setCorners(QSizeF itemSize, const QRectF& quad, qreal radius);
 
     [[nodiscard]] VideoShaderVariant variant() const noexcept { return m_variant; }
     [[nodiscard]] QRectF texRect() const noexcept { return m_texRect; }
@@ -52,6 +62,7 @@ public:
 
 private:
     VideoShaderVariant m_variant = VideoShaderVariant::Unsupported;
+    VideoUniformBlock m_uniforms{};
     QVideoFrame m_frame;
     uint64_t m_frameSerial = 0;
     uint64_t m_uploadedSerial = 0;

@@ -1,9 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Effects
 import QtQuick.Templates as Templates
 import QtQuick.Layouts
-import QtQuick.Effects
 import driscord
 import driscord as App
 
@@ -45,6 +44,7 @@ App.StreamWindow {
     property bool presentationRequested: true
     property bool presentationReady: false
     readonly property bool presenting: root.visible && root.visibility !== Window.Minimized
+    readonly property real videoRadius: root.audioLayout ? Theme.radiusControl : root.cornerRadius
     readonly property Item videoItem: videoLoader.item as Item
     readonly property Templates.Control focusedControl: chrome.Window.activeFocusItem as Templates.Control
     readonly property bool controlsShown: audioHint.running || windowHover.hovered || interaction.containsMouse || seekSlider?.pressed === true || volumeSlider?.pressed === true ||
@@ -133,34 +133,57 @@ App.StreamWindow {
         onTriggered: root.timelineTick += 1
     }
     Rectangle {
-        id: roundedContent
         anchors.fill: parent
         color: root.cardColor
         radius: root.cornerRadius
-        layer.enabled: root.cornerRadius > 0 && GraphicsInfo.api !== GraphicsInfo.Software
-        layer.effect: MultiEffect {
-            maskEnabled: true
-            maskSource: windowMask
-            maskThresholdMin: 0.5
-            maskSpreadAtMin: 1
+        Binding {
+            target: root.videoItem as Rectangle
+            property: "radius"
+            value: root.videoRadius
+            when: root.videoItem instanceof Rectangle
+        }
+        Binding {
+            target: root.videoItem as App.FusedVideoOutput
+            property: "cornerRadius"
+            value: root.videoRadius
+            when: root.videoItem instanceof App.FusedVideoOutput
         }
         HoverHandler { id: windowHover; blocking: false }
         Loader {
             id: videoLoader
+            readonly property bool needsMask: {
+                if (!root.videoItem || root.videoItem instanceof Rectangle || root.videoItem instanceof App.FusedVideoOutput)
+                    return false;
+                // Activity previews and broadcast repeaters wrap a self-clipping VideoSurface.
+                for (const child of root.videoItem.children) {
+                    if (child instanceof VideoSurface)
+                        return false;
+                }
+                return true;
+            }
             x: root.audioLayout ? Theme.space16 : 0
             y: root.audioLayout ? (1 - root.audioExpansion) * (root.height - height) / 2 + root.audioExpansion * Theme.space12 : 0
             width: root.audioLayout ? (1 - root.audioExpansion) * Math.min(Theme.controlHeight * 3, root.height - Theme.space24)
                 + root.audioExpansion * Math.min(Theme.controlHeight * 2, root.height - Theme.space32 - Theme.space16) : parent.width
             height: root.audioLayout ? width : parent.height
             sourceComponent: root.videoContent
-            layer.enabled: root.audioLayout && GraphicsInfo.api !== GraphicsInfo.Software
-                && (root.audioExpansion === 0 || root.audioExpansion === 1)
+            layer.enabled: root.videoRadius > 0 && needsMask && GraphicsInfo.api !== GraphicsInfo.Software
+                && GraphicsInfo.api !== GraphicsInfo.Unknown
             layer.effect: MultiEffect {
                 maskEnabled: true
-                maskSource: coverMask
+                maskSource: contentMask
                 maskThresholdMin: 0.5
                 maskSpreadAtMin: 1
             }
+        }
+        Rectangle {
+            id: contentMask
+            anchors.fill: videoLoader
+            visible: false
+            radius: root.videoRadius
+            color: Theme.mask
+            antialiasing: true
+            layer.enabled: videoLoader.layer.enabled
         }
         MouseArea {
             id: interaction
@@ -217,6 +240,8 @@ App.StreamWindow {
                 visible: !root.audioLayout && !root.freeCefLayout
                 anchors { left: parent.left; right: parent.right; top: parent.top }
                 height: Theme.controlHeight + Theme.space32
+                topLeftRadius: root.cornerRadius
+                topRightRadius: root.cornerRadius
                 gradient: Gradient {
                     GradientStop { position: 0; color: Theme.scrim }
                     GradientStop { position: 0.5; color: Theme.scrim }
@@ -654,26 +679,6 @@ App.StreamWindow {
                         originalBounds.height + ((modelData & Qt.BottomEdge) ? dy : (modelData & Qt.TopEdge) ? -dy : 0)));
                 }
             }
-        }
-    }
-    Item {
-        visible: false
-        Rectangle {
-            id: coverMask
-            width: videoLoader.width
-            height: videoLoader.height
-            radius: Theme.radiusControl
-            layer.enabled: videoLoader.layer.enabled
-            layer.smooth: true
-        }
-        Rectangle {
-            id: windowMask
-            width: root.width
-            height: root.height
-            radius: roundedContent.radius
-            color: Theme.mask
-            antialiasing: true
-            layer.enabled: roundedContent.layer.enabled
         }
     }
     function syncActions() {

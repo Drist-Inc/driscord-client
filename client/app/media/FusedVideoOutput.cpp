@@ -5,10 +5,15 @@
 #include "third_party/libyuv/include/libyuv/scale.h"
 #include <QImage>
 #include <QMetaObject>
+#include <QPainter>
+#include <QPainterPath>
 #include <QQuickWindow>
+#include <QSGClipNode>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
 #include <QSGImageNode>
+#include <QSGRenderNode>
+#include <QSGRendererInterface>
 #include <QSGTexture>
 #include <QScopeGuard>
 #include <QtMultimedia/private/qvideotexturehelper_p.h>
@@ -45,10 +50,14 @@ namespace {
         return {qCeil(content.width() / 2) * 2, qCeil(content.height() / 2) * 2};
     }
 
-    QImage softwareImage(QVideoFrame& frame, QSize size, const libyuv::YuvConstants* matrix) {
+    bool softwareImage(QVideoFrame& frame,
+                       QSize size,
+                       const libyuv::YuvConstants* matrix,
+                       QByteArray& scaled,
+                       QImage& image) {
         // Qt can run toImage() through llvmpipe even on a software scene graph.
         if (!frame.map(QVideoFrame::ReadOnly))
-            return {};
+            return false;
         const auto unmap = qScopeGuard([&frame] { frame.unmap(); });
         const bool nv12 = frame.pixelFormat() == QVideoFrameFormat::Format_NV12;
         const int width = size.width();
@@ -59,7 +68,6 @@ namespace {
         int yStride = frame.bytesPerLine(0);
         int uStride = frame.bytesPerLine(1);
         int vStride = nv12 ? 0 : frame.bytesPerLine(2);
-        QByteArray scaled;
         if (size != frame.size()) {
             // Filter before expanding to RGB32. The scene graph otherwise samples just a few
             // source texels per tile pixel, losing narrow strokes in a shared document.
@@ -99,7 +107,7 @@ namespace {
                                                     height,
                                                     libyuv::kFilterBox);
             if (rc != 0)
-                return {};
+                return false;
             y = dstY;
             u = dstU;
             v = dstV;
@@ -107,9 +115,10 @@ namespace {
             uStride = nv12 ? width : width / 2;
             vStride = width / 2;
         }
-        QImage image(size, QImage::Format_RGB32);
+        if (image.size() != size || image.format() != QImage::Format_RGB32 || !image.isDetached())
+            image = QImage(size, QImage::Format_RGB32);
         if (image.isNull())
-            return {};
+            return false;
         const int stride = static_cast<int>(image.bytesPerLine());
         const int rc =
             nv12 ? libyuv::NV12ToARGBMatrix(y, yStride, u, uStride, image.bits(), stride, matrix, width, height)
@@ -124,10 +133,49 @@ namespace {
                                             matrix,
                                             width,
                                             height);
-        if (rc != 0)
-            return {};
-        return image;
+        return rc == 0;
     }
+
+    // A pixmap texture can retain the image and force a full detach on the next conversion.
+    class SoftwareVideoNode final : public QSGRenderNode {
+    public:
+        explicit SoftwareVideoNode(QQuickWindow* window)
+            : m_window(window) {}
+
+        RenderingFlags flags() const override { return BoundedRectRendering; }
+        QRectF rect() const override { return quad; }
+
+        void render(const RenderState* state) override {
+            auto* painter = static_cast<QPainter*>(
+                m_window->rendererInterface()->getResource(m_window, QSGRendererInterface::PainterResource));
+            if (!painter)
+                return;
+            if (const auto* clip = state->clipRegion())
+                painter->setClipRegion(*clip, Qt::ReplaceClip);
+            painter->setWorldTransform(matrix()->toTransform());
+            painter->setOpacity(inheritedOpacity());
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            if (!corners.isEmpty()) {
+                painter->setRenderHint(QPainter::Antialiasing);
+                painter->setClipPath(corners, Qt::IntersectClip);
+            }
+            if (bottomToTop) {
+                painter->translate(0, quad.top() + quad.bottom());
+                painter->scale(1, -1);
+            }
+            painter->drawImage(quad, buffer.image, source);
+        }
+
+        QQuickWindow* m_window;
+        SoftwareVideoBuffer buffer;
+        QSizeF content;
+        QRectF quad;
+        QRectF source;
+        QPainterPath corners;
+        QRectF bounds;
+        qreal radius = 0;
+        bool bottomToTop = false;
+    };
 
     class FusedVideoNode final : public QSGGeometryNode {
     public:
@@ -163,6 +211,35 @@ namespace {
     private:
         QSGGeometry m_geometry;
         QRectF m_lastRect;
+    };
+
+    // The guided compositor and Qt image fallback do not run the video fragment shader.
+    class VideoClipNode final : public QSGClipNode {
+    public:
+        VideoClipNode() { setGeometry(&m_geometry); }
+
+        void updateClip(const QRectF& bounds, qreal radius) {
+            if (clipRect() == bounds && m_radius == radius)
+                return;
+            setClipRect(bounds);
+            m_radius = radius;
+            QPainterPath path;
+            path.addRoundedRect(bounds, radius, radius);
+            const auto polygon = path.toFillPolygon();
+            // Walk the convex outline from both ends to form a triangle strip.
+            const int count = std::max(0, static_cast<int>(polygon.size()) - 1);
+            m_geometry.allocate(count);
+            auto* vertices = m_geometry.vertexDataAsPoint2D();
+            for (int i = 0; i < count; ++i) {
+                const auto& point = polygon[i % 2 == 0 ? i / 2 : count - 1 - i / 2];
+                vertices[i].set(static_cast<float>(point.x()), static_cast<float>(point.y()));
+            }
+            markDirty(DirtyGeometry);
+        }
+
+    private:
+        QSGGeometry m_geometry{QSGGeometry::defaultAttributes_Point2D(), 0};
+        qreal m_radius = 0;
     };
 
     class GuidedCameraNode final : public QSGGeometryNode {
@@ -206,6 +283,19 @@ namespace {
     }
 } // namespace
 
+bool SoftwareVideoBuffer::prepare(QVideoFrame& frame, QSizeF content) {
+    const auto* matrix = softwareMatrix(frame);
+    if (!matrix) {
+        scaled.clear();
+        image = frame.toImage();
+        return !image.isNull();
+    }
+    const auto target = softwareSize(frame.size(), content);
+    if (target == frame.size())
+        scaled.clear();
+    return softwareImage(frame, target, matrix, scaled, image);
+}
+
 FusedVideoOutput::FusedVideoOutput(QQuickItem* parent)
     : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
@@ -228,6 +318,21 @@ void FusedVideoOutput::setFillMode(FillMode mode) {
     updateGeometryRects();
     emit fillModeChanged();
     update();
+}
+
+void FusedVideoOutput::setCornerRadius(qreal radius) {
+    radius = qMax<qreal>(0, radius);
+    if (m_cornerRadius == radius)
+        return;
+    m_cornerRadius = radius;
+    emit cornerRadiusChanged();
+    update();
+}
+
+void FusedVideoOutput::itemChange(ItemChange change, const ItemChangeData& data) {
+    QQuickItem::itemChange(change, data);
+    if (change == ItemTransformHasChanged && data.item == this && m_softwareZoom > 1 && m_cornerRadius > 0)
+        update();
 }
 
 void FusedVideoOutput::setSoftwareZoom(qreal zoom) {
@@ -435,80 +540,81 @@ QRectF FusedVideoOutput::computeSoftwareSourceRect(const QSize& imageSize) const
     return vp;
 }
 
-QSGNode* FusedVideoOutput::updateSoftwarePaintNode(QSGNode* oldNode) {
-    if (m_paintNodeKind != PaintNodeKind::Software) {
-        delete oldNode;
-        oldNode = nullptr;
-        m_paintNodeKind = PaintNodeKind::None;
-        m_preparedSerial = 0;
-        m_softwareImageSize = {};
-    }
+QRectF FusedVideoOutput::cornerBounds() const {
+    if (m_cornerRadius > 0 && m_softwareZoom > 1 && parentItem())
+        return mapRectFromItem(parentItem(), parentItem()->boundingRect());
+    return boundingRect();
+}
 
-    auto* node = static_cast<QSGImageNode*>(oldNode);
-    const auto* matrix = window()->rhi() ? nullptr : softwareMatrix(m_frame);
-    const auto target =
-        matrix && m_sourceRect.size() == m_frame.size()
-            ? softwareSize(m_frame.size(),
-                           m_contentRect.size() * (window()->effectiveDevicePixelRatio() * m_softwareZoom))
-            : m_frame.size();
-    if (!node || m_preparedSerial != m_frameSerial || (matrix && target != m_softwareImageSize)) {
-        const QImage image = matrix ? softwareImage(m_frame, target, matrix) : m_frame.toImage();
-        if (image.isNull()) {
+QSGNode* FusedVideoOutput::updateSoftwarePaintNode(QSGNode* oldNode, const QRectF& quad) {
+    auto* node = static_cast<SoftwareVideoNode*>(oldNode);
+    if (!node)
+        node = new SoftwareVideoNode(window());
+
+    // A partial viewport must be cropped in the original frame's coordinates.
+    const auto content = m_sourceRect.size() == m_frame.size()
+                             ? m_contentRect.size() * (window()->effectiveDevicePixelRatio() * m_softwareZoom)
+                             : QSizeF();
+    if (m_preparedSerial != m_frameSerial || content != node->content) {
+        if (!node->buffer.prepare(m_frame, content)) {
             delete node;
-            m_paintNodeKind = PaintNodeKind::None;
             m_preparedSerial = 0;
-            m_softwareImageSize = {};
             return nullptr;
         }
+        m_preparedSerial = m_frameSerial;
+        node->content = content;
+    }
+    node->quad = quad;
+    node->source = computeSoftwareSourceRect(node->buffer.image.size());
+    node->bottomToTop = m_frame.surfaceFormat().scanLineDirection() == QVideoFrameFormat::BottomToTop;
+    const auto bounds = cornerBounds();
+    const auto radius = m_cornerRadius / m_softwareZoom;
+    if (node->bounds != bounds || node->radius != radius) {
+        node->bounds = bounds;
+        node->radius = radius;
+        node->corners.clear();
+        if (radius > 0)
+            node->corners.addRoundedRect(bounds, radius, radius);
+    }
+    node->markDirty(QSGNode::DirtyGeometry);
+    return node;
+}
 
-        QSGTexture* texture = window()->createTextureFromImage(image);
+QSGNode* FusedVideoOutput::updateImageNode(QSGNode* oldNode, const QRectF& quad) {
+    auto* node = static_cast<QSGImageNode*>(oldNode);
+    if (!node || m_preparedSerial != m_frameSerial) {
+        const QImage image = m_frame.toImage();
+        QSGTexture* texture = image.isNull() ? nullptr : window()->createTextureFromImage(image);
         if (!texture) {
             delete node;
-            m_paintNodeKind = PaintNodeKind::None;
             m_preparedSerial = 0;
-            m_softwareImageSize = {};
             return nullptr;
         }
-
         if (!node) {
             node = window()->createImageNode();
             if (!node) {
                 delete texture;
-                m_paintNodeKind = PaintNodeKind::None;
-                m_preparedSerial = 0;
-                m_softwareImageSize = {};
                 return nullptr;
             }
             node->setOwnsTexture(true);
             node->setFiltering(QSGTexture::Linear);
         }
-
         node->setTexture(texture);
         m_preparedSerial = m_frameSerial;
-        m_softwareImageSize = image.size();
     }
-
     const bool bottomToTop = m_frame.surfaceFormat().scanLineDirection() == QVideoFrameFormat::BottomToTop;
-    node->setRect(m_fillMode == PreserveAspectCrop ? boundingRect() : m_contentRect);
-    node->setSourceRect(computeSoftwareSourceRect(m_softwareImageSize));
+    node->setRect(quad);
+    node->setSourceRect(computeSoftwareSourceRect(node->texture()->textureSize()));
     node->setTextureCoordinatesTransform(bottomToTop ? QSGImageNode::MirrorVertically : QSGImageNode::NoTransform);
-    m_paintNodeKind = PaintNodeKind::Software;
     return node;
 }
 
 QSGNode* FusedVideoOutput::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* /*updatePaintNodeData*/) {
-    if (!oldNode) {
-        m_paintNodeKind = PaintNodeKind::None;
-        m_preparedSerial = 0;
-        m_softwareImageSize = {};
-    }
-
     QQuickWindow* win = window();
     if (!win || !m_frame.isValid() || m_contentRect.isEmpty()) {
         delete oldNode;
         m_paintNodeKind = PaintNodeKind::None;
         m_preparedSerial = 0;
-        m_softwareImageSize = {};
         return nullptr;
     }
 
@@ -526,48 +632,63 @@ QSGNode* FusedVideoOutput::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             Qt::QueuedConnection);
     }
 
-    if (m_guidedFrame && m_guidedFrame->effect != GuidedCameraFrame::Effect::Off) {
-        // Privacy guard: if QRhi R16F became unavailable, keep the last composed node rather than
-        // revealing the raw uncomposited foreground; the next frame will use the CPU compositor.
-        if (!guidedSupported)
-            return oldNode;
+    const bool guided = m_guidedFrame && m_guidedFrame->effect != GuidedCameraFrame::Effect::Off;
+    // Keep the last composite until the CPU compositor takes over. Never show raw foreground.
+    if (guided && !guidedSupported)
+        return oldNode;
 
-        if (m_paintNodeKind != PaintNodeKind::GuidedCamera) {
-            delete oldNode;
-            oldNode = nullptr;
-            m_paintNodeKind = PaintNodeKind::None;
-            m_preparedSerial = 0;
-            m_softwareImageSize = {};
-        }
+    const auto variant =
+        rhi && !guided ? resolveVariantForRhi(m_frame.surfaceFormat(), rhi) : VideoShaderVariant::Unsupported;
+    auto kind = PaintNodeKind::Fused;
+    if (guided)
+        kind = PaintNodeKind::GuidedCamera;
+    else if (!rhi)
+        kind = PaintNodeKind::Software;
+    else if (variant == VideoShaderVariant::Unsupported)
+        kind = PaintNodeKind::Image;
 
-        auto* node = static_cast<GuidedCameraNode*>(oldNode);
-        bool materialUpdated = false;
-        if (!node) {
-            node = new GuidedCameraNode();
-            materialUpdated = true;
-        }
-        node->updateQuad(m_fillMode == PreserveAspectCrop ? boundingRect() : m_contentRect);
-        const QRectF texRect = computeTextureRect();
-        if (materialUpdated || m_preparedSerial != m_frameSerial || node->guidedMaterial()->texRect() != texRect) {
-            node->guidedMaterial()->setGuidedFrame(*m_guidedFrame, m_frameSerial, texRect);
-            node->markDirty(QSGNode::DirtyMaterial);
-            m_preparedSerial = m_frameSerial;
-        }
-        m_paintNodeKind = PaintNodeKind::GuidedCamera;
-        return node;
-    }
-
-    const VideoShaderVariant variant =
-        rhi ? resolveVariantForRhi(m_frame.surfaceFormat(), rhi) : VideoShaderVariant::Unsupported;
-    if (!rhi || variant == VideoShaderVariant::Unsupported)
-        return updateSoftwarePaintNode(oldNode);
-
-    if (m_paintNodeKind != PaintNodeKind::Fused) {
+    const bool clip = m_cornerRadius > 0 && (kind == PaintNodeKind::Image || guided);
+    if (!oldNode || m_paintNodeKind != kind || clip != (oldNode->type() == QSGNode::ClipNodeType)) {
         delete oldNode;
         oldNode = nullptr;
-        m_paintNodeKind = PaintNodeKind::None;
         m_preparedSerial = 0;
-        m_softwareImageSize = {};
+        m_paintNodeKind = kind;
+    }
+
+    const QRectF quad = m_fillMode == PreserveAspectCrop ? boundingRect() : m_contentRect;
+    if (kind == PaintNodeKind::Software)
+        return updateSoftwarePaintNode(oldNode, quad);
+
+    if (guided || kind == PaintNodeKind::Image) {
+        auto* mask = clip ? static_cast<VideoClipNode*>(oldNode) : nullptr;
+        auto* child = mask ? mask->firstChild() : oldNode;
+        if (guided) {
+            auto* node = static_cast<GuidedCameraNode*>(child);
+            if (!node)
+                node = new GuidedCameraNode();
+            node->updateQuad(quad);
+            const QRectF texRect = computeTextureRect();
+            if (!child || m_preparedSerial != m_frameSerial || node->guidedMaterial()->texRect() != texRect) {
+                node->guidedMaterial()->setGuidedFrame(*m_guidedFrame, m_frameSerial, texRect);
+                node->markDirty(QSGNode::DirtyMaterial);
+                m_preparedSerial = m_frameSerial;
+            }
+            child = node;
+        } else {
+            child = updateImageNode(child, quad);
+            if (!child) {
+                delete mask;
+                return nullptr;
+            }
+        }
+        if (!clip)
+            return child;
+        if (!mask) {
+            mask = new VideoClipNode();
+            mask->appendChildNode(child);
+        }
+        mask->updateClip(cornerBounds(), m_cornerRadius / m_softwareZoom);
+        return mask;
     }
 
     auto* node = static_cast<FusedVideoNode*>(oldNode);
@@ -580,13 +701,17 @@ QSGNode* FusedVideoOutput::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         materialUpdated = true;
     }
 
-    node->updateQuad(m_fillMode == PreserveAspectCrop ? boundingRect() : m_contentRect);
+    node->updateQuad(quad);
     const QRectF texRect = computeTextureRect();
     if (materialUpdated || m_preparedSerial != m_frameSerial || node->videoMaterial()->texRect() != texRect) {
         node->videoMaterial()->setFrame(m_frame, m_frameSerial, texRect);
-        node->markDirty(QSGNode::DirtyMaterial);
+        materialUpdated = true;
         m_preparedSerial = m_frameSerial;
     }
-    m_paintNodeKind = PaintNodeKind::Fused;
+    // A zoomed stream pans underneath a stationary rounded viewport.
+    const auto tileQuad =
+        m_cornerRadius > 0 && m_softwareZoom > 1 && parentItem() ? mapRectToItem(parentItem(), quad) : quad;
+    if (node->videoMaterial()->setCorners(size(), tileQuad, m_cornerRadius) || materialUpdated)
+        node->markDirty(QSGNode::DirtyMaterial);
     return node;
 }

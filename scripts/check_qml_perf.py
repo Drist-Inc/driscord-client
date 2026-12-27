@@ -62,7 +62,6 @@ ICON_SOURCE_RE = re.compile(r"""["'](?:qrc:)?/icons/""")
 # after integration to prune stale entries down to true permanent exceptions.
 ALLOWLIST: dict[tuple[str, str], str] = {
     ("calls/CallStage.qml", "no-unbounded-repeater"): "Tile repeater bounded by active call stage viewports",
-    ("calls/MediaTile.qml", "no-fbo-in-delegate"): "Conditional rounded-corner video clip mask when radius > 0",
     ("chat/Lightbox.qml", "no-fbo-on-live-video"): "Lightbox rounded frame mask at zoom == 1",
     ("chat/RoundedClip.qml", "no-fbo-in-delegate"): "Shared rounded clip helper (avoid in hot scrolling delegates)",
     ("mobile/MobileServer.qml", "no-unbounded-repeater"): "Mobile voiceChannels list inside server drawer",

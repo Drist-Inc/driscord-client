@@ -2,16 +2,21 @@
 
 #include <QSGMaterialShader>
 #include <QtMultimedia/private/qvideotexturehelper_p.h>
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <rhi/qrhi.h>
 
 namespace {
-    struct VideoUniformBlock {
-        float qtMatrix[16];
-        float texRect[4];
-        float qtOpacity;
-    };
-    static_assert(sizeof(VideoUniformBlock) == 84);
+    static_assert(offsetof(VideoUniformBlock, qtOpacity) == 80);
+    static_assert(offsetof(VideoUniformBlock, cornerRadius) == 84);
+    static_assert(offsetof(VideoUniformBlock, itemSize) == 88);
+    static_assert(offsetof(VideoUniformBlock, texToItem) == 96);
+    static_assert(sizeof(VideoUniformBlock) == 112);
+
+    bool carriesAlpha(VideoShaderVariant variant) noexcept {
+        return variant == VideoShaderVariant::Bgra || variant == VideoShaderVariant::Rgba;
+    }
 
     QSGMaterialType* materialTypeForVariant(VideoShaderVariant variant) noexcept {
         static std::array<QSGMaterialType, 21> kTypes;
@@ -28,38 +33,15 @@ namespace {
             setShaderFileName(FragmentStage, videoFragmentShaderPath(variant));
         }
 
-        bool updateUniformData(RenderState& state, QSGMaterial* newMaterial, QSGMaterial* oldMaterial) override {
-            auto* mat = static_cast<FusedVideoMaterial*>(newMaterial);
-            auto* prev = static_cast<FusedVideoMaterial*>(oldMaterial);
+        bool updateUniformData(RenderState& state, QSGMaterial* newMaterial, QSGMaterial*) override {
+            const auto* mat = static_cast<FusedVideoMaterial*>(newMaterial);
             QByteArray* buf = state.uniformData();
             Q_ASSERT(buf->size() >= static_cast<qsizetype>(sizeof(VideoUniformBlock)));
-
-            bool changed = false;
-            if (state.isMatrixDirty()) {
-                const QMatrix4x4 matrix = state.combinedMatrix();
-                std::memcpy(buf->data(), matrix.constData(), 64);
-                changed = true;
-            }
-
-            if (!prev || prev->texRect() != mat->texRect()) {
-                const QRectF r = mat->texRect();
-                const float rectData[4] = {
-                    static_cast<float>(r.x()),
-                    static_cast<float>(r.y()),
-                    static_cast<float>(r.width()),
-                    static_cast<float>(r.height()),
-                };
-                std::memcpy(buf->data() + 64, rectData, 16);
-                changed = true;
-            }
-
-            if (state.isOpacityDirty()) {
-                const float opacity = state.opacity();
-                std::memcpy(buf->data() + 80, &opacity, 4);
-                changed = true;
-            }
-
-            return changed;
+            auto data = mat->uniforms();
+            std::memcpy(data.qtMatrix, state.combinedMatrix().constData(), sizeof(data.qtMatrix));
+            data.qtOpacity = state.opacity();
+            std::memcpy(buf->data(), &data, sizeof(data));
+            return true;
         }
 
         void updateSampledImage(RenderState& state,
@@ -104,8 +86,7 @@ bool RhiPlaneTexture::hasMipmaps() const { return false; }
 
 FusedVideoMaterial::FusedVideoMaterial(VideoShaderVariant variant)
     : m_variant(variant) {
-    if (variant == VideoShaderVariant::Bgra || variant == VideoShaderVariant::Rgba)
-        setFlag(QSGMaterial::Blending, true);
+    setFlag(Blending, carriesAlpha(variant));
 }
 
 FusedVideoMaterial::~FusedVideoMaterial() = default;
@@ -116,21 +97,33 @@ QSGMaterialShader* FusedVideoMaterial::createShader(QSGRendererInterface::Render
     return new FusedVideoMaterialShader(m_variant);
 }
 
-int FusedVideoMaterial::compare(const QSGMaterial* other) const {
-    const auto* rhs = static_cast<const FusedVideoMaterial*>(other);
-    if (m_variant != rhs->m_variant)
-        return m_variant < rhs->m_variant ? -1 : 1;
-    if (m_frameSerial != rhs->m_frameSerial)
-        return m_frameSerial < rhs->m_frameSerial ? -1 : 1;
-    if (m_texRect != rhs->m_texRect)
-        return -1;
-    return 0;
+bool FusedVideoMaterial::setCorners(QSizeF itemSize, const QRectF& quad, qreal radius) {
+    if (radius <= 0 && m_uniforms.cornerRadius == 0)
+        return false;
+
+    const auto r = static_cast<float>(std::min({radius, itemSize.width() / 2, itemSize.height() / 2}));
+    setFlag(Blending, r > 0 || carriesAlpha(m_variant));
+    m_uniforms.cornerRadius = r;
+    m_uniforms.itemSize[0] = static_cast<float>(itemSize.width());
+    m_uniforms.itemSize[1] = static_cast<float>(itemSize.height());
+    // Undo viewport cropping and bottom-up sampling, then map the drawn quad into the tile.
+    const qreal sx = quad.width() / m_texRect.width();
+    const qreal sy = quad.height() / m_texRect.height();
+    m_uniforms.texToItem[0] = static_cast<float>(sx);
+    m_uniforms.texToItem[1] = static_cast<float>(sy);
+    m_uniforms.texToItem[2] = static_cast<float>(quad.x() - m_texRect.x() * sx);
+    m_uniforms.texToItem[3] = static_cast<float>(quad.y() - m_texRect.y() * sy);
+    return true;
 }
 
 void FusedVideoMaterial::setFrame(const QVideoFrame& frame, uint64_t frameSerial, const QRectF& texRect) {
     m_frame = frame;
     m_frameSerial = frameSerial;
     m_texRect = texRect;
+    m_uniforms.texRect[0] = static_cast<float>(texRect.x());
+    m_uniforms.texRect[1] = static_cast<float>(texRect.y());
+    m_uniforms.texRect[2] = static_cast<float>(texRect.width());
+    m_uniforms.texRect[3] = static_cast<float>(texRect.height());
 }
 
 void FusedVideoMaterial::adoptTextures(QVideoFrameTexturesUPtr textures) {
@@ -189,7 +182,7 @@ namespace {
             auto* mat = static_cast<GuidedCameraMaterial*>(newMaterial);
             auto* prev = static_cast<GuidedCameraMaterial*>(oldMaterial);
             QByteArray* buf = state.uniformData();
-            Q_ASSERT(buf->size() >= static_cast<qsizetype>(sizeof(VideoUniformBlock)));
+            Q_ASSERT(buf->size() >= static_cast<qsizetype>(offsetof(VideoUniformBlock, cornerRadius)));
 
             bool changed = false;
             if (state.isMatrixDirty()) {

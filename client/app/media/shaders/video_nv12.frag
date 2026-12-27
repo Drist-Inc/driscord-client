@@ -3,11 +3,14 @@
 layout(location = 0) in vec2 vTexCoord;
 layout(location = 0) out vec4 fragColor;
 
-layout(std140, binding = 0) uniform buf {
+layout(std140, binding = 0) uniform VideoUniformBlock {
     mat4 qt_Matrix;
     vec4 texRect;
     float qt_Opacity;
-} ubuf;
+    float cornerRadius;
+    vec2 itemSize;
+    vec4 texToItem;
+} video;
 
 layout(binding = 1) uniform sampler2D texY;
 layout(binding = 2) uniform sampler2D texUV;
@@ -60,6 +63,18 @@ const float UG_COEFF = (-2.0 * KB * (1.0 - KB) / KG) * UV_SCALE;
 const float VG_COEFF = (-2.0 * KR * (1.0 - KR) / KG) * UV_SCALE;
 const float UB_COEFF = (2.0 * (1.0 - KB)) * UV_SCALE;
 
+float videoAlpha() {
+    float alpha = video.qt_Opacity;
+    if (video.cornerRadius > 0.0) {
+        vec2 pos = vTexCoord * video.texToItem.xy + video.texToItem.zw;
+        vec2 halfSize = video.itemSize * 0.5;
+        vec2 q = abs(pos - halfSize) - halfSize + video.cornerRadius;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - video.cornerRadius;
+        alpha *= clamp(0.5 - d / max(fwidth(d), 0.0001), 0.0, 1.0);
+    }
+    return alpha;
+}
+
 void main() {
     float yRaw = texture(texY, vTexCoord).r;
     vec2 uvRaw = texture(texUV, vTexCoord).rg;
@@ -74,5 +89,6 @@ void main() {
         y + UB_COEFF * u
     ), 0.0, 1.0);
 
-    fragColor = vec4(rgb * ubuf.qt_Opacity, ubuf.qt_Opacity);
+    float alpha = videoAlpha();
+    fragColor = vec4(rgb * alpha, alpha);
 }

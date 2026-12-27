@@ -2,6 +2,8 @@
 
 #include "media/VideoFrameTarget.h"
 #include "media/VideoShaderCatalog.h"
+#include <QByteArray>
+#include <QImage>
 #include <QQuickItem>
 #include <QRectF>
 #include <QSize>
@@ -13,6 +15,13 @@
 #include <cstdint>
 #include <optional>
 
+struct SoftwareVideoBuffer {
+    QByteArray scaled;
+    QImage image;
+
+    bool prepare(QVideoFrame& frame, QSizeF content);
+};
+
 class FusedVideoOutput
     : public QQuickItem
     , public VideoFrameTarget {
@@ -23,6 +32,7 @@ class FusedVideoOutput
     Q_PROPERTY(QSize videoSize READ videoSize NOTIFY videoSizeChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(FillMode fillMode READ fillMode WRITE setFillMode NOTIFY fillModeChanged)
+    Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(qreal softwareZoom READ softwareZoom WRITE setSoftwareZoom NOTIFY softwareZoomChanged)
     Q_PROPERTY(QRectF sourceRect READ sourceRect NOTIFY sourceRectChanged)
     Q_PROPERTY(QRectF contentRect READ contentRect NOTIFY contentRectChanged)
@@ -45,6 +55,8 @@ public:
     [[nodiscard]] bool hasFrame() const noexcept { return m_videoSize.width() > 0 && m_videoSize.height() > 0; }
     [[nodiscard]] FillMode fillMode() const noexcept { return m_fillMode; }
     void setFillMode(FillMode mode);
+    [[nodiscard]] qreal cornerRadius() const noexcept { return m_cornerRadius; }
+    void setCornerRadius(qreal radius);
     [[nodiscard]] qreal softwareZoom() const noexcept { return m_softwareZoom; }
     void setSoftwareZoom(qreal zoom);
     void setVideoFrame(const QVideoFrame& frame) override;
@@ -63,6 +75,7 @@ signals:
     void hasFrameChanged();
     void videoFrameChanged();
     void fillModeChanged();
+    void cornerRadiusChanged();
     void softwareZoomChanged();
     void sourceRectChanged();
     void contentRectChanged();
@@ -70,6 +83,7 @@ signals:
     void guidedCameraSupportChanged(bool supported);
 
 protected:
+    void itemChange(ItemChange change, const ItemChangeData& data) override;
     void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* updatePaintNodeData) override;
 
@@ -80,12 +94,15 @@ private:
         Fused,
         GuidedCamera,
         Software,
+        Image,
     };
 
     void updateGeometryRects(const QVideoFrameFormat* cachedFormat = nullptr);
+    [[nodiscard]] QRectF cornerBounds() const;
     [[nodiscard]] QRectF computeTextureRect() const noexcept;
     [[nodiscard]] QRectF computeSoftwareSourceRect(const QSize& imageSize) const noexcept;
-    QSGNode* updateSoftwarePaintNode(QSGNode* oldNode);
+    QSGNode* updateSoftwarePaintNode(QSGNode* oldNode, const QRectF& quad);
+    QSGNode* updateImageNode(QSGNode* oldNode, const QRectF& quad);
 
     QVideoSink* m_videoSink = nullptr;
     QVideoFrame m_frame;
@@ -94,7 +111,7 @@ private:
     std::function<void()> m_guidedSupportListener;
     uint64_t m_frameSerial = 0;
     uint64_t m_preparedSerial = 0;
-    QSize m_softwareImageSize;
+    qreal m_cornerRadius = 0;
     qreal m_softwareZoom = 1;
     PaintNodeKind m_paintNodeKind = PaintNodeKind::None;
     FillMode m_fillMode = PreserveAspectFit;

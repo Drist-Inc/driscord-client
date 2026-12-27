@@ -1,3 +1,4 @@
+#include "media/FusedVideoMaterial.h"
 #include "media/FusedVideoOutput.h"
 #include "media/VideoShaderCatalog.h"
 #include "media/VideoSinks.h"
@@ -23,6 +24,7 @@
 #include <QtMultimedia/private/qvideotexturehelper_p.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -292,12 +294,23 @@ private slots:
             QVERIFY2(hasTarget(frag, QShader::MslShader), qPrintable("Missing MSL: " + path));
 #endif
 
-            // Verify zero dynamic branching in generated GLSL fragment shader.
+            const auto blocks = frag.description().uniformBlocks();
+            QCOMPARE(blocks.size(), 1);
+            const auto& block = blocks.front();
+            QCOMPARE(block.binding, 0);
+            QCOMPARE(block.size, int(sizeof(VideoUniformBlock)));
+            QCOMPARE(block.members.size(), 6);
+            QCOMPARE(block.members[2].offset, int(offsetof(VideoUniformBlock, qtOpacity)));
+            QCOMPARE(block.members[3].offset, int(offsetof(VideoUniformBlock, cornerRadius)));
+            QCOMPARE(block.members[4].offset, int(offsetof(VideoUniformBlock, itemSize)));
+            QCOMPARE(block.members[5].offset, int(offsetof(VideoUniformBlock, texToItem)));
+
+            // Only the uniform radius may branch. Format and color conversion stay specialized.
             const QShaderCode glsl150 = frag.shader(QShaderKey(QShader::GlslShader, QShaderVersion(150)));
             QVERIFY2(!glsl150.shader().isEmpty(), qPrintable("Missing GLSL 150 code: " + path));
             const QByteArray code = glsl150.shader();
-            QVERIFY2(!code.contains("if (") && !code.contains("if("),
-                     qPrintable("Unexpected dynamic branch in " + path));
+            QCOMPARE(code.count("if (") + code.count("if("), 1);
+            QVERIFY(code.contains("cornerRadius"));
             QVERIFY2(!code.contains("switch"), qPrintable("Unexpected switch in " + path));
         }
 
@@ -561,6 +574,45 @@ private slots:
             QVERIFY(std::abs(p010Black[c] - 0.0f) < 1e-4f);
             QVERIFY(std::abs(p010White[c] - 1.0f) < 1e-4f);
         }
+    }
+
+    void roundedCornersTrackRadiusAndTextureViewport() {
+        FusedVideoOutput output;
+        QSignalSpy changes(&output, &FusedVideoOutput::cornerRadiusChanged);
+        QCOMPARE(output.cornerRadius(), 0.0);
+        output.setCornerRadius(-1);
+        QCOMPARE(changes.count(), 0);
+        QVERIFY(output.setProperty("cornerRadius", 12.5));
+        output.setCornerRadius(12.5);
+        QCOMPARE(output.cornerRadius(), 12.5);
+        QCOMPARE(changes.count(), 1);
+
+        for (auto variant : allVideoShaderVariants()) {
+            FusedVideoMaterial material(variant);
+            const bool hasAlpha = variant == VideoShaderVariant::Bgra || variant == VideoShaderVariant::Rgba;
+            QCOMPARE(material.flags().testFlag(QSGMaterial::Blending), hasAlpha);
+            material.setFrame({}, 1, QRectF(0.25, 1, 0.5, -1));
+            const QSizeF size(160, 120);
+            const QRectF quad(0, 15, 160, 90);
+            material.setCorners(size, quad, output.cornerRadius());
+            QVERIFY(material.flags().testFlag(QSGMaterial::Blending));
+            const auto& data = material.uniforms();
+            QCOMPARE(data.cornerRadius, 12.5f);
+            QCOMPARE(data.itemSize[0], 160.f);
+            QCOMPARE(data.itemSize[1], 120.f);
+            QCOMPARE(data.texToItem[0], 320.f);
+            QCOMPARE(data.texToItem[1], -90.f);
+            QCOMPARE(data.texToItem[2], -80.f);
+            QCOMPARE(data.texToItem[3], 105.f);
+            material.setCorners(size, quad, 200);
+            QCOMPARE(data.cornerRadius, 60.f);
+            material.setCorners(size, quad, 0);
+            QCOMPARE(material.flags().testFlag(QSGMaterial::Blending), hasAlpha);
+            QCOMPARE(data.cornerRadius, 0.f);
+        }
+        output.setCornerRadius(-5);
+        QCOMPARE(output.cornerRadius(), 0.0);
+        QCOMPARE(changes.count(), 2);
     }
 
     void fusedVideoOutputTracksSinkAndGeometry() {
@@ -829,6 +881,61 @@ private slots:
         }
     }
 
+    void softwareBufferReusesStorage() {
+        SoftwareVideoBuffer buffer;
+        for (auto format : {QVideoFrameFormat::Format_NV12, QVideoFrameFormat::Format_YUV420P}) {
+            QVideoFrameFormat fmt(QSize(320, 180), format);
+            fmt.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+            fmt.setColorRange(QVideoFrameFormat::ColorRange_Video);
+            QVideoFrame frame(fmt);
+            for (const QSize size : {QSize(160, 90), fmt.frameSize()}) {
+                const uchar* pixels = nullptr;
+                const char* scaled = nullptr;
+                for (int luma : {16, 235}) {
+                    QVERIFY(frame.map(QVideoFrame::WriteOnly));
+                    for (int i = 0; i < frame.planeCount(); ++i)
+                        std::memset(frame.bits(i), i ? 128 : luma, frame.mappedBytes(i));
+                    frame.unmap();
+                    QVERIFY(buffer.prepare(frame, size));
+                    QCOMPARE(buffer.image.size(), size);
+                    QCOMPARE(buffer.scaled.isEmpty(), size == fmt.frameSize());
+                    QCOMPARE(buffer.image.pixelColor(0, 0), QColor(luma == 16 ? Qt::black : Qt::white));
+                    if (pixels) {
+                        QVERIFY(buffer.image.constBits() == pixels);
+                        QVERIFY(buffer.scaled.constData() == scaled);
+                    }
+                    pixels = buffer.image.constBits();
+                    scaled = buffer.scaled.constData();
+                }
+            }
+        }
+    }
+
+    void softwareBufferDetachesFromRetainedFrame() {
+        QVideoFrameFormat fmt(QSize(64, 36), QVideoFrameFormat::Format_NV12);
+        fmt.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+        fmt.setColorRange(QVideoFrameFormat::ColorRange_Video);
+        QVideoFrame frame(fmt);
+        SoftwareVideoBuffer buffer;
+        QVERIFY(frame.map(QVideoFrame::WriteOnly));
+        std::memset(frame.bits(0), 16, frame.mappedBytes(0));
+        std::memset(frame.bits(1), 128, frame.mappedBytes(1));
+        frame.unmap();
+        QVERIFY(buffer.prepare(frame, fmt.frameSize()));
+        const QImage retained = buffer.image;
+        QVERIFY(retained.constBits() == buffer.image.constBits());
+
+        QVERIFY(frame.map(QVideoFrame::WriteOnly));
+        std::memset(frame.bits(0), 235, frame.mappedBytes(0));
+        std::memset(frame.bits(1), 128, frame.mappedBytes(1));
+        frame.unmap();
+        QVERIFY(buffer.prepare(frame, fmt.frameSize()));
+        QVERIFY(buffer.image.isDetached());
+        QVERIFY(retained.constBits() != buffer.image.constBits());
+        QCOMPARE(retained.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(buffer.image.pixelColor(0, 0), QColor(Qt::white));
+    }
+
     void softwareTileFiltersFineDetail_data() {
         QTest::addColumn<bool>("nv12");
         QTest::newRow("NV12") << true;
@@ -1023,6 +1130,14 @@ private slots:
         const QColor cropTop = cropGrab.pixelColor(80, 5);
         QVERIFY2(cropTop.green() > 150 && cropTop.green() > cropTop.red() + 40,
                  qPrintable(QStringLiteral("Expected green cropped top pixel, got %1").arg(cropTop.name())));
+
+        output.setCornerRadius(24);
+        const auto rounded = window.grabWindow();
+        QCOMPARE(rounded.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(rounded.pixelColor(80, 60), fitCenter);
+        QCOMPARE(output.preparedSerial(), firstSerial);
+        output.setCornerRadius(0);
+        QCOMPARE(window.grabWindow(), cropGrab);
 
         // Full-range NV12 must keep dark grey above the limited-range black level.
         std::fill(y.begin(), y.end(), 16);

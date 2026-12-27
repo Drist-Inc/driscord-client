@@ -245,6 +245,30 @@ UiTestCase {
         }
     }
 
+    function test_videoSurfaceArrivalEdgesAndPreviewWatchdogs() {
+        const surface = createTemporaryObject(broadcastContent, testCase);
+        let arrivals = 0;
+        surface.frameArrived.connect(() => ++arrivals);
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        videoSinks.pushFrame(surface.sinkId, 128, 72);
+        compare(arrivals, 1);
+        surface.active = false;
+        compare(surface.hasFrame, false);
+        surface.active = true;
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        compare(arrivals, 2);
+
+        surface.sinkId = "preview:activity:test";
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        compare(arrivals, 4);
+        surface.sinkId = "pip-corners";
+        compare(arrivals, 4);
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        videoSinks.pushFrame(surface.sinkId, 64, 36);
+        compare(arrivals, 5);
+    }
+
     function test_opaqueVideoContentIsClippedAtAllFourCorners() {
         const viewer = load("PictureInPicture", {
             videoContent: content, label: "Video", muteText: "Mute", stopText: "Leave", audioMuted: false,
@@ -271,6 +295,7 @@ UiTestCase {
         });
         waitForPolish(viewer);
         const supplied = child(viewer.contentItem, "suppliedBroadcastContent");
+        compare(child(supplied, "surfaceVideo").cornerRadius, viewer.cornerRadius);
         videoSinks.pushBgraFrame("pip-corners", 640, 360, Theme.brand);
         tryCompare(supplied, "hasFrame", true);
         mouseMove(viewer.contentItem, -20, -20);

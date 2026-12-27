@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick as Quick
 import QtQuick.Controls.Basic
-import QtQuick.Effects
 import QtQuick.Layouts
 import driscord
 import driscord as App
@@ -161,19 +160,13 @@ Rectangle {
             topMargin: root.classicTitleHeight
         }
         clip: true
-        layer.enabled: video.visible && root.radius > 0 && GraphicsInfo.api !== GraphicsInfo.Software
-        layer.effect: MultiEffect {
-            maskEnabled: root.radius > 0
-            maskSource: videoMask
-            maskThresholdMin: 0.5
-            maskSpreadAtMin: 1.0
-        }
 
         App.FusedVideoOutput {
             id: video
             objectName: "tileVideo"
             anchors.fill: parent
             fillMode: App.FusedVideoOutput.PreserveAspectFit
+            cornerRadius: root.radius
             softwareZoom: root.zoom
             visible: (root.isStream ? root.playing : root.cameraShown) && root.hasFrame
             transform: [
@@ -185,15 +178,6 @@ Rectangle {
                 Translate { x: root.shownPanX; y: root.shownPanY }
             ]
         }
-    }
-    Rectangle {
-        id: videoMask
-        anchors.fill: videoViewport
-        radius: root.radius
-        color: Theme.mask
-        visible: false
-        layer.enabled: videoViewport.layer.enabled
-        layer.smooth: true
     }
     Rectangle {
         objectName: "streamBackdrop"
