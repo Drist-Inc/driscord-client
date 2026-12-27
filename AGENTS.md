@@ -31,6 +31,14 @@ ctest --preset client-tests
 - Python 3.9+ with PyYAML is used at configure/build time by `scripts/gen_api.py` to generate C++ wire types from `docs/api/` and `docs/definitions/`. Never edit or commit generated files.
 - Initialize submodules (`git submodule update --init --recursive`) for `third_party/blake2`.
 
+## Performance, lifecycle & test discipline
+
+- **Lazy startup & thread affinity**: do not construct heavy system or device objects (`QMediaDevices`, audio/video backends, full directory scans) in startup constructors or before first use. Defer initialization on the owning thread with `QCoreApplication::closingDown()` and lifetime guards.
+- **Caches, pools & indexes**: every cache, buffer pool, or lookup index must define explicit invalidation (locale, 64-bit ID / `QMetaType`, external disk changes), bounded memory, and teardown cleanup (`clear()` on `Release()`, deactivate, or session end), with a regression test in the same change.
+- **Hot-path allocations**: avoid per-hit/per-frame oversized buffers (e.g. `file.read(limit + 1)`), unnecessary `QVariantMap` COW detaches on unchanged rows, and intermediate format copies when direct conversion (`GpuFrameBuffer`/NV12 -> BGRA) is available. Measure `allocs`, `bytes`, and `wall_us` with `client/tests/support/bench_harness.hpp` (`scripts/run_benchmarks.py`) when optimizing.
+- **Grouped test binaries**: add small unit tests to existing grouped binaries (`test_core_utils`, `test_audio_policy`, `test_call_policies`, `test_media_support`, or multi-suite QtTest binaries via `client/tests/app/support/test_suites.h` with `--suite <name>` CTest entries) instead of creating a new `add_executable` per file.
+- **Deterministic tests & independent review**: never use fixed `QTest::qWait`/`qSleep` to synchronize async state or separate filesystem `mtime` values; use bounded condition waits and explicit `QFile::setFileTime(...)` or mock clocks. Run a two-phase independent critic review on non-trivial performance, media, or lifecycle changes before merging.
+
 ## Architecture & security boundaries
 
 - **Untrusted client**: authorization, quotas, and server policy limits are enforced by the backend and SFU. Client-side checks are UX only. Never log access or refresh tokens.
