@@ -48,8 +48,7 @@ Item {
 
     onUpdateGateActiveChanged: {
         if (root.updateGateActive) {
-            if (passwordRecoveryDialog && passwordRecoveryDialog.visible)
-                passwordRecoveryDialog.close();
+            (passwordRecoveryLoader?.item as DiscordDialog)?.close();
             root.forceActiveFocus();
             if (Platform.isMobile)
                 InputMethod.hide();
@@ -57,7 +56,8 @@ Item {
     }
 
     function openUpdateSettings() {
-        updateDialog.open();
+        updateDialogLoader.active = true;
+        (updateDialogLoader.item as DiscordDialog)?.open();
     }
 
     function submit() {
@@ -132,16 +132,6 @@ Item {
             root.inviteRequired = true;
             if (!root.updateGateActive)
                 inviteField.forceActiveFocus();
-        }
-        function onRecoveryChanged() {
-            if (!root.authManager.passwordResetComplete)
-                return;
-            emailResetCode.clear();
-            emailResetPassword.clear();
-            emailResetPasswordConfirm.clear();
-            recoveryCode.clear();
-            recoveryPassword.clear();
-            recoveryPasswordConfirm.clear();
         }
     }
 
@@ -426,309 +416,328 @@ Item {
                         compact: true
                         text: qsTr("Forgot your password?")
                         Layout.alignment: Qt.AlignHCenter
-                        onClicked: passwordRecoveryDialog.open()
+                        onClicked: passwordRecoveryLoader.active = true
                     }
                 }
             }
         }
     }
 
-    DiscordDialog {
-        id: passwordRecoveryDialog
-        objectName: "passwordRecoveryDialog"
-        title: qsTr("Reset your password")
-        headerCloseText: qsTr("Close")
-        preferredWidth: 440
-        constrainHeightToOverlay: true
-        property int methodIndex: 0
+    Loader {
+        id: passwordRecoveryLoader
+        active: false
+        onLoaded: (item as DiscordDialog)?.open()
+        sourceComponent: DiscordDialog {
+            id: passwordRecoveryDialog
+            objectName: "passwordRecoveryDialog"
+            title: qsTr("Reset your password")
+            headerCloseText: qsTr("Close")
+            preferredWidth: 440
+            constrainHeightToOverlay: true
+            property int methodIndex: 0
 
-        onAboutToShow: {
-            methodIndex = 0;
-            emailResetEmail.text = "";
-            emailResetCode.text = "";
-            emailResetPassword.text = "";
-            emailResetPasswordConfirm.text = "";
-            recoveryUsername.text = "";
-            recoveryCode.text = "";
-            recoveryPassword.text = "";
-            recoveryPasswordConfirm.text = "";
-            root.authManager.cancelPasswordRecovery();
-        }
-        onClosed: {
-            emailResetEmail.text = "";
-            emailResetCode.text = "";
-            emailResetPassword.text = "";
-            emailResetPasswordConfirm.text = "";
-            recoveryUsername.text = "";
-            recoveryCode.text = "";
-            recoveryPassword.text = "";
-            recoveryPasswordConfirm.text = "";
-            root.authManager.cancelPasswordRecovery();
-        }
-
-        contentItem: ScrollView {
-            id: resetPasswordScroll
-            clip: true
-            contentWidth: availableWidth
-            contentHeight: resetPasswordContent.implicitHeight
-            implicitHeight: contentHeight
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            ScrollBar.vertical: DiscordScrollBar {
-                parent: resetPasswordScroll
-                x: resetPasswordScroll.mirrored ? 0 : resetPasswordScroll.width - width
-                y: resetPasswordScroll.topPadding
-                height: resetPasswordScroll.availableHeight
-                policy: resetPasswordScroll.contentHeight > resetPasswordScroll.availableHeight
-                    ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+            onAboutToShow: {
+                methodIndex = 0;
+                emailResetEmail.text = "";
+                emailResetCode.text = "";
+                emailResetPassword.text = "";
+                emailResetPasswordConfirm.text = "";
+                recoveryUsername.text = "";
+                recoveryCode.text = "";
+                recoveryPassword.text = "";
+                recoveryPasswordConfirm.text = "";
+                root.authManager.cancelPasswordRecovery();
+            }
+            onClosed: {
+                emailResetEmail.text = "";
+                emailResetCode.text = "";
+                emailResetPassword.text = "";
+                emailResetPasswordConfirm.text = "";
+                recoveryUsername.text = "";
+                recoveryCode.text = "";
+                recoveryPassword.text = "";
+                recoveryPasswordConfirm.text = "";
+                root.authManager.cancelPasswordRecovery();
+                passwordRecoveryLoader.active = false;
+            }
+            Connections {
+                target: root.authManager
+                function onRecoveryChanged() {
+                    if (!root.authManager.passwordResetComplete)
+                        return;
+                    emailResetCode.clear();
+                    emailResetPassword.clear();
+                    emailResetPasswordConfirm.clear();
+                    recoveryCode.clear();
+                    recoveryPassword.clear();
+                    recoveryPasswordConfirm.clear();
+                }
             }
 
-            ColumnLayout {
-                id: resetPasswordContent
-                width: resetPasswordScroll.availableWidth
-                spacing: Theme.space12
-
-                Text {
-                    text: qsTr("Choose an email code or a recovery code you saved earlier.")
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
+            contentItem: ScrollView {
+                id: resetPasswordScroll
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: resetPasswordContent.implicitHeight
+                implicitHeight: contentHeight
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical: DiscordScrollBar {
+                    parent: resetPasswordScroll
+                    x: resetPasswordScroll.mirrored ? 0 : resetPasswordScroll.width - width
+                    y: resetPasswordScroll.topPadding
+                    height: resetPasswordScroll.availableHeight
+                    policy: resetPasswordScroll.contentHeight > resetPasswordScroll.availableHeight
+                        ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
                 }
 
-                TabBar {
-                    objectName: "passwordRecoveryMethods"
-                    currentIndex: passwordRecoveryDialog.methodIndex
-                    enabled: !root.authManager.passwordResetComplete
-                    background: Rectangle { color: "transparent" }
-                    Layout.fillWidth: true
-                    onCurrentIndexChanged: passwordRecoveryDialog.methodIndex = currentIndex
-                    ModeTab { text: qsTr("Email code") }
-                    ModeTab { text: qsTr("Saved code") }
-                }
+                ColumnLayout {
+                    id: resetPasswordContent
+                    width: resetPasswordScroll.availableWidth
+                    spacing: Theme.space12
 
-                StackLayout {
-                    currentIndex: passwordRecoveryDialog.methodIndex
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: currentIndex === 0 ? emailResetForm.implicitHeight
-                                                               : savedRecoveryForm.implicitHeight
-
-                    ColumnLayout {
-                        id: emailResetForm
-                        spacing: Theme.space8
+                    Text {
+                        text: qsTr("Choose an email code or a recovery code you saved earlier.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontBody
+                        wrapMode: Text.Wrap
                         Layout.fillWidth: true
-
-                        DiscordTextField {
-                            id: emailResetEmail
-                            objectName: "emailResetEmailField"
-                            placeholderText: qsTr("Email address")
-                            maximumLength: root.authManager.emailMaxLength
-                            inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoAutoUppercase
-                            enabled: !(root.authManager.recoveryPending
-                                && root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest)
-                                && !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordButton {
-                            objectName: "requestEmailResetCodeButton"
-                            variant: "primary"
-                            text: root.authManager.recoveryPending
-                                    && root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
-                                ? qsTr("Please wait…")
-                                : root.authManager.emailResetCooldownSeconds > 0
-                                    ? (root.authManager.emailResetCodeRequested
-                                        ? qsTr("Send again in %1 s").arg(root.authManager.emailResetCooldownSeconds)
-                                        : qsTr("Try again in %1 s").arg(root.authManager.emailResetCooldownSeconds))
-                                    : (root.authManager.emailResetCodeRequested ? qsTr("Send another code") : qsTr("Send code"))
-                            enabled: emailResetEmail.text.trim().length > 0 && !root.authManager.recoveryPending
-                                && !root.authManager.passwordResetComplete
-                                && root.authManager.emailResetCooldownSeconds === 0
-                            Layout.fillWidth: true
-                            onClicked: {
-                                root.authManager.requestEmailPasswordReset(emailResetEmail.text);
-                            }
-                        }
-                        Text {
-                            objectName: "emailResetRequestNotice"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
-                                && root.authManager.recoveryNotice.length > 0
-                            text: root.authManager.recoveryNotice
-                            textFormat: Text.PlainText
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
-                        }
-                        Text {
-                            objectName: "emailResetRequestError"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
-                                && root.authManager.recoveryError.length > 0
-                            text: root.authManager.recoveryError
-                            textFormat: Text.PlainText
-                            color: Theme.dangerText
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
-                        }
-                        DiscordTextField {
-                            id: emailResetCode
-                            objectName: "emailResetCodeField"
-                            visible: root.authManager.emailResetCodeRequested
-                            placeholderText: qsTr("8-digit email code")
-                            maximumLength: 8
-                            inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordTextField {
-                            id: emailResetPassword
-                            objectName: "emailResetPasswordField"
-                            visible: root.authManager.emailResetCodeRequested
-                            placeholderText: qsTr("New password")
-                            echoMode: TextInput.Password
-                            maximumLength: root.authManager.passwordMaxBytes
-                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordTextField {
-                            id: emailResetPasswordConfirm
-                            objectName: "emailResetPasswordConfirmField"
-                            visible: root.authManager.emailResetCodeRequested
-                            placeholderText: qsTr("Confirm new password")
-                            echoMode: TextInput.Password
-                            maximumLength: root.authManager.passwordMaxBytes
-                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordButton {
-                            objectName: "confirmEmailPasswordResetButton"
-                            visible: root.authManager.emailResetCodeRequested
-                            variant: "primary"
-                            text: root.authManager.recoveryPending ? qsTr("Please wait…") : qsTr("Reset password")
-                            enabled: emailResetEmail.text.trim().length > 0 && /^[0-9]{8}$/.test(emailResetCode.text)
-                                && root.authManager.canResetPassword(emailResetPassword.text)
-                                && emailResetPassword.text === emailResetPasswordConfirm.text
-                                && !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                            onClicked: root.authManager.confirmEmailPasswordReset(emailResetEmail.text,
-                                emailResetCode.text, emailResetPassword.text)
-                        }
-                        Text {
-                            objectName: "passwordRecoveryNotice"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailReset
-                                && root.authManager.recoveryNotice.length > 0
-                            text: root.authManager.recoveryNotice
-                            textFormat: Text.PlainText
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
-                        }
-                        Text {
-                            objectName: "passwordRecoveryError"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailReset
-                                && root.authManager.recoveryError.length > 0
-                            text: root.authManager.recoveryError
-                            textFormat: Text.PlainText
-                            color: Theme.dangerText
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
-                        }
                     }
 
-                    ColumnLayout {
-                        id: savedRecoveryForm
-                        spacing: Theme.space8
+                    TabBar {
+                        objectName: "passwordRecoveryMethods"
+                        currentIndex: passwordRecoveryDialog.methodIndex
+                        enabled: !root.authManager.passwordResetComplete
+                        background: Rectangle { color: "transparent" }
                         Layout.fillWidth: true
+                        onCurrentIndexChanged: passwordRecoveryDialog.methodIndex = currentIndex
+                        ModeTab { text: qsTr("Email code") }
+                        ModeTab { text: qsTr("Saved code") }
+                    }
 
-                        DiscordTextField {
-                            id: recoveryUsername
-                            objectName: "recoveryUsernameField"
-                            placeholderText: qsTr("Username")
-                            maximumLength: root.authManager.usernameMaxLength
-                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                    StackLayout {
+                        currentIndex: passwordRecoveryDialog.methodIndex
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: currentIndex === 0 ? emailResetForm.implicitHeight
+                                                                   : savedRecoveryForm.implicitHeight
+
+                        ColumnLayout {
+                            id: emailResetForm
+                            spacing: Theme.space8
                             Layout.fillWidth: true
+
+                            DiscordTextField {
+                                id: emailResetEmail
+                                objectName: "emailResetEmailField"
+                                placeholderText: qsTr("Email address")
+                                maximumLength: root.authManager.emailMaxLength
+                                inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoAutoUppercase
+                                enabled: !(root.authManager.recoveryPending
+                                    && root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest)
+                                    && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordButton {
+                                objectName: "requestEmailResetCodeButton"
+                                variant: "primary"
+                                text: root.authManager.recoveryPending
+                                        && root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
+                                    ? qsTr("Please wait…")
+                                    : root.authManager.emailResetCooldownSeconds > 0
+                                        ? (root.authManager.emailResetCodeRequested
+                                            ? qsTr("Send again in %1 s").arg(root.authManager.emailResetCooldownSeconds)
+                                            : qsTr("Try again in %1 s").arg(root.authManager.emailResetCooldownSeconds))
+                                        : (root.authManager.emailResetCodeRequested ? qsTr("Send another code") : qsTr("Send code"))
+                                enabled: emailResetEmail.text.trim().length > 0 && !root.authManager.recoveryPending
+                                    && !root.authManager.passwordResetComplete
+                                    && root.authManager.emailResetCooldownSeconds === 0
+                                Layout.fillWidth: true
+                                onClicked: {
+                                    root.authManager.requestEmailPasswordReset(emailResetEmail.text);
+                                }
+                            }
+                            Text {
+                                objectName: "emailResetRequestNotice"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
+                                    && root.authManager.recoveryNotice.length > 0
+                                text: root.authManager.recoveryNotice
+                                textFormat: Text.PlainText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                            Text {
+                                objectName: "emailResetRequestError"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailRequest
+                                    && root.authManager.recoveryError.length > 0
+                                text: root.authManager.recoveryError
+                                textFormat: Text.PlainText
+                                color: Theme.dangerText
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                            DiscordTextField {
+                                id: emailResetCode
+                                objectName: "emailResetCodeField"
+                                visible: root.authManager.emailResetCodeRequested
+                                placeholderText: qsTr("8-digit email code")
+                                maximumLength: 8
+                                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordTextField {
+                                id: emailResetPassword
+                                objectName: "emailResetPasswordField"
+                                visible: root.authManager.emailResetCodeRequested
+                                placeholderText: qsTr("New password")
+                                echoMode: TextInput.Password
+                                maximumLength: root.authManager.passwordMaxBytes
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordTextField {
+                                id: emailResetPasswordConfirm
+                                objectName: "emailResetPasswordConfirmField"
+                                visible: root.authManager.emailResetCodeRequested
+                                placeholderText: qsTr("Confirm new password")
+                                echoMode: TextInput.Password
+                                maximumLength: root.authManager.passwordMaxBytes
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordButton {
+                                objectName: "confirmEmailPasswordResetButton"
+                                visible: root.authManager.emailResetCodeRequested
+                                variant: "primary"
+                                text: root.authManager.recoveryPending ? qsTr("Please wait…") : qsTr("Reset password")
+                                enabled: emailResetEmail.text.trim().length > 0 && /^[0-9]{8}$/.test(emailResetCode.text)
+                                    && root.authManager.canResetPassword(emailResetPassword.text)
+                                    && emailResetPassword.text === emailResetPasswordConfirm.text
+                                    && !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                                onClicked: root.authManager.confirmEmailPasswordReset(emailResetEmail.text,
+                                    emailResetCode.text, emailResetPassword.text)
+                            }
+                            Text {
+                                objectName: "passwordRecoveryNotice"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailReset
+                                    && root.authManager.recoveryNotice.length > 0
+                                text: root.authManager.recoveryNotice
+                                textFormat: Text.PlainText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                            Text {
+                                objectName: "passwordRecoveryError"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.EmailReset
+                                    && root.authManager.recoveryError.length > 0
+                                text: root.authManager.recoveryError
+                                textFormat: Text.PlainText
+                                color: Theme.dangerText
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
                         }
-                        DiscordTextField {
-                            id: recoveryCode
-                            objectName: "savedRecoveryCodeField"
-                            placeholderText: qsTr("Recovery code")
-                            maximumLength: 52
-                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+
+                        ColumnLayout {
+                            id: savedRecoveryForm
+                            spacing: Theme.space8
                             Layout.fillWidth: true
-                        }
-                        Text {
-                            text: qsTr("32 characters")
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontCaption
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-                        DiscordTextField {
-                            id: recoveryPassword
-                            objectName: "recoveryPasswordField"
-                            placeholderText: qsTr("New password")
-                            echoMode: TextInput.Password
-                            maximumLength: root.authManager.passwordMaxBytes
-                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordTextField {
-                            id: recoveryPasswordConfirm
-                            objectName: "recoveryPasswordConfirmField"
-                            placeholderText: qsTr("Confirm new password")
-                            echoMode: TextInput.Password
-                            maximumLength: root.authManager.passwordMaxBytes
-                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                        }
-                        DiscordButton {
-                            objectName: "confirmRecoveryCodePasswordResetButton"
-                            variant: "primary"
-                            text: root.authManager.recoveryPending ? qsTr("Please wait…") : qsTr("Reset password")
-                            readonly property string normalizedCode: recoveryCode.text.replace(/[ -]/g, "").toUpperCase()
-                            enabled: recoveryUsername.text.trim().length > 0
-                                && /^(?:[A-Z2-7]{26}|[A-Z2-7]{32})$/.test(normalizedCode)
-                                && root.authManager.canResetPassword(recoveryPassword.text)
-                                && recoveryPassword.text === recoveryPasswordConfirm.text
-                                && !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
-                            Layout.fillWidth: true
-                            onClicked: root.authManager.resetPasswordWithRecoveryCode(recoveryUsername.text,
-                                recoveryCode.text, recoveryPassword.text)
-                        }
-                        Text {
-                            objectName: "recoveryCodeResetNotice"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.RecoveryCodeReset
-                                && root.authManager.recoveryNotice.length > 0
-                            text: root.authManager.recoveryNotice
-                            textFormat: Text.PlainText
-                            color: Theme.textMuted
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
-                        }
-                        Text {
-                            objectName: "recoveryCodeResetError"
-                            visible: root.authManager.recoveryFeedbackScope === App.AuthManager.RecoveryCodeReset
-                                && root.authManager.recoveryError.length > 0
-                            text: root.authManager.recoveryError
-                            textFormat: Text.PlainText
-                            color: Theme.dangerText
-                            font.pixelSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Accessible.role: Accessible.AlertMessage
+
+                            DiscordTextField {
+                                id: recoveryUsername
+                                objectName: "recoveryUsernameField"
+                                placeholderText: qsTr("Username")
+                                maximumLength: root.authManager.usernameMaxLength
+                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordTextField {
+                                id: recoveryCode
+                                objectName: "savedRecoveryCodeField"
+                                placeholderText: qsTr("Recovery code")
+                                maximumLength: 52
+                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: qsTr("32 characters")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontCaption
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                            DiscordTextField {
+                                id: recoveryPassword
+                                objectName: "recoveryPasswordField"
+                                placeholderText: qsTr("New password")
+                                echoMode: TextInput.Password
+                                maximumLength: root.authManager.passwordMaxBytes
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordTextField {
+                                id: recoveryPasswordConfirm
+                                objectName: "recoveryPasswordConfirmField"
+                                placeholderText: qsTr("Confirm new password")
+                                echoMode: TextInput.Password
+                                maximumLength: root.authManager.passwordMaxBytes
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                enabled: !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                            }
+                            DiscordButton {
+                                objectName: "confirmRecoveryCodePasswordResetButton"
+                                variant: "primary"
+                                text: root.authManager.recoveryPending ? qsTr("Please wait…") : qsTr("Reset password")
+                                readonly property string normalizedCode: recoveryCode.text.replace(/[ -]/g, "").toUpperCase()
+                                enabled: recoveryUsername.text.trim().length > 0
+                                    && /^(?:[A-Z2-7]{26}|[A-Z2-7]{32})$/.test(normalizedCode)
+                                    && root.authManager.canResetPassword(recoveryPassword.text)
+                                    && recoveryPassword.text === recoveryPasswordConfirm.text
+                                    && !root.authManager.recoveryPending && !root.authManager.passwordResetComplete
+                                Layout.fillWidth: true
+                                onClicked: root.authManager.resetPasswordWithRecoveryCode(recoveryUsername.text,
+                                    recoveryCode.text, recoveryPassword.text)
+                            }
+                            Text {
+                                objectName: "recoveryCodeResetNotice"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.RecoveryCodeReset
+                                    && root.authManager.recoveryNotice.length > 0
+                                text: root.authManager.recoveryNotice
+                                textFormat: Text.PlainText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                            Text {
+                                objectName: "recoveryCodeResetError"
+                                visible: root.authManager.recoveryFeedbackScope === App.AuthManager.RecoveryCodeReset
+                                    && root.authManager.recoveryError.length > 0
+                                text: root.authManager.recoveryError
+                                textFormat: Text.PlainText
+                                color: Theme.dangerText
+                                font.pixelSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.AlertMessage
+                            }
                         }
                     }
                 }
@@ -1060,43 +1069,47 @@ Item {
         }
     }
 
-    DiscordDialog {
-        id: updateDialog
-        objectName: "loginUpdateDialog"
-        title: qsTranslate("UpdateSettingsPage", "Updates")
-        headerCloseText: qsTr("Close")
-        preferredWidth: Math.min(Theme.dp(640), Math.max(1, root.width - Theme.space32))
-        constrainHeightToOverlay: true
+    Loader {
+        id: updateDialogLoader
+        active: false
+        sourceComponent: DiscordDialog {
+            objectName: "loginUpdateDialog"
+            title: updateButton.updateTitle
+            onClosed: updateDialogLoader.active = false
+            headerCloseText: qsTr("Close")
+            preferredWidth: Math.min(Theme.dp(640), Math.max(1, root.width - Theme.space32))
+            constrainHeightToOverlay: true
 
-        onAboutToShow: {
-            if (root.updateManager.state === App.UpdateState.Idle && !root.updateManager.startupPending)
-                root.updateManager.checkForUpdates();
-            root.updateManager.loadReleases();
-        }
-
-        contentItem: ScrollView {
-            id: updateScroll
-            clip: true
-            contentWidth: availableWidth
-            contentHeight: updatePanel.implicitHeight
-            implicitHeight: contentHeight
-            rightPadding: updateScrollBar.reservesSpace ? updateScrollBar.width + Theme.space8 : 0
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            ScrollBar.vertical: DiscordScrollBar {
-                id: updateScrollBar
-                parent: updateScroll
-                x: updateScroll.mirrored ? 0 : updateScroll.width - width
-                y: updateScroll.topPadding
-                height: updateScroll.availableHeight
-                policy: updateScroll.contentHeight > updateScroll.availableHeight
-                    ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+            onAboutToShow: {
+                if (root.updateManager.state === App.UpdateState.Idle && !root.updateManager.startupPending)
+                    root.updateManager.checkForUpdates();
+                root.updateManager.loadReleases();
             }
 
-            UpdatePanel {
-                id: updatePanel
-                updateManager: root.updateManager
-                showTitle: false
-                width: updateScroll.availableWidth
+            contentItem: ScrollView {
+                id: updateScroll
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: updatePanel.implicitHeight
+                implicitHeight: contentHeight
+                rightPadding: updateScrollBar.reservesSpace ? updateScrollBar.width + Theme.space8 : 0
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical: DiscordScrollBar {
+                    id: updateScrollBar
+                    parent: updateScroll
+                    x: updateScroll.mirrored ? 0 : updateScroll.width - width
+                    y: updateScroll.topPadding
+                    height: updateScroll.availableHeight
+                    policy: updateScroll.contentHeight > updateScroll.availableHeight
+                        ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                }
+
+                UpdatePanel {
+                    id: updatePanel
+                    updateManager: root.updateManager
+                    showTitle: false
+                    width: updateScroll.availableWidth
+                }
             }
         }
     }
@@ -1112,13 +1125,14 @@ Item {
         iconColor: (root.updateManager.state === App.UpdateState.UpdateAvailable
             || root.updateManager.state === App.UpdateState.ReadyToApply)
             ? Theme.link : Theme.textNormal
-        Accessible.name: updateDialog.title
+        readonly property string updateTitle: qsTranslate("UpdateSettingsPage", "Updates")
+        Accessible.name: updateTitle
         Loader {
-            active: updateButton.hovered && updateDialog.title !== ""
+            active: updateButton.hovered && updateButton.updateTitle !== ""
             sourceComponent: PlainToolTip {
                 parent: updateButton
                 visible: true
-                text: updateDialog.title
+                text: updateButton.updateTitle
             }
         }
         anchors {

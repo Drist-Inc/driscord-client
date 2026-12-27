@@ -143,8 +143,9 @@ Item {
         target: root.session
         function onCallChanged() { root.followOverlayCall() }
         function onInviteVoiceUnavailable(message: string) {
-            inviteVoiceUnavailableDialog.message = message;
-            inviteVoiceUnavailableDialog.open();
+            inviteVoiceUnavailableLoader.message = message;
+            inviteVoiceUnavailableLoader.active = true;
+            (inviteVoiceUnavailableLoader.item as DiscordDialog)?.open();
         }
     }
 
@@ -210,7 +211,8 @@ Item {
         id: settingsKeyboardGuard
         target: InputMethod
         enabled: root.mobile && root.Window.active
-            && (settingsDialog.visible || ((serverSettingsDialogLoader.item as ServerSettingsDialog)?.visible ?? false))
+            && (((settingsDialogLoader.item as SettingsDialog)?.visible ?? false)
+                || ((serverSettingsDialogLoader.item as ServerSettingsDialog)?.visible ?? false))
         function onVisibleChanged() {
             // Android can replay an earlier IME show after the modal takes focus.
             if (InputMethod.visible && !root.settingsEditorFocused())
@@ -394,7 +396,7 @@ Item {
                 return qsTr("Update %1 is available and will be installed on restart").arg(updates.latestVersion);
             }
             Layout.fillWidth: true
-            onActivated: settingsDialog.openAdvanced()
+            onActivated: root.ensureSettingsDialog()?.openAdvanced()
             onClosed: root.updateManager.dismissNotice()
         }
 
@@ -460,7 +462,7 @@ Item {
                 visible: !root.compactLayout && !root.channelListCollapsed
                 canCollapse: root.layoutServerId >= 0
                 externalDock: root.channelListCollapsed ? collapsedSidebarDockLayout : null
-                memberProfileOpen: serverMemberDialog.visible
+                memberProfileOpen: (serverMemberDialogLoader.item as ServerMemberDialog)?.visible ?? false
                 railWidth: serverCol.width
                 z: 1
                 Layout.preferredWidth: root.sidebarWidth
@@ -493,7 +495,13 @@ Item {
                 onServerSettingsRequested: {
                     root.requestSettings(MainScreen.SettingsTarget.Server);
                 }
-                onShareRequested: root.media.sharing ? shareDialog.openForEditing() : shareDialog.open()
+                onShareRequested: {
+                    const dialog = root.ensureShareDialog();
+                    if (root.media.sharing)
+                        dialog?.openForEditing();
+                    else
+                        dialog?.open();
+                }
                 onCameraRequested: root.openCamera()
                 onInviteUsersRequested: inviteUsersDialogLoader.openWith(item => (item as InviteUsersDialog).open())
                 onCreateChannelRequested: createChannelDialogLoader.openWith(item => (item as CreateChannelDialog).open())
@@ -503,11 +511,11 @@ Item {
                     root.requestSettings(MainScreen.SettingsTarget.Group);
                 }
                 onGroupClearHistoryRequested: conversationId => {
-                    clearGroupHistoryDialog.conversationId = conversationId;
+                    clearGroupHistoryLoader.conversationId = conversationId;
                     root.requestSettings(MainScreen.SettingsTarget.ClearGroupHistory);
                 }
-                onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
-                onKickMemberRequested: userId => serverMemberDialog.confirmKick(userId)
+                onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
+                onKickMemberRequested: userId => root.ensureServerMemberDialog()?.confirmKick(userId)
                 onCollapseRequested: {
                     root.sidebarCollapsed = true;
                     showChannels.forceActiveFocus();
@@ -614,19 +622,19 @@ Item {
                 membersVisible: membersPanel.visible
                 onMembersRequested: if (root.mobile) membersDrawer.open()
                 onCameraRequested: root.openCamera()
-                onShareSettingsRequested: anchor => shareDialog.openForEditing(anchor.Window.window.contentItem)
+                onShareSettingsRequested: anchor => root.ensureShareDialog()?.openForEditing(anchor.Window.window.contentItem)
                 onLeaveCallRequested: root.session.leaveCall()
                 onNewMessageRequested: newDirectDialogLoader.openWith(item => (item as NewDirectDialog).open())
                 onGroupClearHistoryRequested: conversationId => {
-                    clearGroupHistoryDialog.conversationId = conversationId;
+                    clearGroupHistoryLoader.conversationId = conversationId;
                     root.requestSettings(MainScreen.SettingsTarget.ClearGroupHistory);
                 }
                 onCreateServerRequested: createServerDialogLoader.openWith(item => (item as CreateServerDialog).open())
                 onJoinServerRequested: root.openJoinInviteDialog(dialog => dialog.open())
                 onInviteUsersRequested: inviteUsersDialogLoader.openWith(item => (item as InviteUsersDialog).open())
                 onCreateChannelRequested: createChannelDialogLoader.openWith(item => (item as CreateChannelDialog).open())
-                onKickMemberRequested: userId => serverMemberDialog.confirmKick(userId)
-                onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
+                onKickMemberRequested: userId => root.ensureServerMemberDialog()?.confirmKick(userId)
+                onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
                 visible: !(root.mobile && root.voiceChannelChatOpen)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -664,7 +672,7 @@ Item {
                         avatarTint: root.avatarTint
                         onBackRequested: root.handleBack()
                         onPanelCloseRequested: root.session.closeVoiceChannelChat()
-                        onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
+                        onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
                     }
                 }
             }
@@ -692,21 +700,28 @@ Item {
                 Layout.preferredWidth: root.membersWidth
                 Layout.fillHeight: true
 
-                ServerMembersPanel {
+                Loader {
                     anchors.fill: parent
-                    color: clientWallpaper.ready && !root.mobile ? Theme.clientWallpaperSurface(Theme.bgSecondary) : Theme.bgSecondary
-                    directory: root.session.directory
-                    avatarTint: root.avatarTint
-                    visible: !root.groupContent && root.session.directory.selectedServerId >= 0
-                    onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
+                    active: membersPanel.visible
+                    sourceComponent: root.groupContent ? groupMembers : serverMembers
                 }
-                GroupMembersPanel {
-                    anchors.fill: parent
-                    color: clientWallpaper.ready && !root.mobile ? Theme.clientWallpaperSurface(Theme.bgSecondary) : Theme.bgSecondary
-                    messages: root.session.messages
-                    avatarTint: root.avatarTint
-                    visible: root.groupContent
-                    onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
+                Component {
+                    id: serverMembers
+                    ServerMembersPanel {
+                        color: clientWallpaper.ready && !root.mobile ? Theme.clientWallpaperSurface(Theme.bgSecondary) : Theme.bgSecondary
+                        directory: root.session.directory
+                        avatarTint: root.avatarTint
+                        onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
+                    }
+                }
+                Component {
+                    id: groupMembers
+                    GroupMembersPanel {
+                        color: clientWallpaper.ready && !root.mobile ? Theme.clientWallpaperSurface(Theme.bgSecondary) : Theme.bgSecondary
+                        messages: root.session.messages
+                        avatarTint: root.avatarTint
+                        onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
+                    }
                 }
 
                 Item {
@@ -829,7 +844,7 @@ Item {
     Connections {
         target: root.tray
         function onUpdatesRequested() {
-            settingsDialog.openAdvanced();
+            root.ensureSettingsDialog()?.openAdvanced();
         }
     }
     Connections {
@@ -842,38 +857,53 @@ Item {
         }
     }
 
-    SettingsDialog {
-        mobile: root.mobile
-        deferContent: true
-        application: root.application
-        spaceScene: root.session.spaceScene
-        id: settingsDialog
-        authManager: root.authManager
-        audio: root.audio
-        activities: root.session.activities
+    Loader {
+        id: settingsDialogLoader
+        active: false
+        sourceComponent: SettingsDialog {
+            mobile: root.mobile
+            deferContent: true
+            application: root.application
+            spaceScene: root.session.spaceScene
+            authManager: root.authManager
+            audio: root.audio
+            activities: root.session.activities
 
-        media: root.media
-        updateManager: root.updateManager
-        logExporter: root.logExporter
+            media: root.media
+            updateManager: root.updateManager
+            logExporter: root.logExporter
 
-        avatarTint: root.avatarTint
-        keybinds: root.keybinds
-        sleepBlocker: root.sleepBlocker
-        overlaySettings: root.overlaySettings
-        languageSettings: root.languageSettings
-        tray: root.tray
-        objectName: "settingsDialog"
-        profile: root.session.profile
-        messages: root.session.messages
-        directory: root.session.directory
-        inCall: root.session.call !== null
+            avatarTint: root.avatarTint
+            keybinds: root.keybinds
+            sleepBlocker: root.sleepBlocker
+            overlaySettings: root.overlaySettings
+            languageSettings: root.languageSettings
+            tray: root.tray
+            objectName: "settingsDialog"
+            profile: root.session.profile
+            messages: root.session.messages
+            directory: root.session.directory
+            inCall: root.session.call !== null
+        }
     }
-    ShareDialog {
-        id: shareDialog
-        media: root.media
-        publicationAllowed: root.session.call !== null && root.session.call.canStream
-        maxHeight: root.session.call !== null ? root.session.call.streamMaxHeight : 0
-        maxFps: root.session.call !== null ? root.session.call.streamMaxFps : 0
+    function ensureSettingsDialog(): SettingsDialog {
+        settingsDialogLoader.active = true;
+        return settingsDialogLoader.item as SettingsDialog;
+    }
+    Loader {
+        id: shareDialogLoader
+        active: false
+        sourceComponent: ShareDialog {
+            parent: root
+            media: root.media
+            publicationAllowed: root.session.call !== null && root.session.call.canStream
+            maxHeight: root.session.call !== null ? root.session.call.streamMaxHeight : 0
+            maxFps: root.session.call !== null ? root.session.call.streamMaxFps : 0
+        }
+    }
+    function ensureShareDialog(): ShareDialog {
+        shareDialogLoader.active = true;
+        return shareDialogLoader.item as ShareDialog;
     }
     component AsyncDialogLoader: Loader {
         id: dialogLoader
@@ -940,26 +970,33 @@ Item {
             directory: root.session.directory
             avatarTint: root.avatarTint
             messages: root.session.messages
-            onMemberProfileRequested: (userId, anchor) => serverMemberDialog.toggleAt(userId, anchor)
+            onMemberProfileRequested: (userId, anchor) => root.ensureServerMemberDialog()?.toggleAt(userId, anchor)
         }
     }
-    ServerMemberDialog {
-        id: serverMemberDialog
-        parent: anchorItem ? anchorItem.Overlay.overlay : root.Overlay.overlay
-        directory: root.session.directory
-        messages: root.session.messages
-        avatarTint: root.avatarTint
-        onJoinRequested: channelId => {
-            root.session.joinVoiceChannel(root.session.directory.selectedServerId, channelId);
-            root.showConversation();
+    Loader {
+        id: serverMemberDialogLoader
+        active: false
+        sourceComponent: ServerMemberDialog {
+            parent: anchorItem ? anchorItem.Overlay.overlay : root.Overlay.overlay
+            directory: root.session.directory
+            messages: root.session.messages
+            avatarTint: root.avatarTint
+            onJoinRequested: channelId => {
+                root.session.joinVoiceChannel(root.session.directory.selectedServerId, channelId);
+                root.showConversation();
+            }
+            onMessageRequested: userId => {
+                root.session.openDirect(userId);
+                root.showConversation();
+            }
+            canInviteToCall: root.session.call !== null
+            invitingToSpaceRoom: root.session.call !== null && root.session.call.spaceRoomId > 0
+            onInviteToCallRequested: userId => root.session.inviteToCall(userId)
         }
-        onMessageRequested: userId => {
-            root.session.openDirect(userId);
-            root.showConversation();
-        }
-        canInviteToCall: root.session.call !== null
-        invitingToSpaceRoom: root.session.call !== null && root.session.call.spaceRoomId > 0
-        onInviteToCallRequested: userId => root.session.inviteToCall(userId)
+    }
+    function ensureServerMemberDialog(): ServerMemberDialog {
+        serverMemberDialogLoader.active = true;
+        return serverMemberDialogLoader.item as ServerMemberDialog;
     }
     AsyncDialogLoader {
         id: newDirectDialogLoader
@@ -969,70 +1006,78 @@ Item {
             onConversationOpened: root.showConversation()
         }
     }
-    DiscordDialog {
-        id: inviteVoiceUnavailableDialog
-        objectName: "inviteVoiceUnavailableDialog"
+    Loader {
+        id: inviteVoiceUnavailableLoader
+        active: false
         property string message: ""
-        title: qsTr("Voice channel unavailable")
-        preferredWidth: Math.min(Theme.dp(480), root.width - Theme.space32)
-        acceptText: qsTr("Close")
-        acceptVariant: "neutral"
-        acceptObjectName: "closeInviteVoiceUnavailableButton"
-        Text {
-            objectName: "inviteVoiceUnavailableMessage"
-            width: parent.width
-            text: inviteVoiceUnavailableDialog.message
-            textFormat: Text.PlainText
-            color: Theme.textNormal
-            font.pixelSize: Theme.fontBody
-            wrapMode: Text.Wrap
-        }
-    }
-    DiscordDialog {
-        id: clearGroupHistoryDialog
-        objectName: "clearGroupHistoryDialog"
-        property int conversationId: -1
-        property bool submitted: false
-        title: qsTr("Clear chat history")
-        preferredWidth: 440
-        acceptText: root.session.messages.groupHistoryClearing ? qsTr("Clearing...") : qsTr("Clear history")
-        rejectText: qsTr("Cancel")
-        acceptVariant: "danger"
-        acceptKeepsOpen: true
-        acceptEnabled: !root.session.messages.groupHistoryClearing
-        acceptObjectName: "confirmClearGroupHistoryButton"
-        onAboutToShow: clearGroupHistoryDialog.submitted = false
-        onAcceptAction: {
-            clearGroupHistoryDialog.submitted = true;
-            root.session.messages.clearGroupHistory(clearGroupHistoryDialog.conversationId);
-        }
-        ColumnLayout {
-            width: parent.width
-            spacing: Theme.space12
+        sourceComponent: DiscordDialog {
+            objectName: "inviteVoiceUnavailableDialog"
+            title: qsTr("Voice channel unavailable")
+            preferredWidth: Math.min(Theme.dp(480), root.width - Theme.space32)
+            acceptText: qsTr("Close")
+            acceptVariant: "neutral"
+            acceptObjectName: "closeInviteVoiceUnavailableButton"
             Text {
-                text: qsTr("Clear this group's chat history only for you on this device? Other members will keep their messages.")
+                objectName: "inviteVoiceUnavailableMessage"
+                width: parent.width
+                text: inviteVoiceUnavailableLoader.message
+                textFormat: Text.PlainText
                 color: Theme.textNormal
                 font.pixelSize: Theme.fontBody
                 wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            Text {
-                objectName: "clearGroupHistoryError"
-                visible: clearGroupHistoryDialog.submitted && root.session.messages.groupHistoryError !== ""
-                text: root.session.messages.groupHistoryError
-                textFormat: Text.PlainText
-                color: Theme.dangerText
-                font.pixelSize: Theme.fontBody
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
             }
         }
-        Connections {
-            target: root.session.messages
-            function onGroupHistoryChanged() {
-                if (clearGroupHistoryDialog.visible && clearGroupHistoryDialog.submitted
-                        && !root.session.messages.groupHistoryClearing && root.session.messages.groupHistoryError === "")
-                    clearGroupHistoryDialog.close();
+    }
+    Loader {
+        id: clearGroupHistoryLoader
+        active: false
+        property int conversationId: -1
+        sourceComponent: DiscordDialog {
+            id: clearGroupHistoryDialog
+            objectName: "clearGroupHistoryDialog"
+            readonly property int conversationId: clearGroupHistoryLoader.conversationId
+            property bool submitted: false
+            title: qsTr("Clear chat history")
+            preferredWidth: 440
+            acceptText: root.session.messages.groupHistoryClearing ? qsTr("Clearing...") : qsTr("Clear history")
+            rejectText: qsTr("Cancel")
+            acceptVariant: "danger"
+            acceptKeepsOpen: true
+            acceptEnabled: !root.session.messages.groupHistoryClearing
+            acceptObjectName: "confirmClearGroupHistoryButton"
+            onAboutToShow: clearGroupHistoryDialog.submitted = false
+            onAcceptAction: {
+                clearGroupHistoryDialog.submitted = true;
+                root.session.messages.clearGroupHistory(clearGroupHistoryDialog.conversationId);
+            }
+            ColumnLayout {
+                width: parent.width
+                spacing: Theme.space12
+                Text {
+                    text: qsTr("Clear this group's chat history only for you on this device? Other members will keep their messages.")
+                    color: Theme.textNormal
+                    font.pixelSize: Theme.fontBody
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+                Text {
+                    objectName: "clearGroupHistoryError"
+                    visible: clearGroupHistoryDialog.submitted && root.session.messages.groupHistoryError !== ""
+                    text: root.session.messages.groupHistoryError
+                    textFormat: Text.PlainText
+                    color: Theme.dangerText
+                    font.pixelSize: Theme.fontBody
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+            Connections {
+                target: root.session.messages
+                function onGroupHistoryChanged() {
+                    if (clearGroupHistoryDialog.visible && clearGroupHistoryDialog.submitted
+                            && !root.session.messages.groupHistoryClearing && root.session.messages.groupHistoryError === "")
+                        clearGroupHistoryDialog.close();
+                }
             }
         }
     }
@@ -1070,7 +1115,7 @@ Item {
         joinInviteDialogLoader.requested = true;
     }
     function handleBack(): bool {
-        if (settingsDialog.handleBack()) return true;
+        if ((settingsDialogLoader.item as SettingsDialog)?.handleBack()) return true;
         if (membersDrawer.visible) {
             membersDrawer.close();
             return true;
@@ -1111,7 +1156,7 @@ Item {
 
     function openUpdateSettings() {
         root.showConversation();
-        settingsDialog.openAdvanced();
+        root.ensureSettingsDialog()?.openAdvanced();
     }
 
     function requestSettings(target: int) {
@@ -1130,13 +1175,17 @@ Item {
             root.forceActiveFocus(Qt.PopupFocusReason);
         switch (target) {
         case MainScreen.SettingsTarget.Account:
-            settingsDialog.open();
-            root.focusSettings(settingsDialog.contentItem);
+        case MainScreen.SettingsTarget.ProfileAppearance: {
+            const dialog = root.ensureSettingsDialog();
+            if (!dialog)
+                return;
+            if (target === MainScreen.SettingsTarget.ProfileAppearance)
+                dialog.openProfileAppearance();
+            else
+                dialog.open();
+            root.focusSettings(dialog.contentItem);
             return;
-        case MainScreen.SettingsTarget.ProfileAppearance:
-            settingsDialog.openProfileAppearance();
-            root.focusSettings(settingsDialog.contentItem);
-            return;
+        }
         case MainScreen.SettingsTarget.Server: {
             serverSettingsDialogLoader.openWith(item => {
                 const dialog = item as ServerSettingsDialog;
@@ -1149,7 +1198,8 @@ Item {
             contentPanel.openGroupSettings();
             return;
         case MainScreen.SettingsTarget.ClearGroupHistory:
-            clearGroupHistoryDialog.open();
+            clearGroupHistoryLoader.active = true;
+            (clearGroupHistoryLoader.item as DiscordDialog)?.open();
             return;
         case MainScreen.SettingsTarget.None:
             return;
@@ -1276,10 +1326,10 @@ Item {
             createServerDialogLoader.openWith(item => (item as CreateServerDialog).open());
             return;
         case App.Keybinds.OpenSettings:
-            settingsDialog.open();
+            root.ensureSettingsDialog()?.open();
             return;
         case App.Keybinds.ShowKeybinds:
-            settingsDialog.openKeybinds();
+            root.ensureSettingsDialog()?.openKeybinds();
             return;
         case App.Keybinds.ToggleOverlayEdit:
             root.overlaySettings.editing = !root.overlaySettings.editing;

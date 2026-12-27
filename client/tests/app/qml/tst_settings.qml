@@ -868,7 +868,7 @@ UiTestCase {
             session.content = App.Session.Content.SpaceChannel
         }
         const screen = load("MainScreen", {session:session,width:1100,height:700}, testCase.Window.contentItem)
-        const dialog = child(screen, "settingsDialog")
+        const dialog = screen.ensureSettingsDialog()
         compare(dialog.activities, session.activities)
         dialog.currentPage = 2
         dialog.open()

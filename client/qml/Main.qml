@@ -163,9 +163,14 @@ ApplicationWindow {
         }
     }
 
-    CallProxyDialog {
-        id: startupProxyDialog
-        application: root.application
+    Loader {
+        id: startupProxyDialogLoader
+        active: false
+        onLoaded: (item as CallProxyDialog)?.open()
+        sourceComponent: CallProxyDialog {
+            application: root.application
+            onClosed: startupProxyDialogLoader.active = false
+        }
     }
 
     ColumnLayout {
@@ -232,7 +237,7 @@ ApplicationWindow {
                     topMargin: Theme.space16 + root.SafeArea.margins.top
                     rightMargin: Theme.space16 + root.SafeArea.margins.right
                 }
-                onClicked: startupProxyDialog.open()
+                onClicked: startupProxyDialogLoader.active = true
             }
         }
 

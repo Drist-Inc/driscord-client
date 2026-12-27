@@ -980,7 +980,6 @@ UiTestCase {
             verify(row !== null);
             verify(otherRow !== null);
             const loader = child(screen, "streamPreviewLoader");
-            const profilePopup = child(screen, "serverMemberDialog");
             mouseMove(row, row.width / 2, row.height / 2);
             if (data.alreadyOpen) {
                 tryCompare(loader, "active", true);
@@ -991,6 +990,7 @@ UiTestCase {
             }
             compare(requests(), 1);
             mouseClick(row, row.width / 2, row.height / 2);
+            const profilePopup = child(screen, "serverMemberDialog");
             tryCompare(profilePopup, "opened", true);
             compare(profilePopup.userId, 9);
             tryCompare(loader, "active", false);
@@ -3142,8 +3142,6 @@ UiTestCase {
             width: testCase.width,
             height: testCase.height
         }, testCase.Window.contentItem);
-        const profile = child(panel, "serverMemberDialog");
-        const confirmation = child(profile, "kickMemberConfirmation");
         const sidebar = child(panel, "sidebarResizeHandle").parent;
         tryVerify(() => memberRowFor(sidebar, "u:7") !== null);
         const bob = memberRowFor(sidebar, "u:7");
@@ -3159,6 +3157,8 @@ UiTestCase {
         tryCompare(menu, "opened", true);
         compare(menu.key, "u:7");
         child(menu, "menuKickMember").triggered();
+        const profile = child(panel, "serverMemberDialog");
+        const confirmation = child(profile, "kickMemberConfirmation");
         compare(profile.canKick, true);
         compare(profile.userId, 7);
         tryCompare(confirmation, "opened", true);
@@ -4289,8 +4289,7 @@ UiTestCase {
         }, testCase.Window.contentItem);
         const panel = child(screen, "contentPanel");
         const view = panel.view;
-        const dialog = child(screen, "shareDialog");
-        const defaultParent = dialog.parent;
+        compare(findChild(screen, "shareDialog"), null);
 
         try {
             call.toggleFocus(App.TileKind.Stream, "me");
@@ -4299,12 +4298,13 @@ UiTestCase {
             const settingsButton = child(tile, "shareSettingsButton");
             tryVerify(() => settingsButton.visible);
             settingsButton.clicked();
+            const dialog = child(screen, "shareDialog");
             tryCompare(dialog, "opened", true);
             tryCompare(dialog, "editMode", true);
             compare(dialog.parent, testCase.Window.window.contentItem);
             dialog.close();
             tryCompare(dialog, "visible", false);
-            compare(dialog.parent, defaultParent);
+            compare(dialog.parent, screen);
 
             if (Platform.supportsSeparateWindows) {
                 tile.fullscreenToggled();
@@ -4321,7 +4321,7 @@ UiTestCase {
                 compare(dialog.parent, fullscreenWindow.contentItem);
                 dialog.close();
                 tryCompare(dialog, "visible", false);
-                compare(dialog.parent, defaultParent);
+                compare(dialog.parent, screen);
                 view.leaveFullscreen();
                 tryCompare(view, "fullscreen", false);
             }

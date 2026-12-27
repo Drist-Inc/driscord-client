@@ -348,16 +348,22 @@ Rectangle {
         }
     }
 
-    GroupConversationDialog {
-        id: groupConversationDialog
-        session: root.session
-        avatarTint: root.avatarTint
-        onMemberProfileRequested: (userId, anchor) => root.memberProfileRequested(userId, anchor)
+    Loader {
+        id: groupConversationDialogLoader
+        active: false
+        sourceComponent: GroupConversationDialog {
+            session: root.session
+            avatarTint: root.avatarTint
+            onMemberProfileRequested: (userId, anchor) => root.memberProfileRequested(userId, anchor)
+            onClosed: groupConversationDialogLoader.active = false
+        }
     }
 
     function openGroupSettings() {
-        if (root.session.messages.groupId > 0)
-            groupConversationDialog.openFor("overview");
+        if (root.session.messages.groupId <= 0)
+            return;
+        groupConversationDialogLoader.active = true;
+        (groupConversationDialogLoader.item as GroupConversationDialog)?.openFor("overview");
     }
 
     Loader {

@@ -331,10 +331,11 @@ UiTestCase {
         const window = load("Main", {}, null);
         try {
             const button = child(window, "loginProxyButton");
-            const dialog = child(window, "callProxyDialog");
+            compare(findChild(window, "callProxyDialog"), null);
             compare(application.screen, App.Application.Restoring);
             verify(button.visible);
             button.clicked();
+            const dialog = child(window, "callProxyDialog");
             tryCompare(dialog, "opened", true);
             child(dialog, "callProxyCustom").clicked();
             const mode = child(dialog, "callProxyType");
@@ -353,9 +354,11 @@ UiTestCase {
             application.failRestore();
             tryCompare(application, "screen", App.Application.Login);
             verify(button.visible && dialog.opened);
+            let cleared = false;
+            dialog.closed.connect(() => cleared = link.text === "");
             dialog.acceptAction();
-            tryCompare(dialog, "visible", false);
-            tryCompare(link, "text", "");
+            tryVerify(() => findChild(window, "callProxyDialog") === null);
+            verify(cleared);
             compare(application.callProxySettings.type, "link");
             verify(application.callProxySettings.allTraffic);
             verify(!application.callProxySettings.link);

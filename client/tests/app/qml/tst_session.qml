@@ -7,6 +7,20 @@ UiTestCase {
     id: testCase
     name: "Session"
 
+    function test_homeDoesNotCreateDialogsOrMemberPanels() {
+        const screen = load("MainScreen", {session: session, width: 1100, height: 700},
+                            testCase.Window.contentItem);
+        try {
+            verify(waitForRendering(screen));
+            verify(!screen.handleBack());
+            for (const name of ["settingsDialog", "shareDialog", "serverMemberDialog", "inviteVoiceUnavailableDialog",
+                                "clearGroupHistoryDialog", "groupConversationDialog", "serverMembersPanel", "groupMembersPanel"])
+                compare(findChild(screen, name), null, name);
+        } finally {
+            screen.destroy();
+        }
+    }
+
     function test_inviteVoiceFailureUsesOneNeutralCloseModal() {
         const screen = load("MainScreen", {session: session, width: 1100, height: 700},
                             testCase.Window.contentItem);
@@ -140,14 +154,15 @@ UiTestCase {
     function test_loginCanDownloadAndInstallWithoutSigningIn() {
         updateManager.state = App.UpdateState.Disabled;
         const screen = load("LoginScreen", {width: 700, height: 500}, testCase.Window.contentItem);
+        compare(findChild(screen, "loginUpdateDialog"), null);
         const entry = child(screen, "loginUpdateButton");
         verify(!entry.visible);
         updateManager.state = App.UpdateState.Idle;
         tryCompare(entry, "visible", true);
         mouseClick(entry);
 
-        const dialog = child(screen, "loginUpdateDialog");
-        const action = child(dialog, "updateActionButton");
+        let dialog = child(screen, "loginUpdateDialog");
+        let action = child(dialog, "updateActionButton");
         tryCompare(dialog, "opened", true);
         compare(updateManager.checkCount, 1);
         compare(updateManager.loadReleasesCount, 1);
@@ -165,8 +180,10 @@ UiTestCase {
         compare(action.text, "Downloading… 48%");
         verify(!action.enabled);
         mouseClick(child(dialog, "dialogHeaderCloseButton"));
-        tryCompare(dialog, "visible", false);
+        tryVerify(() => findChild(screen, "loginUpdateDialog") === null);
         mouseClick(entry);
+        dialog = child(screen, "loginUpdateDialog");
+        action = child(dialog, "updateActionButton");
         tryCompare(dialog, "opened", true);
         compare(action.text, "Downloading… 48%");
         compare(updateManager.checkCount, 1);
@@ -335,7 +352,7 @@ UiTestCase {
             const dialog = child(screen, "loginUpdateDialog");
             tryCompare(dialog, "opened", true);
             dialog.close();
-            tryCompare(dialog, "opened", false);
+            tryVerify(() => findChild(screen, "loginUpdateDialog") === null);
 
             screen.width = 320;
             tryVerify(() => centered() && bottomPaddingFits()
@@ -428,8 +445,10 @@ UiTestCase {
     function test_passwordRecoveryOffersEmailAndSavedCodePaths() {
         const screen = load("LoginScreen", {width: 700, height: 500}, testCase.Window.contentItem);
         try {
-            mouseClick(child(screen, "forgotPasswordButton"));
-            const dialog = child(screen, "passwordRecoveryDialog");
+            compare(findChild(screen, "passwordRecoveryDialog"), null);
+            const forgot = child(screen, "forgotPasswordButton");
+            mouseClick(forgot);
+            let dialog = child(screen, "passwordRecoveryDialog");
             tryCompare(dialog, "opened", true);
             const initialHeight = dialog.height;
 
@@ -486,12 +505,12 @@ UiTestCase {
 
             const closeRecovery = child(dialog, "dialogHeaderCloseButton");
             verify(closeRecovery.visible);
+            compare(code.text, "", "successful recovery clears the email code");
+            compare(password.text, "", "successful recovery clears the new password");
             mouseClick(closeRecovery);
-            tryCompare(dialog, "opened", false);
-            tryCompare(code, "text", "", 5000, "leaving recovery clears the email code");
-            tryCompare(password, "text", "", 5000, "leaving recovery clears the new password");
-            tryCompare(dialog, "visible", false);
-            dialog.open();
+            tryVerify(() => findChild(screen, "passwordRecoveryDialog") === null);
+            mouseClick(forgot);
+            dialog = child(screen, "passwordRecoveryDialog");
             tryCompare(dialog, "opened", true);
             child(dialog, "passwordRecoveryMethods").currentIndex = 1;
             verify(!child(dialog, "emailResetRequestNotice").visible,
@@ -511,6 +530,9 @@ UiTestCase {
             recoveryCode.text = "A".repeat(32);
             recoveryReset.clicked();
             tryCompare(authManager, "passwordResetComplete", true);
+            updateManager.updateRequired = true;
+            tryVerify(() => findChild(screen, "passwordRecoveryDialog") === null);
+            compare(authManager.passwordResetComplete, false);
         } finally {
             screen.destroy();
         }
@@ -800,7 +822,8 @@ UiTestCase {
         }
         tryVerify(() => tileKeys() === "peer:Alice,peer:Bob,stream:Bob", 1000, tileKeys())
         compare(child(screen, "voiceLocation").text, "Team / General")
-        compare(child(screen, "settingsDialog").inCall, true)
+        const settings = screen.ensureSettingsDialog()
+        compare(settings.inCall, true)
 
         started.setRow({ key: "me", label: "Alice A" })
         tryVerify(() => grid.itemAt(0).label === "Alice A")
@@ -829,12 +852,11 @@ UiTestCase {
 
         session.endCall()
         compare(panel.view, null)
-        compare(child(screen, "settingsDialog").inCall, false)
+        compare(settings.inCall, false)
         tryVerify(() => findChild(screen, "voiceStatusBanner") === null)
         tryVerify(() => findChild(screen, "tileGrid") === null)
 
-        const settings = child(screen, "settingsDialog")
-        settings.openAdvanced()
+        screen.openUpdateSettings()
         tryCompare(settings, "opened", true)
         compare(settings.currentPage, settings.advancedPage)
         settings.close()
@@ -926,7 +948,7 @@ UiTestCase {
             compare(child(menu, "selfProfileName").decoration.style, catalog.displayNameStyles[0].style)
             verify(child(menu, "selfProfileCopyIdButton").enabled)
 
-            const settings = child(screen, "settingsDialog")
+            const settings = screen.ensureSettingsDialog()
             settings.currentPage = settings.sectionIds.indexOf("appearance")
             mouseClick(child(menu, "selfProfileEditButton"))
             tryCompare(menu, "visible", false)
@@ -1060,8 +1082,9 @@ UiTestCase {
         const screen = load("MainScreen", { session: session, width: 1100, height: 700 },
                             testCase.Window.contentItem)
         waitForRendering(screen)
-        const settings = child(screen, "settingsDialog")
+        compare(findChild(screen, "settingsDialog"), null)
         keyClick(Qt.Key_Slash, Qt.ControlModifier)
+        const settings = child(screen, "settingsDialog")
         tryCompare(settings, "opened", true)
         compare(settings.currentPage, settings.keybindsPage)
 
@@ -1294,24 +1317,42 @@ UiTestCase {
         const corner = toggle.mapToItem(screen, 0, 0)
         compare(corner.x + toggle.width, screen.width - Theme.space16)
         mouseClick(toggle)
-        tryCompare(members, "visible", false)
+        tryVerify(() => findChild(screen, "serverMembersPanel") === null)
         compare(toggle.checked, false)
         tryCompare(content, "width", expandedWidth + Theme.membersPanelWidth)
         compare(toggle.mapToItem(screen, 0, 0), corner)
 
         directory.selectedServerId = 2
-        compare(members.visible, false)
+        compare(findChild(screen, "serverMembersPanel"), null)
         directory.selectedServerId = -1
-        compare(members.visible, false)
+        compare(findChild(screen, "serverMembersPanel"), null)
         compare(toggle.visible, false)
         directory.selectedServerId = 1
         compare(toggle.visible, true)
-        compare(members.visible, false)
+        compare(findChild(screen, "serverMembersPanel"), null)
         mouseClick(toggle)
-        tryCompare(members, "visible", true)
+        tryCompare(child(screen, "serverMembersPanel"), "visible", true)
         compare(toggle.checked, true)
         tryCompare(content, "width", expandedWidth)
         screen.destroy()
+    }
+
+    function test_groupSettingsLoadOnlyForAnOpenGroup() {
+        const panel = load("ContentPanel", {session: session, width: 900, height: 600},
+                           testCase.Window.contentItem);
+        try {
+            panel.openGroupSettings();
+            compare(findChild(panel, "groupConversationDialog"), null);
+            session.messages.openGroup(9);
+            panel.openGroupSettings();
+            const dialog = child(panel, "groupConversationDialog");
+            tryCompare(dialog, "opened", true);
+            compare(dialog.conversationId, 9);
+            dialog.close();
+            tryVerify(() => findChild(panel, "groupConversationDialog") === null);
+        } finally {
+            panel.destroy();
+        }
     }
 
     function test_groupMembersPanelIsSeparateAndGroupGearOpensOverview() {
@@ -1328,7 +1369,7 @@ UiTestCase {
         const toggle = child(screen, "membersToggleButton")
         waitForRendering(screen)
         verify(panel.visible)
-        compare(child(screen, "serverMembersPanel").visible, false)
+        compare(findChild(screen, "serverMembersPanel"), null)
         const members = child(panel, "groupSidebarMembersList")
         tryVerify(() => members.itemAtIndex(0) !== null)
         compare(child(members.itemAtIndex(0), "groupMemberName").text, "<b>Anna</b>")
@@ -1341,11 +1382,11 @@ UiTestCase {
         compare(Math.round(avatarCenter), Math.round(highlightCenter), "hover highlight centers on the avatar")
 
         mouseClick(toggle)
-        tryCompare(panel, "visible", false)
+        tryVerify(() => findChild(screen, "groupMembersPanel") === null)
         verify(content.width > 0)
         compare(screen.membersOpen, true, "group panel state is separate from server member state")
         mouseClick(toggle)
-        tryCompare(panel, "visible", true)
+        tryCompare(child(screen, "groupMembersPanel"), "visible", true)
 
         const gear = child(content, "groupSettingsButton")
         verify(gear.visible)
@@ -1443,7 +1484,7 @@ UiTestCase {
         compare(screen.sidebarWidth, 300)
         verify(child(screen, "showChannelList").visible)
         verify(child(dock, "selfMuteButton").visible)
-        compare(child(screen, "serverMembersPanel").visible, false)
+        compare(findChild(screen, "serverMembersPanel"), null)
         compare(screen.voiceCollapsed, true)
         mouseClick(child(screen, "showChannelList"))
         tryCompare(screen, "sidebarCollapsed", false)
@@ -1493,12 +1534,12 @@ UiTestCase {
         verify(toggle.visible)
         verify(child(screen, "callHeader").visible)
         directory.selectedServerId = -1
-        compare(members.visible, false)
+        tryVerify(() => findChild(screen, "serverMembersPanel") === null)
         compare(toggle.visible, false)
         compare(child(screen, "activeCallViewLoader").visible, false)
         directory.selectedServerId = 1
         directory.selectedChannelId = 10
-        compare(members.visible, true)
+        compare(child(screen, "serverMembersPanel").visible, true)
         verify(child(screen, "callHeader").visible)
         screen.destroy()
     }
