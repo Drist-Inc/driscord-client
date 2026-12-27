@@ -311,6 +311,28 @@ UiTestCase {
         }
     }
 
+    function test_settingsFrameFollowsTheme() {
+        const saved = Theme.captureAppearanceState();
+        const dialog = load("SettingsDialog", {profile: profile, mobile: false});
+        try {
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            for (const [palette, edge] of [["classic-98", 2], ["classic-98-graphite", 2], ["classic-hl1", 1], ["dark", 0]]) {
+                Theme.applyAppearance({}, palette === "classic-98" ? "light" : "dark", palette);
+                const radius = edge ? 0 : Theme.radiusSurface;
+                compare(dialog.header.radius, radius);
+                compare(dialog.footer.radius, radius);
+                tryCompare(dialog.background, "x", -edge);
+                compare(dialog.background.y, -edge);
+                compare(dialog.background.width, dialog.width + 2 * edge);
+                compare(dialog.background.height, dialog.height + 2 * edge);
+            }
+        } finally {
+            dialog.destroy();
+            Theme.restoreAppearanceState(saved);
+        }
+    }
+
     function test_settingsDialogsFollowDesktopViewport_data() {
         return [{tag: "user", dialogType: "SettingsDialog"},
             {tag: "server", dialogType: "ServerSettingsDialog"},

@@ -234,8 +234,8 @@ ApplicationWindow {
                 anchors {
                     right: parent.right
                     top: parent.top
-                    topMargin: Theme.space16 + root.SafeArea.margins.top
-                    rightMargin: Theme.space16 + root.SafeArea.margins.right
+                    topMargin: Theme.space16 + loader.SafeArea.margins.top
+                    rightMargin: Theme.space16 + loader.SafeArea.margins.right
                 }
                 onClicked: startupProxyDialogLoader.active = true
             }

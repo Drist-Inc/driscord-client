@@ -185,6 +185,8 @@ DiscordDialog {
         !root.profilePages.includes(page) && (!root.mobile || page !== root.keybindsPage) && (page !== 6 || root.directory.spacesEnabled)))
     readonly property real mobileTopInset: root.mobile && Overlay.overlay ? Overlay.overlay.SafeArea.margins.top : 0
     readonly property real mobileBottomInset: root.mobile && Overlay.overlay ? Overlay.overlay.SafeArea.margins.bottom : 0
+    // Keep the bevel outside the full-width header, pages and footer.
+    readonly property int frameInset: Theme.classicChrome && !root.mobile ? (Theme.classicHalfLife ? -1 : -2) : 0
 
     title: qsTr("Settings")
     preferredWidth: Overlay.overlay ? Math.min(Theme.dp(1440), Math.round(Overlay.overlay.width * 0.84)) : 920
@@ -196,6 +198,10 @@ DiscordDialog {
         ? (root.mobile ? Overlay.overlay.height : Math.max(1, Math.min(root.preferredHeight, Overlay.overlay.height - Theme.space32)))
         : root.preferredHeight
     margins: root.mobile ? 0 : -1
+    topInset: root.frameInset
+    bottomInset: root.frameInset
+    leftInset: root.frameInset
+    rightInset: root.frameInset
     padding: 0
     topPadding: 0
     bottomPadding: root.mobileBottomInset
@@ -209,7 +215,7 @@ DiscordDialog {
     header: Rectangle {
         implicitHeight: (root.mobile ? Math.max(Theme.navigationHeaderHeight, Theme.touchTarget) : Theme.navigationHeaderHeight) + root.mobileTopInset
         color: Theme.bgPrimary
-        radius: root.mobile ? 0 : Theme.radiusSurface
+        radius: root.mobile ? 0 : Theme.cornerRadius(Theme.radiusSurface)
         bottomLeftRadius: 0
         bottomRightRadius: 0
         RowLayout {
@@ -255,7 +261,7 @@ DiscordDialog {
         visible: !root.mobile
         implicitHeight: Theme.controlHeight + Theme.space32
         color: Theme.bgSecondary
-        radius: Theme.radiusSurface
+        radius: Theme.cornerRadius(Theme.radiusSurface)
         topLeftRadius: 0
         topRightRadius: 0
 

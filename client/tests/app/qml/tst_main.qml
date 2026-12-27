@@ -315,6 +315,12 @@ UiTestCase {
             compare(left.x, server.width + Theme.space8);
             compare(left.y, 0);
             compare(server.mapToItem(update, 0, 0).x, update.width + Theme.space8);
+            window.SafeArea.additionalMargins.top = 37;
+            window.SafeArea.additionalMargins.right = 11;
+            tryVerify(() => {
+                const offset = proxy.mapToItem(server, 0, 0);
+                return offset.x === left.x && offset.y === 0 && server.mapToItem(update, 0, 0).y === 0;
+            });
             server.visible = false;
             compare(proxy.mapToItem(update, 0, 0).x, update.width + Theme.space8);
             mouseClick(proxy);
