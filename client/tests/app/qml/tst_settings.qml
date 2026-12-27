@@ -1639,10 +1639,13 @@ UiTestCase {
 
         dialog.open()
         tryCompare(dialog, "opened", true)
-        dialog.imageUrl = uiTestHarness.makeImage(300, 200, "blue")
+        dialog.selectImage(uiTestHarness.makeImage(300, 200, "blue"))
         tryCompare(save, "enabled", true)
         dialog.accept()
         compare(profile.uploadAvatarCalls, 2)
+        tryCompare(dialog, "visible", false)
+        compare(dialog.hasImage, false)
+        compare(dialog.acceptEnabled, false)
         page.destroy()
     }
 

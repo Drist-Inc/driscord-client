@@ -846,38 +846,43 @@ namespace driscord::media::detail {
                 if (result != WEBRTC_VIDEO_CODEC_OK)
                     return result;
             }
-            const bool direct_nv12 = !native && buffer->type() == webrtc::VideoFrameBuffer::Type::kNV12 &&
-                                     backend_->accepts_nv12_input() && [&] {
-                                         const auto* nv12 = buffer->GetNV12();
-                                         return nv12 && nv12->DataY() && nv12->DataUV() &&
-                                                nv12->width() == encode_width && nv12->height() == encode_height &&
-                                                nv12->StrideY() >= encode_width &&
-                                                nv12->StrideUV() >= ((encode_width + 1) / 2) * 2;
-                                     }();
-            if (!native && !direct_nv12 && buffer->type() != webrtc::VideoFrameBuffer::Type::kI420) {
+            using Type = webrtc::VideoFrameBuffer::Type;
+            const auto valid_nv12 = [&](const webrtc::VideoFrameBuffer& input) -> const webrtc::NV12BufferInterface* {
+                const auto* nv12 = input.type() == Type::kNV12 ? input.GetNV12() : nullptr;
+                if (!nv12 || !nv12->DataY() || !nv12->DataUV() || nv12->width() != encode_width ||
+                    nv12->height() != encode_height || nv12->StrideY() < encode_width ||
+                    nv12->StrideUV() < encode_width)
+                    return nullptr;
+                return nv12;
+            };
+            const auto* nv12 = native ? nullptr : valid_nv12(*buffer);
+            bool direct_nv12 = nv12 && backend_->accepts_nv12_input();
+            if (!native && buffer->type() == Type::kNative && backend_->accepts_nv12_input()) {
+                Type types[]{Type::kNV12};
+                if (auto mapped = buffer->GetMappedFrameBuffer(types); mapped && valid_nv12(*mapped)) {
+                    buffer = std::move(mapped);
+                    direct_nv12 = true;
+                }
+            }
+            if (!native && !direct_nv12 && buffer->type() != Type::kI420) {
                 webrtc::scoped_refptr<webrtc::I420BufferInterface> converted;
-                if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNV12) {
-                    if (const auto* nv12 = buffer->GetNV12();
-                        nv12 && nv12->DataY() && nv12->DataUV() && nv12->width() == encode_width &&
-                        nv12->height() == encode_height && nv12->StrideY() >= encode_width &&
-                        nv12->StrideUV() >= ((encode_width + 1) / 2) * 2) {
-                        if (auto pooled = i420_pool_.CreateI420Buffer(encode_width, encode_height)) {
-                            if (libyuv::NV12ToI420(nv12->DataY(),
-                                                   nv12->StrideY(),
-                                                   nv12->DataUV(),
-                                                   nv12->StrideUV(),
-                                                   pooled->MutableDataY(),
-                                                   pooled->StrideY(),
-                                                   pooled->MutableDataU(),
-                                                   pooled->StrideU(),
-                                                   pooled->MutableDataV(),
-                                                   pooled->StrideV(),
-                                                   encode_width,
-                                                   encode_height) != 0) {
-                                return fail({"NV12 to I420 conversion failed", false});
-                            }
-                            converted = std::move(pooled);
+                if (nv12) {
+                    if (auto pooled = i420_pool_.CreateI420Buffer(encode_width, encode_height)) {
+                        if (libyuv::NV12ToI420(nv12->DataY(),
+                                               nv12->StrideY(),
+                                               nv12->DataUV(),
+                                               nv12->StrideUV(),
+                                               pooled->MutableDataY(),
+                                               pooled->StrideY(),
+                                               pooled->MutableDataU(),
+                                               pooled->StrideU(),
+                                               pooled->MutableDataV(),
+                                               pooled->StrideV(),
+                                               encode_width,
+                                               encode_height) != 0) {
+                            return fail({"NV12 to I420 conversion failed", false});
                         }
+                        converted = std::move(pooled);
                     }
                 }
                 if (!converted)

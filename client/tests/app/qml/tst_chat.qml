@@ -3193,6 +3193,13 @@ UiTestCase {
         view.windowActive = true;
         compare(animation.playing, true);
 
+        mouseClick(child(rowAt(view, 0), "imageAttachment"));
+        const lightbox = child(view, "lightbox");
+        tryCompare(lightbox, "opened", true);
+        compare(animation.playing, false);
+        lightbox.close();
+        tryCompare(animation, "playing", true);
+
         // Scrolled up by less than the cache keeps: the row lives on, out of sight.
         list.contentY -= list.height;
         tryVerify(() => list.itemAtIndex(0) !== null && !list.atYEnd);
@@ -3211,6 +3218,11 @@ UiTestCase {
         const view = chat({mobile: true, width: 360, height: 640});
         const row = rowAt(view, 0);
         const gif = child(row, "imageAttachment");
+        tryCompare(gif, "moving", true);
+        view.panel = ChatView.Panel.Search;
+        tryCompare(gif, "active", false);
+        compare(gif.mediaItem, null);
+        view.panel = ChatView.Panel.Closed;
         tryCompare(gif, "moving", true);
         const playing = gif.mediaItem;
         row.listMoving = true;
@@ -3686,6 +3698,10 @@ UiTestCase {
         messages.autoPlayMedia = false;
         compare(player.attachmentId, 81);
         compare(player.playing, true);
+        view.mobile = true;
+        view.panel = ChatView.Panel.Pins;
+        tryCompare(player, "playing", false);
+        compare(player.attachmentId, 81);
     }
 
     function test_reversingHistoryReclaimsTheSameVideo_data() {

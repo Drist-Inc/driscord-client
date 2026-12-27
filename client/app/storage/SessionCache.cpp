@@ -353,6 +353,7 @@ void SessionCache::save() {
                         if (id == catalogueId || self->m_writes.value(id) != serials.value(id) ||
                             self->m_hashes.value(id) == hashes.value(id))
                             continue;
+                        self->m_hashes.remove(id);
                         self->m_cache->write(EncryptedCache::Kind::Metadata,
                                              id,
                                              it.value(),
@@ -369,6 +370,7 @@ void SessionCache::save() {
                     writeWindows();
                     return;
                 }
+                self->m_hashes.remove(catalogueId);
                 self->m_cache->write(
                     EncryptedCache::Kind::Metadata,
                     catalogueId,

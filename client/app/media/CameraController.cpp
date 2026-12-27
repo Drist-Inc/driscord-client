@@ -185,7 +185,8 @@ void CameraController::ensureCaptureSession() {
                            [state, generation, opening, &capture, schedulePreviewFlush](const QVideoFrame& ready) {
                                if (state->generation.load() != generation || !capture.opening(opening))
                                    return;
-                               submitFrame(ready, capture);
+                               if (capture.active())
+                                   submitFrame(ready, capture);
                                bool schedule;
                                {
                                    std::scoped_lock lock(state->previewMutex);

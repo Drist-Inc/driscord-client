@@ -251,9 +251,9 @@ namespace rdp {
                     return false;
                 tc_w = w;
                 tc_h = h;
-                const size_t cap = tc_max_encoded_size(w, h);
+                const size_t cap = std::min<size_t>(tc_max_encoded_size(w, h), kMaxRtpAccessUnitBytes);
                 if (tc_scratch.size() < cap)
-                    tc_scratch.resize(cap);
+                    tc_scratch = std::vector<uint8_t>(cap);
                 return true;
             }
 
@@ -270,7 +270,7 @@ namespace rdp {
                 if (!sink)
                     return;
 
-                /* P0-3 & P0: Hard invariants — NEVER emit an empty AU or an AU exceeding WebRTC PacketBuffer ceiling! */
+                // Never emit an empty AU or exceed the WebRTC PacketBuffer limit.
                 if ((base_bytes == 0 && tile_bytes == 0) ||
                     kHtcHeaderSize + static_cast<size_t>(base_bytes) + static_cast<size_t>(tile_bytes) >
                         kMaxRtpAccessUnitBytes) {
@@ -546,7 +546,7 @@ namespace rdp {
                 }
             }
 
-            /* Callbacks ONLY acquire state_mtx — NEVER base_enc_mtx! */
+            // Callbacks acquire only state_mtx to avoid deadlock with base encoder teardown.
             Result OnEncodedImage(const EncodedImage& img, const CodecSpecificInfo*) override {
                 std::lock_guard lock(state_mtx);
                 if (releasing)
@@ -678,6 +678,7 @@ namespace rdp {
                 tc_encoder_destroy(tc_enc);
                 tc_enc = nullptr;
                 tc_w = tc_h = 0;
+                std::vector<uint8_t>().swap(tc_scratch);
                 last_w = last_h = 0;
                 have_encoded_any = false;
                 releasing = false;
@@ -1087,6 +1088,8 @@ namespace rdp {
                 tc_decoder_destroy(tc_dec);
                 tc_dec = nullptr;
                 cur_w = cur_h = 0;
+                decoded_base_w = decoded_base_h = 0;
+                std::vector<uint8_t>().swap(decoded_base_bgra);
                 bgra_pool->clear();
                 return WEBRTC_VIDEO_CODEC_OK;
             }

@@ -44,6 +44,8 @@ namespace {
 } // namespace
 
 bool isInviteProtocolRegistrationLaunch(const QStringList& arguments) {
+    if (qEnvironmentVariableIntValue("DRISCORD_TEST_NO_INVITE_REGISTRATION"))
+        return false;
     for (const auto& argument : arguments.mid(1)) {
         if (argument == QLatin1StringView("--invite") || argument.startsWith(QLatin1StringView("--invite=")) ||
             argument == QLatin1StringView("--smoke-test") || argument == QLatin1StringView("--help") ||

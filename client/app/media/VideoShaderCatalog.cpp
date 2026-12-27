@@ -135,6 +135,7 @@ VideoShaderVariant selectVideoShaderVariant(const QVideoFrameFormat& format,
 
         case QVideoFrameFormat::Format_BGRA8888:
         case QVideoFrameFormat::Format_BGRA8888_Premultiplied:
+            // The material supplies the alpha mode for both texture layouts.
             // When RHI uploads into a native BGRA8 texture, the GPU sampler already
             // swizzles B/R to .rgba; only swizzle in the shader when backed by RGBA8.
             return plane0Format == QRhiTexture::RGBA8 ? VideoShaderVariant::Bgra : VideoShaderVariant::Rgba;

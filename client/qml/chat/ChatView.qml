@@ -958,6 +958,7 @@ Rectangle {
                     // Dragging the thumb seeks directly, without setting Flickable.moving.
                     // Keep the same grace period across wheel reversals and touch flicks.
                     readonly property bool scrolling: list.moving || historyBar.pressed
+                    readonly property bool mediaVisible: list.visible && root.windowVisible && !root.lightboxVisible
                     property bool deferMedia: false
                     // Share one stepped viewport during flicks. Restore exact edges on release.
                     readonly property real mediaY: list.scrolling
@@ -1035,10 +1036,10 @@ Rectangle {
                         canThread: !row.pending && root.channel && !root.inThread && row.threadRootId < 0 && row.kind === ""
                                    && row.threadReplyCount >= 0
                                    && (row.threadReplyCount > 0 || composer.writable)
-                        readonly property bool tracksViewport: !row.pooled && (row.attachments.length > 0 || row.linked.url !== "")
+                        readonly property bool tracksViewport: list.mediaVisible && !row.pooled && (row.attachments.length > 0 || row.linked.url !== "")
                         viewTop: row.tracksViewport ? Math.min(row.height, Math.max(0, list.mediaY - row.y)) : 0
-                        viewBottom: row.tracksViewport ? Math.max(0, Math.min(row.height, list.mediaY + list.height - row.y)) : row.height
-                        windowActive: root.windowActive && !row.pooled
+                        viewBottom: row.tracksViewport ? Math.max(0, Math.min(row.height, list.mediaY + list.height - row.y)) : 0
+                        windowActive: root.windowActive && list.mediaVisible && !row.pooled
                         listMoving: list.deferMedia
 
                         onIndexChanged: row.noteNewest()

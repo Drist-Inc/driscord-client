@@ -391,6 +391,12 @@ private slots:
         for (int i = 2; i < 32; ++i)
             QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/%1").arg(100000 + i), "server"),
                      Status::Stored);
+        const auto oversized = metadata.filePath(QStringLiteral("server-oversized.cache"));
+        QVERIFY(QFile::copy(metadata.filePath(first.front()), oversized));
+        QVERIFY(QFile::resize(oversized, driscord::client_config::kMetadataSnapshotBytes + 100));
+        QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("catalogue"), "index"), Status::Stored);
+        QVERIFY(!QFile::exists(oversized));
+        QCOMPARE(metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files).size(), 32);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100000")).status, Status::Hit);
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100032"), "server"), Status::Stored);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("server/100001")).status, Status::Miss);

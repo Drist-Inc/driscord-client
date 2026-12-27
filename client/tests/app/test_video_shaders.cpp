@@ -299,11 +299,12 @@ private slots:
             const auto& block = blocks.front();
             QCOMPARE(block.binding, 0);
             QCOMPARE(block.size, int(sizeof(VideoUniformBlock)));
-            QCOMPARE(block.members.size(), 6);
+            QCOMPARE(block.members.size(), 7);
             QCOMPARE(block.members[2].offset, int(offsetof(VideoUniformBlock, qtOpacity)));
             QCOMPARE(block.members[3].offset, int(offsetof(VideoUniformBlock, cornerRadius)));
             QCOMPARE(block.members[4].offset, int(offsetof(VideoUniformBlock, itemSize)));
-            QCOMPARE(block.members[5].offset, int(offsetof(VideoUniformBlock, texToItem)));
+            QCOMPARE(block.members[5].offset, int(offsetof(VideoUniformBlock, premultiplied)));
+            QCOMPARE(block.members[6].offset, int(offsetof(VideoUniformBlock, texToItem)));
 
             // Only the uniform radius may branch. Format and color conversion stay specialized.
             const QShaderCode glsl150 = frag.shader(QShaderKey(QShader::GlslShader, QShaderVersion(150)));
@@ -460,6 +461,21 @@ private slots:
         QCOMPARE(videoShaderPlaneCount(VideoShaderVariant::P010Bt709Limited), 2);
         QCOMPARE(videoShaderPlaneCount(VideoShaderVariant::I420Bt709Limited), 3);
         QCOMPARE(videoShaderPlaneCount(VideoShaderVariant::Bgrx), 1);
+    }
+
+    void bgraAlphaModeTracksEachFrame() {
+        const QVideoFrame straight(QVideoFrameFormat({16, 16}, QVideoFrameFormat::Format_BGRA8888));
+        const QVideoFrame premultiplied(QVideoFrameFormat({16, 16}, QVideoFrameFormat::Format_BGRA8888_Premultiplied));
+        for (auto texture : {QRhiTexture::BGRA8, QRhiTexture::RGBA8}) {
+            const auto variant = selectVideoShaderVariant(premultiplied.surfaceFormat(), texture);
+            QCOMPARE(variant, selectVideoShaderVariant(straight.surfaceFormat(), texture));
+            FusedVideoMaterial material(variant);
+            material.setFrame(premultiplied, 1, QRectF(0, 0, 1, 1));
+            QCOMPARE(material.uniforms().premultiplied, 1.f);
+            QVERIFY(material.flags().testFlag(QSGMaterial::Blending));
+            material.setFrame(straight, 2, QRectF(0, 0, 1, 1));
+            QCOMPARE(material.uniforms().premultiplied, 0.f);
+        }
     }
 
     void colorConversionMatchesLibyuvReference() {

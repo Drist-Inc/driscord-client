@@ -107,7 +107,6 @@ namespace {
         qint64 total = 0;
         qsizetype servers = 0;
         qsizetype chats = 0;
-        bool oversized = false;
         if (track) {
             track->fileSizes.clear();
             track->totalBytes = 0;
@@ -116,10 +115,11 @@ namespace {
             const auto name = entry.fileName();
             if (!name.endsWith(QStringLiteral(".cache"), Qt::CaseInsensitive))
                 continue;
-            const auto& file = files.emplaceBack(entry.fileInfo());
-            const auto size = file.size();
+            const auto size = entry.size();
+            if (size > maxFileSize && QFile::remove(entry.filePath()))
+                continue;
+            files.append(entry.fileInfo());
             total += size;
-            oversized |= size > maxFileSize;
             if (track)
                 track->fileSizes.insert(name, size);
             if (kind == EncryptedCache::Kind::Metadata) {
@@ -127,7 +127,7 @@ namespace {
                 chats += name.startsWith(QStringLiteral("chat-"));
             }
         }
-        if (!oversized && total <= quota && servers <= serverLimit && chats <= chatLimit) {
+        if (total <= quota && servers <= serverLimit && chats <= chatLimit) {
             if (track) {
                 track->totalBytes = total;
                 track->scanned = true;
@@ -148,7 +148,7 @@ namespace {
                 kind == EncryptedCache::Kind::Metadata && file.fileName().startsWith(QStringLiteral("server-"));
             const bool chat =
                 kind == EncryptedCache::Kind::Metadata && file.fileName().startsWith(QStringLiteral("chat-"));
-            if (file.size() > maxFileSize || (server && servers > serverLimit) || (chat && chats > chatLimit)) {
+            if ((server && servers > serverLimit) || (chat && chats > chatLimit)) {
                 if (QFile::remove(file.absoluteFilePath())) {
                     total -= file.size();
                     servers -= server;

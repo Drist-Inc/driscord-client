@@ -4902,6 +4902,35 @@ UiTestCase {
         dialog.destroy();
     }
 
+    function test_cameraPreviewFollowsWindowVisibilityWhileDialogIsOpen() {
+        const win = Qt.createQmlObject(
+            'import QtQuick; Window { width: 640; height: 700; visible: true }', testCase);
+        const dialog = load("CameraDialog", {}, win.contentItem);
+        try {
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            compare(media.openPreviewCalls, 1);
+            win.visibility = Window.Minimized;
+            tryCompare(media, "closePreviewCalls", 1);
+            compare(videoSinks.sinkCount("cam:self"), 0);
+            win.visibility = Window.Windowed;
+            tryCompare(media, "openPreviewCalls", 2);
+            compare(videoSinks.sinkCount("cam:self"), 1);
+            win.hide();
+            tryCompare(media, "closePreviewCalls", 2);
+            dialog.close();
+            tryCompare(dialog, "visible", false);
+            win.show();
+            tryCompare(win, "visible", true);
+            compare(media.openPreviewCalls, 2);
+            compare(media.closePreviewCalls, 2);
+            compare(videoSinks.sinkCount("cam:self"), 0);
+        } finally {
+            dialog.destroy();
+            win.destroy();
+        }
+    }
+
     function test_cameraViewsKeepTheWholeFrame_data() {
         return [
             { tag: "preview_4_3", preview: true, self: true, width: 640, height: 480 },

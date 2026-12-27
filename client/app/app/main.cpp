@@ -495,9 +495,8 @@ int main(int argc, char* argv[]) {
         }
         QNetworkProxyFactory::setUseSystemConfiguration(true);
 
+        if (isInviteProtocolRegistrationLaunch(commandArguments)) {
 #ifdef Q_OS_WIN
-        if (!qEnvironmentVariableIntValue("DRISCORD_TEST_NO_INVITE_REGISTRATION") &&
-            isInviteProtocolRegistrationLaunch(commandArguments)) {
             const auto protocolKey =
                 QStringLiteral("HKEY_CURRENT_USER\\Software\\Classes\\") + QString::fromLatin1(driscord::kInviteScheme);
             const auto effectiveKey =
@@ -514,18 +513,14 @@ int main(int argc, char* argv[]) {
             } else {
                 SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
             }
-        }
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
-        if (isInviteProtocolRegistrationLaunch(commandArguments)) {
             if (const auto registered = registerLinuxInviteProtocol(apiBaseUrl, profileName); !registered)
                 qWarning().noquote() << "[invite]" << registered.error();
-        }
 #elif defined(Q_OS_MACOS)
-    if (isInviteProtocolRegistrationLaunch(commandArguments)) {
         if (const auto registered = registerMacInviteProtocol(); !registered)
             qWarning().noquote() << "[invite]" << registered.error();
-    }
 #endif
+        }
 
         QString activationIdentity = QCoreApplication::applicationDirPath();
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)

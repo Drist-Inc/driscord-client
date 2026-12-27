@@ -9,6 +9,7 @@ layout(std140, binding = 0) uniform VideoUniformBlock {
     float qt_Opacity;
     float cornerRadius;
     vec2 itemSize;
+    float premultiplied;
     vec4 texToItem;
 } video;
 
@@ -33,9 +34,10 @@ void main() {
 #else
     vec3 rgb = sampleColor.rgb;
 #endif
-    float alpha = videoAlpha();
-#if !defined(OPAQUE_ALPHA)
-    alpha *= sampleColor.a;
+#if defined(OPAQUE_ALPHA)
+    fragColor = vec4(rgb, 1.0) * videoAlpha();
+#else
+    rgb *= mix(sampleColor.a, 1.0, video.premultiplied);
+    fragColor = vec4(rgb, sampleColor.a) * videoAlpha();
 #endif
-    fragColor = vec4(rgb * alpha, alpha);
 }

@@ -37,7 +37,8 @@ struct alignas(16) VideoUniformBlock {
     float qtOpacity;
     float cornerRadius;
     float itemSize[2];
-    float texToItem[4];
+    float premultiplied;
+    alignas(16) float texToItem[4];
 };
 
 class FusedVideoMaterial final : public QSGMaterial {

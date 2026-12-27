@@ -46,6 +46,8 @@ namespace {
         bool fail_encode = false;
         bool device_lost = true;
         bool native = false;
+        bool accepts_nv12 = false;
+        const webrtc::NV12BufferInterface* last_nv12 = nullptr;
         RateChange rate_change = RateChange::Applied;
         std::chrono::milliseconds encode_delay{0};
         std::mutex mutex;
@@ -82,6 +84,7 @@ namespace {
             ++driver_->destroyed;
         }
         bool native_input(const webrtc::VideoFrameBuffer&) const override { return driver_->native; }
+        bool accepts_nv12_input() const override { return driver_->accepts_nv12; }
         bool deliver_later(EncodedOutput output) override {
             if (!driver_->asynchronous)
                 return false;
@@ -110,6 +113,7 @@ namespace {
             if (driver_->fail_encode)
                 return std::unexpected(EncoderFault{"device removed", driver_->device_lost});
             driver_->keys.push_back(key);
+            driver_->last_nv12 = buffer.type() == webrtc::VideoFrameBuffer::Type::kNV12 ? buffer.GetNV12() : nullptr;
             const auto* i420 = buffer.GetI420();
             driver_->i420_inputs.push_back(i420 != nullptr);
             if (i420 && i420->DataY() && i420->DataU() && i420->DataV()) {
@@ -871,6 +875,51 @@ namespace {
         EXPECT_FALSE(hardware->retry(std::chrono::steady_clock::now()));
         hardware->set_encoder("software");
         EXPECT_FALSE(hardware->retry(later + driscord::media::kHardwareRetryInterval));
+    }
+
+    TEST_F(HardwareEncoderTest, NativeFallbackPrefersValidMappedNv12OnlyWhenSupported) {
+        struct NativeBuffer : webrtc::VideoFrameBuffer {
+            Type type() const override { return Type::kNative; }
+            int width() const override { return 640; }
+            int height() const override { return 360; }
+            webrtc::scoped_refptr<VideoFrameBuffer> GetMappedFrameBuffer(std::span<Type> types) override {
+                ++maps;
+                EXPECT_TRUE(types.size() == 1 && types.front() == Type::kNV12);
+                return mapped;
+            }
+            webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
+                ++conversions;
+                return webrtc::I420Buffer::Create(width(), height());
+            }
+            webrtc::scoped_refptr<webrtc::NV12Buffer> mapped = webrtc::NV12Buffer::Create(640, 360);
+            int maps = 0;
+            int conversions = 0;
+        };
+        auto input = webrtc::make_ref_counted<NativeBuffer>();
+        const auto vf = webrtc::VideoFrame::Builder().set_video_frame_buffer(input).build();
+        ASSERT_EQ(encoder->InitEncode(&codec, encoder_settings), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(encoder->Encode(vf, nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(input->maps, 0);
+        EXPECT_EQ(input->conversions, 1);
+
+        driver->accepts_nv12 = true;
+        ASSERT_EQ(encoder->Encode(vf, nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(driver->last_nv12, input->mapped.get());
+        EXPECT_EQ(input->maps, 1);
+        EXPECT_EQ(input->conversions, 1);
+
+        input->mapped = webrtc::NV12Buffer::Create(320, 180);
+        ASSERT_EQ(encoder->Encode(vf, nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_TRUE(driver->i420_inputs.back());
+        input->mapped = nullptr;
+        ASSERT_EQ(encoder->Encode(vf, nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_TRUE(driver->i420_inputs.back());
+        EXPECT_EQ(input->conversions, 3);
+
+        driver->native = true;
+        ASSERT_EQ(encoder->Encode(vf, nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(input->maps, 3);
+        EXPECT_EQ(input->conversions, 3);
     }
 
     TEST_F(HardwareEncoderTest, PooledNv12InputConvertsAccuratelyAcrossReuseResizeAndRelease) {

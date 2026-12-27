@@ -9,6 +9,7 @@ layout(std140, binding = 0) uniform VideoUniformBlock {
     float qt_Opacity;
     float cornerRadius;
     vec2 itemSize;
+    float premultiplied;
     vec4 texToItem;
 } video;
 

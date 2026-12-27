@@ -37,10 +37,9 @@ DiscordDialog {
 
     onAccepted: root.cropped(root.imageUrl, root.cropScale, root.offsetX, root.offsetY)
     onClosed: {
-        if (Platform.isWeb) {
-            root.imageUrl = ""
+        root.imageUrl = ""
+        if (Platform.isWeb)
             browserFilePicker.clear()
-        }
     }
 
     App.BrowserAvatarPicker {
@@ -108,7 +107,7 @@ DiscordDialog {
                 fillMode: Image.Stretch
                 autoTransform: true
                 smooth: true
-                cache: !Platform.isWeb || !root.hasImage
+                cache: !root.hasImage
                 asynchronous: Platform.isWeb && root.hasImage
                 onSourceSizeChanged: root.fitToImage()
             }

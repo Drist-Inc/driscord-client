@@ -20,17 +20,26 @@
 namespace {
     // Observe the actual free in this test binary. A fresh allocation can reuse the same address.
     thread_local const void* watched_pixels = nullptr;
+    thread_local std::size_t scratch_size = 0;
+    thread_local const void* watched_scratch = nullptr;
 } // namespace
 
 void* operator new(std::size_t size) {
-    if (void* ptr = std::malloc(size ? size : 1))
+    if (void* ptr = std::malloc(size ? size : 1)) {
+        if (scratch_size && size == scratch_size) {
+            watched_scratch = ptr;
+            scratch_size = 0;
+        }
         return ptr;
+    }
     throw std::bad_alloc();
 }
 
 void operator delete(void* ptr) noexcept {
     if (ptr == watched_pixels)
         watched_pixels = nullptr;
+    if (ptr == watched_scratch)
+        watched_scratch = nullptr;
     std::free(ptr);
 }
 
@@ -108,6 +117,7 @@ namespace {
         webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer = webrtc::make_ref_counted<TestNv12>();
         webrtc::DecodedImageCallback* callback = nullptr;
         int calls = 0;
+        bool watch_scratch = false;
 
         bool Configure(const Settings& settings) override { return settings.codec_type() == webrtc::kVideoCodecH264; }
         int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* sink) override {
@@ -120,7 +130,12 @@ namespace {
                              .set_video_frame_buffer(buffer)
                              .set_rtp_timestamp(image.RtpTimestamp())
                              .build();
-            return callback->Decoded(frame);
+            // Only observe the conversion, since tile references and output pixels can have the same size.
+            if (watch_scratch)
+                scratch_size = static_cast<size_t>(frame.width()) * frame.height() * 4;
+            const auto result = callback->Decoded(frame);
+            scratch_size = 0;
+            return result;
         }
         int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
     };
@@ -190,14 +205,67 @@ namespace {
         frames.clear();
     }
 
+    TEST(HybridRtpEncoderTest, ScratchStaysWithinPacketLimitAcrossResizeAndIsFreedOnRelease) {
+        struct Base final : webrtc::VideoEncoder {
+            webrtc::EncodedImageCallback* callback = nullptr;
+            int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+            int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
+                callback = cb;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>*) override {
+                webrtc::EncodedImage image;
+                image.SetEncodedData(webrtc::EncodedImageBuffer::Create(kReset.data() + 36, 1));
+                image.SetRtpTimestamp(frame.rtp_timestamp());
+                image._frameType = webrtc::VideoFrameType::kVideoFrameKey;
+                callback->OnEncodedImage(image, nullptr);
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            void SetRates(const RateControlParameters&) override {}
+            EncoderInfo GetEncoderInfo() const override { return {}; }
+            int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        };
+        struct Sink final : webrtc::EncodedImageCallback {
+            Result OnEncodedImage(const webrtc::EncodedImage&, const webrtc::CodecSpecificInfo*) override {
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t, int, bool) override { ADD_FAILURE(); }
+        } sink;
+        auto encoder = rdp::createHybridRtpEncoder(std::make_unique<Base>());
+        webrtc::VideoCodec codec{};
+        codec.width = 384;
+        codec.height = 320;
+        ASSERT_EQ(encoder->InitEncode(&codec, {webrtc::VideoEncoder::Capabilities(false), 1, 1200}),
+                  WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(&sink);
+        for (const uint32_t width : {384u, 640u}) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>(width * 320 * 4);
+            auto buffer = rdp::makeBgraFrameBuffer(pixels, width, 320, width * 4);
+            auto frame = webrtc::VideoFrame::Builder().set_video_frame_buffer(buffer).set_rtp_timestamp(width).build();
+            if (width == 640)
+                scratch_size = 900 * 1024;
+            const int result = encoder->Encode(frame, nullptr);
+            scratch_size = 0;
+            ASSERT_EQ(result, WEBRTC_VIDEO_CODEC_OK);
+        }
+        ASSERT_NE(watched_scratch, nullptr);
+        EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(std::exchange(watched_scratch, nullptr), nullptr);
+    }
+
     TEST_F(HybridRtpDecoderTest, ReleaseFreesPooledPixelsBeforeReconfiguration) {
+        base->watch_scratch = true;
         ASSERT_EQ(decode(), WEBRTC_VIDEO_CODEC_OK);
+        base->watch_scratch = false;
+        ASSERT_NE(watched_scratch, nullptr);
+        EXPECT_NE(watched_scratch, view().data);
         watched_pixels = view().data;
         ASSERT_NE(watched_pixels, nullptr);
         frames.clear();
         EXPECT_NE(watched_pixels, nullptr);
         EXPECT_EQ(decoder->Release(), WEBRTC_VIDEO_CODEC_OK);
         EXPECT_EQ(std::exchange(watched_pixels, nullptr), nullptr);
+        EXPECT_EQ(std::exchange(watched_scratch, nullptr), nullptr);
 
         ASSERT_TRUE(decoder->Configure({}));
         ASSERT_EQ(decoder->RegisterDecodeCompleteCallback(this), WEBRTC_VIDEO_CODEC_OK);

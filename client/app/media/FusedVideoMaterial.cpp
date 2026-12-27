@@ -11,8 +11,9 @@ namespace {
     static_assert(offsetof(VideoUniformBlock, qtOpacity) == 80);
     static_assert(offsetof(VideoUniformBlock, cornerRadius) == 84);
     static_assert(offsetof(VideoUniformBlock, itemSize) == 88);
-    static_assert(offsetof(VideoUniformBlock, texToItem) == 96);
-    static_assert(sizeof(VideoUniformBlock) == 112);
+    static_assert(offsetof(VideoUniformBlock, premultiplied) == 96);
+    static_assert(offsetof(VideoUniformBlock, texToItem) == 112);
+    static_assert(sizeof(VideoUniformBlock) == 128);
 
     bool carriesAlpha(VideoShaderVariant variant) noexcept {
         return variant == VideoShaderVariant::Bgra || variant == VideoShaderVariant::Rgba;
@@ -120,6 +121,7 @@ void FusedVideoMaterial::setFrame(const QVideoFrame& frame, uint64_t frameSerial
     m_frame = frame;
     m_frameSerial = frameSerial;
     m_texRect = texRect;
+    m_uniforms.premultiplied = frame.pixelFormat() == QVideoFrameFormat::Format_BGRA8888_Premultiplied ? 1.f : 0.f;
     m_uniforms.texRect[0] = static_cast<float>(texRect.x());
     m_uniforms.texRect[1] = static_cast<float>(texRect.y());
     m_uniforms.texRect[2] = static_cast<float>(texRect.width());

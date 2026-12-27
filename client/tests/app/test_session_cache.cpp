@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -60,6 +61,81 @@ class TestSessionCache : public QObject {
     Q_OBJECT
 
 private slots:
+    void revertingBeforeWriteCompletionRestoresOriginalBytes_data() {
+        QTest::addColumn<QString>("identity");
+        QTest::newRow("catalogue") << QStringLiteral("catalogue");
+        QTest::newRow("conversation") << QStringLiteral("chat/channel/1/12");
+    }
+
+    void revertingBeforeWriteCompletionRestoresOriginalBytes() {
+        QFETCH(QString, identity);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        EncryptedCache encrypted(directory.path());
+        QVERIFY(encrypted.activate(QStringLiteral("test-account"), QByteArray(32, 'k')));
+        SessionHarness source;
+        const bool catalogue = identity == QStringLiteral("catalogue");
+        if (!catalogue)
+            source.documents[1].channels.push_back(test_support::channel(12, "general", handlers::ChannelKind::Text));
+        QVERIFY(source.ready());
+        auto& messages = source.session->messages()->core();
+        if (!catalogue) {
+            messages.open_channel(handlers::ServerId{1}, handlers::ChannelId{12});
+            QTRY_COMPARE(messages.history(), driscord::messages::Messages::History::Idle);
+        }
+        const auto setSnapshot = [&](int version) {
+            if (catalogue) {
+                handlers::DirectConversation direct;
+                direct.user_id = handlers::UserId{7};
+                direct.last_message_id = version;
+                direct.last_read_id = 1;
+                messages.directs({direct});
+            } else {
+                messages.received({.id = handlers::MessageId{1},
+                                   .author_id = handlers::UserId{42},
+                                   .content = std::to_string(version),
+                                   .created_at = "2026-11-12T00:00:00Z",
+                                   .attachments = {},
+                                   .server_id = handlers::ServerId{1},
+                                   .channel_id = handlers::ChannelId{12}});
+            }
+        };
+        setSnapshot(1);
+        SessionCache save(source.session.get(), &encrypted);
+        save.start();
+        QByteArray server;
+        QVERIFY(readUntilHit(encrypted, this, QStringLiteral("server/1"), server));
+        QByteArray original;
+        QVERIFY(readUntilHit(encrypted, this, identity, original));
+
+        // Supersede the replacement after it reaches disk, before its queued completion records the hash.
+        struct BeforeCompletion : QObject {
+            std::function<void()> revert;
+            bool eventFilter(QObject* receiver, QEvent* event) override {
+                if (event->type() == QEvent::MetaCall) {
+                    receiver->removeEventFilter(this);
+                    revert();
+                }
+                return false;
+            }
+        } completion;
+        QByteArray replacement;
+        completion.revert = [&] {
+            encrypted.read(EncryptedCache::Kind::Metadata, identity, &completion, [&](auto result) {
+                replacement = std::move(result.bytes);
+            });
+            setSnapshot(1);
+            save.flush();
+        };
+        save.installEventFilter(&completion);
+        setSnapshot(2);
+        save.flush();
+        QTRY_VERIFY(!replacement.isEmpty());
+        QVERIFY(replacement != original);
+        QByteArray restored;
+        QVERIFY(readUntil(encrypted, this, identity, restored, [&](const auto& bytes) { return bytes == original; }));
+    }
+
     void restoresCachedServerBeforeLoginAndReplacesItWithTheLiveVersion() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

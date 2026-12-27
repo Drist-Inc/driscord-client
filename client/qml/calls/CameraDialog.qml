@@ -16,6 +16,7 @@ DiscordDialog {
     readonly property bool failed: root.media.cameraState === App.CameraState.Failed
     readonly property bool hasFrame: preview.hasFrame
     readonly property string previewSink: Platform.isWeb ? "cam:preview" : "cam:self"
+    readonly property bool previewActive: root.visible && cameraScroll.windowVisible
 
     objectName: "cameraDialog"
     title: qsTr("Camera")
@@ -32,17 +33,22 @@ DiscordDialog {
     onAboutToShow: {
         if (!Platform.isWeb)
             deviceBox.currentIndex = Math.max(0, deviceBox.indexOfValue(root.media.cameraDevice))
-        root.videoSinks.registerSink(root.previewSink, preview)
-        root.media.openCameraPreview()
     }
     onAccepted: if (root.publicationAllowed) root.media.startCamera()
-    onClosed: {
-        root.videoSinks.unregisterSink(root.previewSink, preview)
-        root.media.closeCameraPreview()
+    onPreviewActiveChanged: {
+        if (root.previewActive) {
+            root.videoSinks.registerSink(root.previewSink, preview)
+            root.media.openCameraPreview()
+        } else {
+            root.videoSinks.unregisterSink(root.previewSink, preview)
+            root.media.closeCameraPreview()
+        }
     }
 
     contentItem: Flickable {
         id: cameraScroll
+        readonly property bool windowVisible: Window.window !== null
+            && Window.window.visible && Window.window.visibility !== Window.Minimized
         implicitHeight: cameraColumn.implicitHeight
         contentWidth: width
         contentHeight: cameraColumn.implicitHeight

@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
@@ -10,7 +11,6 @@
 #include <memory>
 
 #ifdef Q_OS_WIN
-#include <QScopeGuard>
 #include <QUuid>
 #include <QtCore/qt_windows.h>
 #include <shellapi.h>
@@ -87,7 +87,13 @@ private slots:
     void onlyOrdinaryLaunchesRefreshTheHandler() {
         QFETCH(QStringList, arguments);
         QFETCH(bool, refresh);
+        const auto key = "DRISCORD_TEST_NO_INVITE_REGISTRATION";
+        const auto previous = qgetenv(key);
+        const auto restore = qScopeGuard([&] { previous.isNull() ? qunsetenv(key) : qputenv(key, previous); });
+        QVERIFY(qputenv(key, "0"));
         QCOMPARE(isInviteProtocolRegistrationLaunch(arguments), refresh);
+        QVERIFY(qputenv(key, "1"));
+        QVERIFY(!isInviteProtocolRegistrationLaunch(arguments));
     }
 
     void anUnregisteredSchemeUsesThisExecutableAndTheFixedApi() {
