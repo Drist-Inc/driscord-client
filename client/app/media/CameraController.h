@@ -51,6 +51,7 @@ private:
 
     void open(uint64_t opening, const std::string& device_id) override;
     void close() override;
+    void ensureCaptureSession();
     void refreshDevices();
     void finishRefresh(QList<QCameraDevice> inputs, QCameraDevice fallback);
     void openCamera(uint64_t opening, const QString& id);
@@ -64,9 +65,9 @@ private:
     CameraEffects m_effects;
     struct FrameState;
     std::shared_ptr<FrameState> m_frames;
-    QMediaDevices m_devices;
-    QVideoSink m_sink;
-    QMediaCaptureSession m_session;
+    std::unique_ptr<QMediaDevices> m_devices;
+    std::unique_ptr<QVideoSink> m_sink;
+    std::unique_ptr<QMediaCaptureSession> m_session;
     std::unique_ptr<QCamera> m_camera;
     QList<QCameraDevice> m_cachedInputs;
     QCameraDevice m_cachedDefault;

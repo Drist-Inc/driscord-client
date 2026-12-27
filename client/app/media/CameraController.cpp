@@ -10,6 +10,7 @@
 #include <QPermissions>
 #include <QPointer>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <atomic>
@@ -90,9 +91,25 @@ CameraController::CameraController(media::CameraCapture& capture,
     , m_guidedPreview(std::move(guidedPreview))
     , m_supportsGuidedPreview(std::move(supportsGuidedPreview))
     , m_frames(std::make_shared<FrameState>()) {
-    m_session.setVideoSink(&m_sink);
+    connect(&m_effects, &CameraEffects::changed, this, [this] {
+        m_frames->generation.fetch_add(1);
+        if (m_effects.loading() || !m_effects.error().isEmpty())
+            m_preview(QVideoFrame());
+    });
+    m_capture.set_source(this);
+    // Defer Qt Multimedia backend initialization off the synchronous cold-start path;
+    // refreshDevices() probes video inputs on QThreadPool and wires QMediaDevices on completion.
+    QTimer::singleShot(0, this, &CameraController::refreshDevices);
+}
+
+void CameraController::ensureCaptureSession() {
+    if (m_session)
+        return;
+    m_sink = std::make_unique<QVideoSink>();
+    m_session = std::make_unique<QMediaCaptureSession>();
+    m_session->setVideoSink(m_sink.get());
     connect(
-        &m_sink,
+        m_sink.get(),
         &QVideoSink::videoFrameChanged,
         this,
         [this](const QVideoFrame& frame) {
@@ -185,19 +202,12 @@ CameraController::CameraController(media::CameraCapture& capture,
             });
         },
         Qt::DirectConnection);
-    connect(&m_devices, &QMediaDevices::videoInputsChanged, this, &CameraController::refreshDevices);
-    connect(&m_effects, &CameraEffects::changed, this, [this] {
-        m_frames->generation.fetch_add(1);
-        if (m_effects.loading() || !m_effects.error().isEmpty())
-            m_preview(QVideoFrame());
-    });
-    m_capture.set_source(this);
-    refreshDevices();
 }
 
 CameraController::~CameraController() {
     m_capture.set_source(nullptr);
-    disconnect(&m_sink, nullptr, this, nullptr);
+    if (m_sink)
+        disconnect(m_sink.get(), nullptr, this, nullptr);
     closeCamera();
 }
 
@@ -241,6 +251,10 @@ void CameraController::refreshDevices() {
 
 void CameraController::finishRefresh(QList<QCameraDevice> inputs, QCameraDevice fallback) {
     m_refreshInFlight = false;
+    if (!m_devices) {
+        m_devices = std::make_unique<QMediaDevices>();
+        connect(m_devices.get(), &QMediaDevices::videoInputsChanged, this, &CameraController::refreshDevices);
+    }
     auto list = buildDeviceList(inputs, fallback);
     const bool changed = list != m_cachedDevices || fallback != m_cachedDefault;
     m_cachedInputs = std::move(inputs);
@@ -316,7 +330,8 @@ void CameraController::openGranted(uint64_t opening, const QString& id) {
         qWarning().noquote() << "[camera]" << text;
         m_capture.source_failed(opening, media::CameraFailure::Device);
     });
-    m_session.setCamera(m_camera.get());
+    ensureCaptureSession();
+    m_session->setCamera(m_camera.get());
     m_camera->start();
 }
 
@@ -331,7 +346,8 @@ void CameraController::closeCamera() {
     }
     if (m_camera) {
         m_camera->stop();
-        m_session.setCamera(nullptr);
+        if (m_session)
+            m_session->setCamera(nullptr);
         m_camera.reset();
     }
     m_preview(QVideoFrame());

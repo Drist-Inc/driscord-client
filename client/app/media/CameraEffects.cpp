@@ -725,7 +725,12 @@ void CameraEffects::prepare() {
                 return;
             }
             const auto bytes = model.readAll();
-            auto created = dseg::Segmenter::create(std::as_bytes(std::span(bytes)));
+            dseg::Segmenter::Options segOptions{};
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+            // INT8 Conv1x1 in dseg is substantially faster on AVX-512-VNNI CPUs while FP32 stays faster on AVX2-only.
+            segOptions.quantize_int8 = __builtin_cpu_supports("avx512vnni");
+#endif
+            auto created = dseg::Segmenter::create(std::as_bytes(std::span(bytes)), segOptions);
             if (!created) {
                 qWarning().noquote() << "[camera effects]" << QString::fromStdString(created.error());
                 state->fail(revision, Failure::Model);

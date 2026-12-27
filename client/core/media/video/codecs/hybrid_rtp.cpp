@@ -241,7 +241,10 @@ namespace rdp {
                 cfg.enable_scroll = 1;
                 cfg.enable_hybrid_video_routing = 1;
                 cfg.video_bypass_threshold_pct = 65;
-                cfg.num_threads = 1;
+                const unsigned hw = std::thread::hardware_concurrency();
+                cfg.num_threads = (static_cast<uint64_t>(w) * h >= 1920ull * 1080ull && hw >= 4u)
+                                      ? static_cast<int>(std::min<unsigned>(4u, hw / 2u))
+                                      : 1;
                 tc_enc = tc_encoder_create(&cfg);
                 if (!tc_enc)
                     return false;
@@ -921,6 +924,44 @@ namespace rdp {
             uint32_t last_fid = 0;
             bool base_configured = false;
 
+            struct BgraBufferPool : std::enable_shared_from_this<BgraBufferPool> {
+                static constexpr size_t kMaxPooled = 4;
+                std::mutex mu;
+                size_t expected_bytes = 0;
+                std::vector<std::unique_ptr<std::vector<uint8_t>>> free_list;
+
+                std::shared_ptr<std::vector<uint8_t>> acquire(size_t bytes) {
+                    std::unique_ptr<std::vector<uint8_t>> buf;
+                    {
+                        std::lock_guard<std::mutex> lock(mu);
+                        if (expected_bytes != bytes) {
+                            free_list.clear();
+                            expected_bytes = bytes;
+                        } else if (!free_list.empty()) {
+                            buf = std::move(free_list.back());
+                            free_list.pop_back();
+                        }
+                    }
+                    if (!buf) {
+                        buf = std::make_unique<std::vector<uint8_t>>(bytes);
+                    }
+                    std::weak_ptr<BgraBufferPool> weak_pool = shared_from_this();
+                    return std::shared_ptr<std::vector<uint8_t>>(
+                        buf.release(),
+                        [weak_pool = std::move(weak_pool), bytes](std::vector<uint8_t>* raw) {
+                            std::unique_ptr<std::vector<uint8_t>> owned(raw);
+                            if (auto pool = weak_pool.lock()) {
+                                std::lock_guard<std::mutex> lock(pool->mu);
+                                if (pool->expected_bytes == bytes && pool->free_list.size() < kMaxPooled) {
+                                    pool->free_list.push_back(std::move(owned));
+                                    return;
+                                }
+                            }
+                        });
+                }
+            };
+
+            std::shared_ptr<BgraBufferPool> bgra_pool = std::make_shared<BgraBufferPool>();
             std::vector<uint8_t> decoded_base_bgra;
             uint32_t decoded_base_w = 0, decoded_base_h = 0;
 
@@ -1084,7 +1125,7 @@ namespace rdp {
                     }
                 }
 
-                auto out_pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(w) * h * 4u);
+                auto out_pixels = bgra_pool->acquire(static_cast<size_t>(w) * h * 4u);
                 if (tile_bytes > 0) {
                     const uint8_t* tc_ptr = p + kHtcHeaderSize + base_bytes;
                     const int rc =
