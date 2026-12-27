@@ -78,6 +78,7 @@ namespace driscord::media {
                                                      VideoSourcePtr video_source,
                                                      VideoCodec codec,
                                                      int max_fps,
+                                                     PublicationProfile profile,
                                                      WebRtcRuntime::Impl& runtime,
                                                      webrtc::PeerConnectionInterface* pc) {
         VideoPublishResult result;
@@ -107,6 +108,7 @@ namespace driscord::media {
         publication.source = source;
         publication.cid = next_publication_cid();
         publication.max_fps = max_fps;
+        publication.profile = profile;
         publication.codec = codec;
         publication.video_source = std::move(video_source);
         if (!create_track(publication, runtime)) {
@@ -268,7 +270,8 @@ namespace driscord::media {
                                                                            publication.width,
                                                                            publication.height,
                                                                            publication.codec,
-                                                                           detail::builtin_offers_h264());
+                                                                           detail::builtin_offers_h264(),
+                                                                           publication.profile);
             }
             request.mutable_add_track()->set_muted(publication.source == livekit::MICROPHONE && microphone_muted());
             publication.state = PublicationState::Requested;
@@ -353,7 +356,8 @@ namespace driscord::media {
                                                             publication_video_bitrate_mode(publication.source),
                                                             publication.max_fps,
                                                             publication.codec,
-                                                            channel_media_);
+                                                            channel_media_,
+                                                            publication.profile);
         apply_publication_quality(publication, init.send_encodings);
         return init;
     }
@@ -700,7 +704,7 @@ namespace driscord::media {
     void LiveKitClient::Impl::Publications::apply_publication_quality(
         const Publication& publication,
         std::vector<webrtc::RtpEncodingParameters>& encodings) const {
-        const auto* policy = detail::publication_policy(publication.source);
+        const auto* policy = detail::publication_policy(publication.source, publication.profile);
         if (!policy || policy->type != livekit::VIDEO)
             return;
         const auto codec = detail::publication_codec(publication.source, publication.codec);
@@ -775,16 +779,14 @@ namespace driscord::media {
                 group.primary = &encodings.front();
         };
         for (auto& [cid, publication] : entries_) {
-            const auto* policy = detail::publication_policy(publication.source);
+            const auto* policy = detail::publication_policy(publication.source, publication.profile);
             if (!publication.transceiver || !policy || policy->type != livekit::VIDEO || !publication.live())
                 continue;
             auto parameters = publication.transceiver->sender()->GetParameters();
             auto previous = parameters.encodings;
             const auto preference = parameters.degradation_preference;
             apply_publication_quality(publication, parameters.encodings);
-            parameters.degradation_preference = publication.source == livekit::SCREEN_SHARE
-                                                    ? webrtc::DegradationPreference::DISABLED
-                                                    : webrtc::DegradationPreference::BALANCED;
+            parameters.degradation_preference = policy->degradation;
             const bool changed = preference != parameters.degradation_preference;
             auto& update =
                 updates.emplace_back(Update{&publication, std::move(parameters), std::move(previous), changed});
@@ -1168,9 +1170,11 @@ namespace driscord::media {
     void LiveKitClient::Impl::publish_video(livekit::TrackSource source,
                                             VideoSourcePtr video_source,
                                             VideoCodec codec,
-                                            int max_fps) {
+                                            int max_fps,
+                                            PublicationProfile profile) {
         const auto result =
-            publications.publish_video(source, std::move(video_source), codec, max_fps, *runtime, publisher_pc());
+            publications
+                .publish_video(source, std::move(video_source), codec, max_fps, profile, *runtime, publisher_pc());
         for (const auto& [cid, request] : result.refresh_dimensions) refresh_screen_dimensions(cid, request);
         if (!result.added)
             return;

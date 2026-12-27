@@ -127,6 +127,7 @@ namespace driscord::media {
     inline constexpr int kRemotePreviewMaxWidth = 960;
     inline constexpr int kRemotePreviewMaxHeight = 540;
     inline constexpr int kRemotePreviewMaxFps = 15;
+    inline constexpr int kRemotePreviewMaxBitrateBps = 700'000;
     inline constexpr int kActivityVideoMaxSide = 3840;
     inline constexpr int kActivityVideoMaxPixels = 1920 * 1080;
     inline constexpr int kActivityVideoMaxFps = 60;

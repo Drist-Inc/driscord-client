@@ -32,12 +32,20 @@ namespace driscord::media::livekit_config {
         int audio_bitrate_bps;
         std::array<Layer, 3> layers;
         unsigned layer_count;
+        webrtc::DegradationPreference degradation = webrtc::DegradationPreference::BALANCED;
+        int camera_ceiling_bps = stream_defaults::kMaxCameraBitrateBps;
     };
 
     inline constexpr std::array<Publication, 4> kPublications{{
         {livekit::MICROPHONE, livekit::AUDIO, "opus", stream_defaults::kVoiceBitrateBps, {}, 0},
         {livekit::SCREEN_SHARE_AUDIO, livekit::AUDIO, "opus", stream_defaults::kSystemAudioBitrateBps, {}, 0},
-        {livekit::SCREEN_SHARE, livekit::VIDEO, "AV1", 0, {{{"", livekit::HIGH, 1}, {}, {}}}, 1},
+        {livekit::SCREEN_SHARE,
+         livekit::VIDEO,
+         "AV1",
+         0,
+         {{{"", livekit::HIGH, 1}, {}, {}}},
+         1,
+         webrtc::DegradationPreference::DISABLED},
         {livekit::CAMERA,
          livekit::VIDEO,
          "VP8",
@@ -45,6 +53,15 @@ namespace driscord::media::livekit_config {
          {{{"q", livekit::LOW, 4}, {"h", livekit::MEDIUM, 2}, {"f", livekit::HIGH, 1}}},
          3},
     }};
+
+    inline constexpr Publication kScreenPreview{livekit::CAMERA,
+                                                livekit::VIDEO,
+                                                "VP8",
+                                                0,
+                                                {{{"", livekit::HIGH, 1}, {}, {}}},
+                                                1,
+                                                webrtc::DegradationPreference::MAINTAIN_FRAMERATE,
+                                                kRemotePreviewMaxBitrateBps};
 
 } // namespace driscord::media::livekit_config
 
@@ -125,24 +142,28 @@ namespace driscord::media { namespace detail {
     bool preview_identity_targets(std::string_view identity,
                                   std::string_view participant_sid,
                                   std::string_view activity = {});
-    const livekit_config::Publication* publication_policy(livekit::TrackSource source);
+    const livekit_config::Publication* publication_policy(livekit::TrackSource source,
+                                                          PublicationProfile profile = PublicationProfile::Standard);
     std::string_view publication_codec(livekit::TrackSource source, VideoCodec screen_codec);
     livekit::AddTrackRequest publication_request(livekit::TrackSource source,
                                                  const std::string& cid,
                                                  int width,
                                                  int height,
                                                  VideoCodec screen_codec = VideoCodec::Av1,
-                                                 bool h264_backup = false);
+                                                 bool h264_backup = false,
+                                                 PublicationProfile profile = PublicationProfile::Standard);
     livekit::AddTrackRequest
     publication_backup_request(const std::string& sid, const std::string& cid, int width, int height);
     bool subscribed_codec_requested(const livekit::SubscribedQualityUpdate& update, std::string_view codec);
-    std::vector<webrtc::RtpEncodingParameters> publication_encodings(livekit::TrackSource source,
-                                                                     int width,
-                                                                     int height,
-                                                                     VideoBitrateMode mode = kDefaultVideoBitrateMode,
-                                                                     int max_fps = kDefaultScreenFps,
-                                                                     VideoCodec screen_codec = VideoCodec::Av1,
-                                                                     const handlers::ChannelMedia& media = {});
+    std::vector<webrtc::RtpEncodingParameters>
+    publication_encodings(livekit::TrackSource source,
+                          int width,
+                          int height,
+                          VideoBitrateMode mode = kDefaultVideoBitrateMode,
+                          int max_fps = kDefaultScreenFps,
+                          VideoCodec screen_codec = VideoCodec::Av1,
+                          const handlers::ChannelMedia& media = {},
+                          PublicationProfile profile = PublicationProfile::Standard);
     int audio_bitrate_bps(const livekit_config::Publication& policy, const handlers::ChannelMedia& media);
     void apply_audio_receive_delay(webrtc::RtpReceiverInterface& receiver,
                                    const LiveKitTrack* track,

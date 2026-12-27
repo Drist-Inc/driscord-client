@@ -755,7 +755,7 @@ namespace {
         TestSignalingSocket socket_;
     };
 
-    TEST(LiveKitIntegration, PreviewVideoPublishesVp8InItsOwnRoom) {
+    void verify_preview_video(PublicationProfile profile) {
         const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
         if (binary.empty())
             GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server v1.13.8";
@@ -767,10 +767,8 @@ namespace {
         auto viewer_callbacks = viewer.callbacks();
         std::atomic<unsigned> jpeg_frames{0};
         viewer_callbacks.on_preview_frame = [&](const auto&, const auto&, const auto&) { ++jpeg_frames; };
-        LiveKitClient publisher(source_runtime,
-                                std::make_shared<TestSignalingSocket>(),
-                                source.callbacks(),
-                                LiveKitClient::Mode::PreviewOnly);
+        auto socket = std::make_shared<ObservedPublisherSocket>();
+        LiveKitClient publisher(source_runtime, socket, source.callbacks(), LiveKitClient::Mode::PreviewOnly);
         LiveKitClient receiver(viewer_runtime,
                                std::make_shared<TestSignalingSocket>(),
                                std::move(viewer_callbacks),
@@ -783,28 +781,64 @@ namespace {
                          server.token("preview:PA_source:0123456789abcdef0123456789abcdef", "preview-video"));
         ASSERT_TRUE(test_util::wait_until([&] { return source.counts().joins && viewer.counts().joins; }, 10s))
             << source.errors() << viewer.errors() << server.log();
+        const bool screen = profile == PublicationProfile::ScreenPreview;
         CameraCapture camera(
             {
                 .ready = [] { return true; },
             },
-            kActivityVideoMaxPixels,
-            kActivityVideoMaxFps);
+            screen ? kRemotePreviewMaxWidth * kRemotePreviewMaxHeight : kActivityVideoMaxPixels,
+            screen ? kRemotePreviewMaxFps : kActivityVideoMaxFps);
         camera.request_start();
         ASSERT_TRUE(test_util::wait_until([&] { return camera.active(); }, 3s));
-        publisher.publish_camera(camera);
-        {
-            test_util::CameraFeed frames([&](const auto& frame) { (void) camera.submit_frame(frame); }, 70, 1920, 1080);
-            ASSERT_TRUE(test_util::wait_until([&] { return viewer.size(livekit::CAMERA, 1920, 1080); }, 20s))
+        publisher.publish_camera(camera, profile);
+        if (screen) {
+            test_util::CameraFeed frames([&](const auto& frame) { (void) camera.submit_frame(frame); },
+                                         70,
+                                         960,
+                                         540,
+                                         15);
+            ASSERT_TRUE(test_util::wait_until([&] { return viewer.size(livekit::CAMERA, 960, 540); }, 10s))
                 << source.errors() << viewer.errors() << server.log();
+            const auto before = viewer.frame_count(livekit::CAMERA);
+            ASSERT_TRUE(test_util::wait_until([&] { return viewer.frame_count(livekit::CAMERA) >= before + 24; }, 2s))
+                << source.errors() << viewer.errors();
+            EXPECT_TRUE(socket->offer_simulcast().empty());
+            const auto sent = stats(publisher);
+            ASSERT_EQ(sent.publisher.outbound.size(), 1u);
+            const auto& stream = sent.publisher.outbound.front();
+            EXPECT_EQ(stream.codec, "video/VP8");
+            EXPECT_TRUE(stream.rid.empty());
+            EXPECT_EQ(stream.max_bitrate_bps, kRemotePreviewMaxBitrateBps);
+        } else {
+            {
+                test_util::CameraFeed frames([&](const auto& frame) { (void) camera.submit_frame(frame); },
+                                             70,
+                                             1920,
+                                             1080);
+                ASSERT_TRUE(test_util::wait_until([&] { return viewer.size(livekit::CAMERA, 1920, 1080); }, 20s))
+                    << source.errors() << viewer.errors() << server.log();
+            }
+            test_util::CameraFeed frames([&](const auto& frame) { (void) camera.submit_frame(frame); },
+                                         70,
+                                         320,
+                                         180,
+                                         60);
+            ASSERT_TRUE(test_util::wait_until([&] { return viewer.size(livekit::CAMERA, 320, 180); }, 10s));
+            const auto before = viewer.frame_count(livekit::CAMERA);
+            ASSERT_TRUE(test_util::wait_until([&] { return viewer.frame_count(livekit::CAMERA) >= before + 80; }, 2s))
+                << "Activity preview remains capped below source cadence" << source.errors() << viewer.errors();
         }
-        test_util::CameraFeed frames([&](const auto& frame) { (void) camera.submit_frame(frame); }, 70, 320, 180, 60);
-        ASSERT_TRUE(test_util::wait_until([&] { return viewer.size(livekit::CAMERA, 320, 180); }, 10s));
-        const auto before = viewer.frame_count(livekit::CAMERA);
-        ASSERT_TRUE(test_util::wait_until([&] { return viewer.frame_count(livekit::CAMERA) >= before + 80; }, 2s))
-            << "Activity preview remains capped below source cadence" << source.errors() << viewer.errors();
         EXPECT_EQ(jpeg_frames, 0U);
         EXPECT_FALSE(source_runtime.sessions_open());
         EXPECT_FALSE(viewer_runtime.sessions_open());
+    }
+
+    TEST(LiveKitIntegration, PreviewVideoPublishesVp8InItsOwnRoom) {
+        verify_preview_video(PublicationProfile::Standard);
+    }
+
+    TEST(LiveKitIntegration, ScreenPreviewSendsOneCappedVp8Stream) {
+        verify_preview_video(PublicationProfile::ScreenPreview);
     }
 
     TEST(LiveKitIntegration, DetachedScreenSnapshotsReachOnlyWaitingDataOnlyViewers) {

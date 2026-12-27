@@ -111,11 +111,11 @@ namespace driscord::media::detail {
             for (const auto& encoding : encodings)
                 if (encoding.active)
                     total += encoding.max_bitrate_bps.value_or(0);
-            if (total > stream_defaults::kMaxCameraBitrateBps) {
+            if (total > profile.camera_ceiling_bps) {
                 for (auto& encoding : encodings) {
                     if (encoding.active && encoding.max_bitrate_bps) {
-                        encoding.max_bitrate_bps = static_cast<int>(int64_t(*encoding.max_bitrate_bps) *
-                                                                    stream_defaults::kMaxCameraBitrateBps / total);
+                        encoding.max_bitrate_bps =
+                            static_cast<int>(int64_t(*encoding.max_bitrate_bps) * profile.camera_ceiling_bps / total);
                     }
                 }
             }
@@ -261,7 +261,9 @@ namespace driscord::media::detail {
         return participant_joined_at_ms(candidate) < participant_joined_at_ms(current);
     }
 
-    const livekit_config::Publication* publication_policy(livekit::TrackSource source) {
+    const livekit_config::Publication* publication_policy(livekit::TrackSource source, PublicationProfile profile) {
+        if (source == livekit::CAMERA && profile == PublicationProfile::ScreenPreview)
+            return &livekit_config::kScreenPreview;
         const auto it = std::ranges::find(livekit_config::kPublications, source, &livekit_config::Publication::source);
         return it == livekit_config::kPublications.end() ? nullptr : &*it;
     }
@@ -289,9 +291,10 @@ namespace driscord::media::detail {
                                                  int width,
                                                  int height,
                                                  VideoCodec screen_codec,
-                                                 bool h264_backup) {
+                                                 bool h264_backup,
+                                                 PublicationProfile publication_profile) {
         livekit::AddTrackRequest request;
-        const auto* policy = publication_policy(source);
+        const auto* policy = publication_policy(source, publication_profile);
         if (!policy) {
             return request;
         }
@@ -358,8 +361,9 @@ namespace driscord::media::detail {
                                                                      VideoBitrateMode mode,
                                                                      int max_fps,
                                                                      VideoCodec screen_codec,
-                                                                     const handlers::ChannelMedia& media) {
-        const auto* policy = publication_policy(source);
+                                                                     const handlers::ChannelMedia& media,
+                                                                     PublicationProfile publication_profile) {
+        const auto* policy = publication_policy(source, publication_profile);
         if (!policy) {
             return {};
         }
@@ -402,7 +406,7 @@ namespace driscord::media::detail {
         bool changed = false;
         const auto& profile = policy;
         for (auto& encoding : encodings) {
-            if (profile.source == livekit::SCREEN_SHARE) {
+            if (profile.layer_count == 1) {
                 if (encoding.rid == profile.layers[0].rid) {
                     const bool active =
                         std::ranges::any_of(*qualities, [](const auto& quality) { return quality.enabled(); });

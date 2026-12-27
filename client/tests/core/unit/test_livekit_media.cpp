@@ -641,6 +641,48 @@ namespace {
         }
     }
 
+    TEST(LiveKitLayers, ScreenPreviewKeepsOneCappedVp8EncodingAcrossQualityChanges) {
+        constexpr auto profile = PublicationProfile::ScreenPreview;
+        const auto& policy = *detail::publication_policy(livekit::CAMERA, profile);
+        EXPECT_EQ(policy.degradation, webrtc::DegradationPreference::MAINTAIN_FRAMERATE);
+        const auto request =
+            detail::publication_request(livekit::CAMERA, "preview", 960, 540, VideoCodec::Av1, true, profile);
+        ASSERT_EQ(request.simulcast_codecs_size(), 1);
+        EXPECT_EQ(request.simulcast_codecs(0).codec(), "VP8");
+        ASSERT_EQ(request.layers_size(), 1);
+        EXPECT_TRUE(request.layers(0).rid().empty());
+        EXPECT_EQ(request.layers(0).width(), 960u);
+        EXPECT_EQ(request.layers(0).height(), 540u);
+        for (auto mode : {VideoBitrateMode::Static, VideoBitrateMode::Adaptive}) {
+            auto encodings = detail::publication_encodings(livekit::CAMERA,
+                                                           960,
+                                                           540,
+                                                           mode,
+                                                           kRemotePreviewMaxFps,
+                                                           VideoCodec::Av1,
+                                                           {},
+                                                           profile);
+            ASSERT_EQ(encodings.size(), 1u);
+            const auto& stream = encodings.front();
+            EXPECT_TRUE(stream.rid.empty());
+            EXPECT_EQ(stream.max_framerate, 15);
+            EXPECT_EQ(stream.max_bitrate_bps, 700'000);
+            EXPECT_FALSE(stream.min_bitrate_bps);
+            livekit::SubscribedQualityUpdate update;
+            auto* codec = update.add_subscribed_codecs();
+            codec->set_codec("vp8");
+            auto* low = codec->add_qualities();
+            low->set_quality(livekit::LOW);
+            EXPECT_TRUE(dynacast(update, policy, 960, 540, encodings, mode));
+            EXPECT_FALSE(stream.active);
+            low->set_enabled(true);
+            EXPECT_TRUE(dynacast(update, policy, 960, 540, encodings, mode));
+            EXPECT_TRUE(stream.active);
+            EXPECT_EQ(stream.max_bitrate_bps, kRemotePreviewMaxBitrateBps);
+            EXPECT_FALSE(stream.min_bitrate_bps);
+        }
+    }
+
     TEST(LiveKitLayers, ScreenUsesOneFullResolutionEncodingForAnyRequestedQuality) {
         const auto request = detail::publication_request(livekit::SCREEN_SHARE, "screen", 2560, 1440);
         ASSERT_EQ(request.layers_size(), 1);

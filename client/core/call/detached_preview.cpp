@@ -118,6 +118,8 @@ namespace driscord::call {
         std::optional<media::VideoFrameView> last_frame;
         bool video_started = false;
         utils::DelayedWorker::Clock::time_point started_at{};
+        utils::DelayedWorker::Clock::time_point first_video_at{};
+        uint64_t video_frames = 0;
 
         Impl(media::WebRtcRuntime& runtime,
              Callbacks callbacks,
@@ -144,6 +146,7 @@ namespace driscord::call {
                              const std::string& activity,
                              const std::string& jpeg);
         void video_frame(media::VideoFrameView frame);
+        void finish_video_sample();
         void present(media::VideoFrameView frame);
         void video_closed(std::optional<int>);
     };
@@ -179,6 +182,7 @@ namespace driscord::call {
     }
 
     void DetachedPreview::Impl::stop(bool remove_frame) {
+        finish_video_sample();
         ++generation;
         ++idle_serial;
         if (lifetime)
@@ -200,6 +204,7 @@ namespace driscord::call {
     }
 
     void DetachedPreview::Impl::park() {
+        finish_video_sample();
         state = State::Parked;
         preview(false);
         const auto serial = ++idle_serial;
@@ -214,6 +219,7 @@ namespace driscord::call {
 
     void DetachedPreview::Impl::resume() {
         ++idle_serial;
+        started_at = utils::DelayedWorker::Clock::now();
         state = State::Live;
         if (last_frame && callbacks.on_frame)
             callbacks.on_frame(media::Kind::Screen, sink_key(), *last_frame);
@@ -349,8 +355,26 @@ namespace driscord::call {
     void DetachedPreview::Impl::video_frame(media::VideoFrameView frame) {
         if ((state != State::Live && state != State::Parked) || !target)
             return;
+        if (state == State::Live) {
+            if (video_frames == 0)
+                first_video_at = utils::DelayedWorker::Clock::now();
+            ++video_frames;
+        }
         video_started = true;
         present(std::move(frame));
+    }
+
+    void DetachedPreview::Impl::finish_video_sample() {
+        if (state != State::Live)
+            return;
+        using namespace std::chrono;
+        const auto frames = std::exchange(video_frames, 0);
+        const auto first_ms = frames ? duration_cast<milliseconds>(first_video_at - started_at).count() : -1;
+        const auto play_ms =
+            frames ? duration_cast<milliseconds>(utils::DelayedWorker::Clock::now() - first_video_at).count() : 0;
+        const auto fps = play_ms > 0 ? static_cast<double>(frames - 1) * 1000 / static_cast<double>(play_ms) : 0.0;
+        LOG_INFO() << "[preview] event=video_summary request=" << request << " first_video_ms=" << first_ms
+                   << " frames=" << frames << " play_ms=" << play_ms << " decoded_fps=" << fps;
     }
 
     void DetachedPreview::Impl::present(media::VideoFrameView frame) {

@@ -1492,14 +1492,16 @@ namespace driscord::media {
                     livekit::SCREEN_SHARE,
                     Impl::VideoSourcePtr(std::move(source)),
                     codec,
-                    max_fps);
+                    max_fps,
+                    PublicationProfile::Standard);
     }
-    void LiveKitClient::publish_camera(const CameraCapture& capture) {
+    void LiveKitClient::publish_camera(const CameraCapture& capture, PublicationProfile profile) {
         impl_->post(&Impl::publish_video,
                     livekit::CAMERA,
                     Impl::VideoSourcePtr(webrtc::scoped_refptr<detail::CameraVideoSource>(capture.video_source())),
                     VideoCodec::Av1,
-                    capture.max_fps());
+                    capture.max_fps(),
+                    profile);
     }
     void LiveKitClient::unpublish(livekit::TrackSource source) { impl_->post(&Impl::unpublish, source); }
     void LiveKitClient::set_voice_mode(handlers::VoiceMode mode) { impl_->post(&Impl::set_voice_mode, mode); }

@@ -282,6 +282,7 @@ namespace driscord::media {
                                                            VideoSourcePtr video_source,
                                                            VideoCodec codec,
                                                            int max_fps,
+                                                           PublicationProfile profile,
                                                            WebRtcRuntime::Impl& runtime,
                                                            webrtc::PeerConnectionInterface* pc);
             [[nodiscard]] FrameCheck check_frame_dimensions(const std::string& cid);
@@ -360,6 +361,7 @@ namespace driscord::media {
 
             struct Publication {
                 livekit::TrackSource source;
+                PublicationProfile profile = PublicationProfile::Standard;
                 std::string cid;
                 std::string primary_cid;
                 int width = 0;
@@ -536,7 +538,11 @@ namespace driscord::media {
         void negotiate();
 
         void publish_audio(livekit::TrackSource source);
-        void publish_video(livekit::TrackSource source, VideoSourcePtr video_source, VideoCodec codec, int max_fps);
+        void publish_video(livekit::TrackSource source,
+                           VideoSourcePtr video_source,
+                           VideoCodec codec,
+                           int max_fps,
+                           PublicationProfile profile);
         void await_frame(const std::string& cid);
         void refresh_screen_dimensions(const std::string& cid, uint64_t request);
         void publication_failed(const std::string& cid, std::string reason);

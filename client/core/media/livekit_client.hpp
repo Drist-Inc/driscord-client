@@ -23,6 +23,12 @@ namespace driscord::media {
     class ScreenCapture;
     class CameraCapture;
 
+    enum class PublicationProfile
+    {
+        Standard,
+        ScreenPreview
+    };
+
     struct LiveKitTrack {
         std::string participant_sid;
         std::string identity;
@@ -108,7 +114,8 @@ namespace driscord::media {
         virtual void resume() = 0;
         virtual void publish_microphone() = 0;
         virtual void publish_screen(const ScreenCapture& capture, VideoCodec codec) = 0;
-        virtual void publish_camera(const CameraCapture& capture) = 0;
+        virtual void publish_camera(const CameraCapture& capture,
+                                    PublicationProfile profile = PublicationProfile::Standard) = 0;
         virtual void publish_screen_audio() = 0;
         virtual void unpublish(livekit::TrackSource source) = 0;
         virtual void set_voice_mode(handlers::VoiceMode mode) = 0;
@@ -153,7 +160,8 @@ namespace driscord::media {
         void resume() override;
         void publish_microphone() override;
         void publish_screen(const ScreenCapture& capture, VideoCodec codec) override;
-        void publish_camera(const CameraCapture& capture) override;
+        void publish_camera(const CameraCapture& capture,
+                            PublicationProfile profile = PublicationProfile::Standard) override;
         void publish_screen_audio() override;
         void unpublish(livekit::TrackSource source) override;
         void set_voice_mode(handlers::VoiceMode mode) override;

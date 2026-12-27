@@ -207,10 +207,11 @@ namespace {
             state->record("publish-screen");
             state->negotiated = false;
         }
-        void publish_camera(const media::CameraCapture&) override {
+        void publish_camera(const media::CameraCapture&, media::PublicationProfile profile) override {
             if (state->is_closed())
                 return;
-            state->record("publish-camera");
+            state->record(profile == media::PublicationProfile::ScreenPreview ? "publish-screen-preview"
+                                                                              : "publish-camera");
             state->negotiated = false;
         }
         void publish_screen_audio() override {
@@ -1207,6 +1208,9 @@ namespace {
         ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("snapshot:1"); }, 3s));
         ASSERT_EQ(on(worker, [&] { return ports.size(); }), 2U);
         EXPECT_FALSE(ports.back()->saw("snapshot:1"));
+        ports.back()->callbacks.on_joined(join);
+        on(worker, [] {});
+        EXPECT_TRUE(ports.back()->saw("publish-screen-preview"));
         primary->callbacks.on_preview_snapshot_requested();
         publish(2);
         ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("snapshot:2"); }, 3s));

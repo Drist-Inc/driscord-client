@@ -1,7 +1,6 @@
 #include "call/session/previews.hpp"
 
 #include "call/detached_preview.hpp"
-#include "config.hpp"
 #include "media/livekit_tracks.hpp"
 #include "media/media_config.hpp"
 #include "media/video/screen/capture_preview.hpp"
@@ -31,8 +30,8 @@ namespace driscord::call {
                   .ready = [] { return true; },
               },
               activity ? media::kActivityVideoMaxPixels
-                       : stream_defaults::kCameraMaxWidth * stream_defaults::kCameraMaxHeight,
-              activity ? media::kActivityVideoMaxFps : stream_defaults::kCameraMaxFps) {}
+                       : media::kRemotePreviewMaxWidth * media::kRemotePreviewMaxHeight,
+              activity ? media::kActivityVideoMaxFps : media::kRemotePreviewMaxFps) {}
 
     SessionPreviews::SessionPreviews(utils::DelayedWorker& worker,
                                      media::WebRtcRuntime& runtime,
@@ -506,16 +505,18 @@ namespace driscord::call {
             (void) publisher->capture.request_start();
             const auto generation = generation_;
             Client::Callbacks media_callbacks;
-            media_callbacks.on_joined =
-                [this, inbox = inbox_, generation, name, publisher_id](const livekit::JoinResponse&) {
-                    inbox->post([this, generation, name, publisher_id] {
-                        if (generation_ != generation)
-                            return;
-                        if (const auto found = publishers_.find(name);
-                            found != publishers_.end() && found->second->id == publisher_id)
-                            found->second->client->publish_camera(found->second->capture);
-                    });
-                };
+            media_callbacks.on_joined = [this, inbox = inbox_, generation, name, publisher_id](
+                                            const livekit::JoinResponse&) {
+                inbox->post([this, generation, name, publisher_id] {
+                    if (generation_ != generation)
+                        return;
+                    if (const auto found = publishers_.find(name);
+                        found != publishers_.end() && found->second->id == publisher_id)
+                        found->second->client->publish_camera(found->second->capture,
+                                                              name.empty() ? media::PublicationProfile::ScreenPreview
+                                                                           : media::PublicationProfile::Standard);
+                });
+            };
             publisher->client = factory_(runtime_, std::move(media_callbacks));
             if (!publisher->client)
                 return;
