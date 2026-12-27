@@ -24,6 +24,8 @@
 
 #include <QCoreApplication>
 #include <QQuickWindow>
+#include <QSemaphore>
+#include <QThread>
 #include <QUrl>
 #include <QtTest>
 
@@ -31,7 +33,17 @@
 #include <thread>
 #include <vector>
 
-std::expected<void, QString> loadCefLibrary(const QString&) { return {}; }
+namespace {
+    std::atomic_int libraryLoads{0};
+    QSemaphore finishPreparation;
+} // namespace
+
+std::expected<void, QString> loadCefLibrary(const QString&) {
+    ++libraryLoads;
+    if (QThread::isMainThread() || !finishPreparation.tryAcquire(1, 5000))
+        return std::unexpected(QStringLiteral("Expected background preparation"));
+    return {};
+}
 
 struct CefActivityBrowserTestPeer {
     static CefRefPtr<CefClient> attachBrowserClient(CefActivityBrowser& item,
@@ -343,6 +355,28 @@ private slots:
     void initTestCase() { QVERIFY(cef_api_hash(CEF_API_VERSION, 0) != nullptr); }
     void init() { cef_lifecycle_test::installTestRuntime(true, false); }
     void cleanup() { cef_lifecycle_test::resetTestRuntime(); }
+
+    void pickerAndJoinSharePreparationWithoutOpeningACancelledView() {
+        cef_lifecycle_test::resetTestRuntime();
+        configureCefActivities(0, nullptr, nullptr, QStringLiteral(":/missing-cef-helper"), {});
+        prepareCefActivities();
+        QTRY_COMPARE(libraryLoads.load(), 1);
+        QVERIFY(!cefActivitiesReady());
+
+        QObject context;
+        bool requested = true;
+        bool cancelledViewOpened = false;
+        ensureCefActivities(&context, [&](QString) { cancelledViewOpened = true; }, [&] { return requested; });
+        requested = false;
+        prepareCefActivities();
+        QString error;
+        ensureCefActivities(&context, [&](QString result) { error = result; });
+        finishPreparation.release();
+        QTRY_COMPARE(error, QStringLiteral("CEF helper unavailable"));
+        QVERIFY(!cancelledViewOpened);
+        QCOMPARE(libraryLoads.load(), 1);
+        QVERIFY(!cefActivitiesReady());
+    }
 
     void routerRemovedOnceOnUiThreadNotInClientDestructor() {
         const auto uiThread = std::this_thread::get_id();

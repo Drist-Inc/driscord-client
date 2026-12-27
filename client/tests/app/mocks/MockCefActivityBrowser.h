@@ -25,6 +25,7 @@ class MockCefActivityBrowser : public QQuickItem {
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY backgroundColorChanged)
     Q_PROPERTY(QString error READ error WRITE setError NOTIFY errorChanged)
+    Q_PROPERTY(bool hasFrame MEMBER m_hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen WRITE setFullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QWindow* videoWindow READ videoWindow WRITE setVideoWindow NOTIFY videoWindowChanged)
     Q_PROPERTY(QSize videoResolution MEMBER videoResolution_ NOTIFY videoProfileChanged)
@@ -82,6 +83,7 @@ signals:
     void audioMutedChanged();
     void backgroundColorChanged();
     void errorChanged();
+    void hasFrameChanged();
     void fullscreenChanged();
     void videoWindowChanged();
     void videoProfileChanged();
@@ -106,6 +108,7 @@ private:
     bool m_audioMuted = true;
     QColor m_backgroundColor;
     QString m_error;
+    bool m_hasFrame = false;
     bool m_fullscreen = false;
     QPointer<QWindow> m_videoWindow;
     QVariantList m_videoClicks;

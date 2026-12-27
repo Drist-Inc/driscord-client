@@ -10,6 +10,7 @@ void configureCefActivities(int argc,
                             QString subprocessPath,
                             std::function<void(int)> exitProcess,
                             bool disableGpu = false);
+void prepareCefActivities();
 bool cefActivitiesReady();
 QStringList cefActivityMemoryReports();
 void startCefActivitySmokeTest(std::function<void(bool)> completed);

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic
 import driscord
 import driscord as App
 
@@ -18,6 +19,38 @@ Loader {
     readonly property url hostSource: Qt.resolvedUrl("CefActivityHost.qml")
     objectName: "activityHostLoader"
     asynchronous: true
+
+    Column {
+        objectName: "activityLoading"
+        z: 1
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - Theme.space32)
+        spacing: Theme.space8
+        visible: root.session !== null && root.session.bridge === root.bridge &&
+            root.session.view === App.ActivitySession.Activity && !root.session.pictureInPicture &&
+            root.session.error === "" && (root.status === Loader.Loading ||
+                (root.browserPresented && root.host?.browserItem?.hasFrame === false))
+
+        BusyIndicator {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Theme.space32
+            height: width
+            padding: 0
+            palette.dark: Theme.brand
+            running: visible
+            Accessible.ignored: true
+        }
+        Text {
+            width: parent.width
+            text: qsTranslate("ActivityPicker", "Opening %1…").arg(root.session?.appName ?? "")
+            textFormat: Text.PlainText
+            color: Theme.textMuted
+            font.pixelSize: Theme.fontBody
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            Accessible.role: Accessible.StaticText
+        }
+    }
 
     Connections {
         target: root.host

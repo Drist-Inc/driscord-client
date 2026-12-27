@@ -25,6 +25,7 @@
 #include "activities/cef/CefActivityProcess.h"
 #include "activities/cef/CefActivityPump.h"
 #include "activities/cef/CefActivityRuntime_p.h"
+#include "include/cef_api_hash.h"
 #include "include/cef_app.h"
 #include "include/cef_task_manager.h"
 #if defined(Q_OS_MACOS)
@@ -209,6 +210,8 @@ void configureCefActivities(int argc,
 
 #if defined(Q_OS_WIN)
 static QString prepareCefRuntime(const QString& directory) {
+    if (!QFileInfo(QDir(directory).filePath(QStringLiteral("libcef.dll"))).isFile())
+        return QStringLiteral("CEF library unavailable");
     wchar_t systemDirectory[MAX_PATH];
     const auto length = GetSystemDirectoryW(systemDirectory, MAX_PATH);
     if (length == 0 || length >= MAX_PATH)
@@ -228,6 +231,12 @@ static QString prepareCefRuntime(const QString& directory) {
     if (permissions.exitStatus() != QProcess::NormalExit || permissions.exitCode() != 0)
         return QStringLiteral("Cannot set CEF sandbox permissions: %1")
             .arg(QString::fromLocal8Bit(permissions.readAllStandardError()));
+    // Resolve the SDK's delay-loaded libcef.dll here, before the first CefString on the UI thread.
+    QElapsedTimer load;
+    load.start();
+    if (!cef_api_hash(CEF_API_VERSION, 0))
+        return QStringLiteral("The CEF API version is unavailable");
+    qInfo() << "[cef-activities] library load ms" << load.elapsed();
     return {};
 }
 #elif defined(Q_OS_LINUX)
@@ -237,16 +246,8 @@ static QString prepareCefRuntime(const QString& directory) {
 }
 #endif
 
-void ensureCefActivities(QObject* context, std::function<void(QString)> completed, std::function<bool()> requested) {
-    if (requested && !requested())
-        return;
-    if (cefActivitiesReady())
-        return completed({});
-    if (!startup)
-        return completed(startupError.isEmpty() ? QStringLiteral("The CEF activity runtime is unavailable")
-                                                : startupError);
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    // Share the first request's I/O. Only a still-open view may initialize CEF on the UI thread.
+static const QFuture<QString>& cefRuntimePreparation() {
     static const auto preparation = [] {
         QPromise<QString> promise;
         promise.start();
@@ -261,6 +262,28 @@ void ensureCefActivities(QObject* context, std::function<void(QString)> complete
         });
         return future;
     }();
+    return preparation;
+}
+#endif
+
+void prepareCefActivities() {
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    // Share preparation across picker and join. Only a still-open browser view may initialize CEF.
+    if (startup && !QCoreApplication::closingDown())
+        (void) cefRuntimePreparation();
+#endif
+}
+
+void ensureCefActivities(QObject* context, std::function<void(QString)> completed, std::function<bool()> requested) {
+    if (requested && !requested())
+        return;
+    if (cefActivitiesReady())
+        return completed({});
+    if (!startup)
+        return completed(startupError.isEmpty() ? QStringLiteral("The CEF activity runtime is unavailable")
+                                                : startupError);
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    const auto& preparation = cefRuntimePreparation();
     if (!preparation.isFinished()) {
         auto* watcher = new QFutureWatcher<QString>(context);
         QObject::connect(
@@ -435,6 +458,7 @@ namespace cef_lifecycle_test {
 
 #else
 void configureCefActivities(int, char*[], void*, QString, std::function<void(int)>, bool) {}
+void prepareCefActivities() {}
 bool cefActivitiesReady() { return false; }
 QStringList cefActivityMemoryReports() { return {}; }
 void shutdownCefActivities() {}

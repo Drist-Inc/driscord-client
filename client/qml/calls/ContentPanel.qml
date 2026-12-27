@@ -375,6 +375,24 @@ Rectangle {
         sourceComponent: CallView {}
     }
 
+    // The picker closes before the join response supplies a browser and its title.
+    Loader {
+        objectName: "activityJoinLoader"
+        anchors.centerIn: parent
+        z: 1
+        readonly property App.ActivitySession joining: root.callShown && root.activityOpen
+            ? root.session.activities.currentSession : null
+        active: joining !== null && !joining.joined && joining.error === ""
+        sourceComponent: BusyIndicator {
+            width: Theme.space32
+            height: width
+            padding: 0
+            palette.dark: Theme.brand
+            running: root.windowVisible
+            Accessible.name: qsTranslate("ActivityPicker", "Loading activities…")
+        }
+    }
+
     // Keep one ActivityPanel and CEF host per joined session. The incremental
     // model preserves existing delegates when another activity is added.
     Repeater {

@@ -256,6 +256,7 @@ struct CefActivityBrowser::Impl {
     void reportGpuImportFailure(std::uint64_t contextGeneration, const QString& message);
     bool current() const;
     bool presented() const;
+    void setHasFrame(bool value);
     void setFullscreen(bool value);
     void exitFullscreen();
     void cancelFileDialog();
@@ -304,6 +305,7 @@ struct CefActivityBrowser::Impl {
     bool closing = false;
     bool starting = false;
     std::uint64_t startupGeneration = 0;
+    bool hasFrame = false;
     bool fullscreen = false;
     bool sharedTextureEnabled = false;
     QRectF cursorRectangle{0, 0, 1, 20};
@@ -367,6 +369,11 @@ bool CefActivityBrowser::Impl::mediaRequested() const {
 bool CefActivityBrowser::Impl::pixelsRequested() const {
     return current() && !authorization && activities->connected() &&
            (activities->videoSurfaceRequested() || activities->previewRequested());
+}
+
+void CefActivityBrowser::Impl::setHasFrame(bool value) {
+    if (std::exchange(hasFrame, value) != value)
+        emit owner.hasFrameChanged();
 }
 
 void CefActivityBrowser::Impl::setFullscreen(bool value) {
@@ -675,6 +682,7 @@ public:
             return;
         committed = true;
         bind(browser, frame);
+        owner->m_impl->setHasFrame(false);
     }
     void OnLoadingStateChange(CefRefPtr<CefBrowser>, bool, bool, bool) override {
         if (owner)
@@ -921,6 +929,12 @@ public:
         info.depth_per_component = 8;
         return true;
     }
+    void frameUpdated(PaintElementType type, int width, int height) {
+        owner->update();
+        // Ignore popups, pre-navigation paints and the 1x1 surface before layout.
+        if (committed && type == PET_VIEW && width > 1 && height > 1)
+            owner->m_impl->setHasFrame(true);
+    }
     void OnPaint(CefRefPtr<CefBrowser>,
                  PaintElementType type,
                  const RectList&,
@@ -939,7 +953,7 @@ public:
         const auto copy =
             QImage(static_cast<const uchar*>(buffer), width, height, QImage::Format_ARGB32_Premultiplied).copy();
         self.frames.setCpuFrame(type == PET_POPUP, copy);
-        owner->update();
+        frameUpdated(type, copy.width(), copy.height());
     }
     void OnAcceleratedPaint(CefRefPtr<CefBrowser>,
                             PaintElementType type,
@@ -970,7 +984,7 @@ public:
         }
         retry.stop();
         self.frames.setGpuFrame(type == PET_POPUP, std::move(*frame));
-        owner->update();
+        frameUpdated(type, rect.width, rect.height);
     }
     void OnPopupShow(CefRefPtr<CefBrowser>, bool show) override {
         if (!owner || show)
@@ -1245,6 +1259,7 @@ void CefActivityBrowser::Impl::resetContext() {
     windowlessFrameRate.reset();
     devicePixelRatio = 0;
     frames.resetContext();
+    setHasFrame(false);
     if (!error.isEmpty()) {
         error.clear();
         emit owner.errorChanged();
@@ -1723,6 +1738,7 @@ void CefActivityBrowser::setBackgroundColor(const QColor& value) {
 }
 
 QString CefActivityBrowser::error() const { return m_impl->error; }
+bool CefActivityBrowser::hasFrame() const { return m_impl->hasFrame; }
 bool CefActivityBrowser::fullscreen() const { return m_impl->fullscreen; }
 QWindow* CefActivityBrowser::videoWindow() const { return m_impl->videoWindow; }
 QSize CefActivityBrowser::videoResolution() const { return m_impl->videoResolution; }

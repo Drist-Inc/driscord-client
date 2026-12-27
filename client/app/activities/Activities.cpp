@@ -1,5 +1,6 @@
 #include "activities/Activities.h"
 #include "activities/ActivityBrowserPolicy.h"
+#include "activities/cef/CefActivityRuntime.h"
 
 #include "api/ApiClient.h"
 #include "api/QtGatewaySocket.h"
@@ -421,8 +422,13 @@ void Activities::minimize() {
 }
 
 void Activities::setView(View view) {
-    if (std::exchange(m_view, view) != view)
-        emit viewChanged();
+    if (std::exchange(m_view, view) == view)
+        return;
+#if defined(DRISCORD_CEF_ACTIVITIES)
+    if (view == View::Picker || view == View::Activity)
+        prepareCefActivities();
+#endif
+    emit viewChanged();
 }
 
 void Activities::configureRuntime(const QString& directory, bool allowUnsigned) {

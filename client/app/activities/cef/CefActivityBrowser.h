@@ -26,6 +26,7 @@ class CefActivityBrowser : public QQuickItem {
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY backgroundColorChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QWindow* videoWindow READ videoWindow WRITE setVideoWindow NOTIFY videoWindowChanged)
     Q_PROPERTY(QSize videoResolution READ videoResolution WRITE setVideoResolution NOTIFY videoProfileChanged)
@@ -45,6 +46,7 @@ public:
     QColor backgroundColor() const;
     void setBackgroundColor(const QColor& value);
     QString error() const;
+    bool hasFrame() const;
     bool fullscreen() const;
     QWindow* videoWindow() const;
     void setVideoWindow(QWindow* window);
@@ -65,6 +67,7 @@ signals:
     void audioMutedChanged();
     void backgroundColorChanged();
     void errorChanged();
+    void hasFrameChanged();
     void fullscreenChanged();
     void videoWindowChanged();
     void videoProfileChanged();

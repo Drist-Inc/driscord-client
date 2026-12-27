@@ -974,6 +974,41 @@ UiTestCase {
         verify(indicators.some(chip => chip.summary.appName === "Other server activity"));
     }
 
+    function test_activityLoadingFollowsTheFirstBrowserFrame() {
+        prepareActivity();
+        const panel = callPanel();
+        try {
+            const browser = loadedBrowser(panel);
+            const loading = child(panel, "activityLoading");
+            tryCompare(loading, "visible", true);
+            compare(controlWithText(loading, "Opening <b>Board game</b>…").textFormat, Text.PlainText);
+            browser.hasFrame = true;
+            compare(loading.visible, false);
+            session.activities.minimize();
+            session.activities.open();
+            compare(loading.visible, false);
+
+            browser.hasFrame = false;
+            compare(loading.visible, true);
+            browser.error = "Page load failed";
+            compare(loading.visible, false);
+            browser.error = "";
+            tryCompare(loading, "visible", true);
+            session.activities.minimize();
+            compare(loading.visible, false);
+            session.activities.open();
+            tryCompare(loading, "visible", true);
+            session.activities.leave();
+            tryVerify(() => !findChild(panel, "activityLoading"));
+            session.activities.open();
+            session.activities.choose("board");
+            loadedBrowser(panel);
+            tryCompare(child(panel, "activityLoading"), "visible", true);
+        } finally {
+            panel.destroy();
+        }
+    }
+
     function test_connectionStatusKeepsTheBrowserGeometryStable() {
         prepareActivity();
         const panel = callPanel();
