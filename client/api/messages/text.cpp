@@ -86,6 +86,11 @@ namespace driscord::messages {
         }
 
         const Entry* emoji_at(std::string_view text) {
+            if (text.empty())
+                return nullptr;
+            const auto lead = static_cast<unsigned char>(text[0]);
+            if (lead < 0x80 && lead != '#' && lead != '*' && (lead < '0' || lead > '9'))
+                return nullptr;
             const auto head = text.substr(0, api::detail::decode(text, 0).bytes);
             const auto [from, to] =
                 std::ranges::equal_range(emoji_table::kEntries, head, {}, [size = head.size()](const Entry& entry) {
@@ -163,9 +168,13 @@ namespace driscord::messages {
             if (!text.starts_with('@'))
                 return {};
             text.remove_prefix(1);
+            if (text.empty())
+                return {};
+            const char firstChar = text[0];
             Mention longest;
             for (const auto& user : users) {
-                if (!user.id || user.username.value.empty() || !text.starts_with(user.username.value))
+                if (!user.id || user.username.value.empty() || user.username.value[0] != firstChar ||
+                    !text.starts_with(user.username.value))
                     continue;
                 const auto end = user.username.value.size();
                 if (!mention_end(text, end))
@@ -178,11 +187,13 @@ namespace driscord::messages {
                     continue;
                 const std::string_view name =
                     role.name == "@everyone" ? std::string_view("everyone") : std::string_view(role.name);
+                if (name.empty() || name[0] != firstChar || name.size() + 1 <= longest.size ||
+                    !text.starts_with(name) || !mention_end(text, name.size()))
+                    continue;
                 const bool duplicate = std::ranges::any_of(roles, [&role](const auto& other) {
                     return other.id != role.id && other.name == role.name;
                 });
-                if (!duplicate && text.starts_with(name) && mention_end(text, name.size()) &&
-                    name.size() + 1 > longest.size)
+                if (!duplicate)
                     longest = {.role = &role, .size = name.size() + 1};
             }
             return longest;

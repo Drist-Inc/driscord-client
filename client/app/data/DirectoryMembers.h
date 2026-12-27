@@ -61,6 +61,21 @@ private:
     QTimer* m_refreshTimer;
     QSet<qint64> m_memberIds;
     QVariantList m_members;
+    struct MemberCacheEntry {
+        handlers::User profile;
+        handlers::UserStatus status = handlers::UserStatus::Unknown;
+        int channelId = -1;
+        QString channelName;
+        bool inVoice = false;
+        std::vector<handlers::RoleId> roleIds;
+        QString displayNameFolded;
+        QString sectionKey;
+        int sectionOrder = 0;
+        QVariantMap record;
+    };
+    std::optional<handlers::ServerId> m_cachedServerId;
+    std::vector<handlers::ServerRole> m_cachedServerRoles;
+    QHash<qint64, MemberCacheEntry> m_memberCache;
     int m_voiceMemberCount = 0;
     bool m_ended = false;
 };

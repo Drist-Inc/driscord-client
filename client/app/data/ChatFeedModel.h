@@ -40,6 +40,7 @@ private:
     QVariantMap m_previews;
     QVariantMap m_unread;
     QString m_search;
+    QVariantList m_records;
     QList<QMetaObject::Connection> m_connections;
     QTimer* m_refresh;
 };

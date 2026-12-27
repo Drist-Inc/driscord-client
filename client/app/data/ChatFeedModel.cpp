@@ -1,6 +1,8 @@
 #include "data/ChatFeedModel.h"
 #include <QTimer>
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 ChatFeedModel::ChatFeedModel(QObject* parent)
     : RecordModel({"id",
@@ -85,7 +87,13 @@ void ChatFeedModel::watchSources() {
 }
 
 void ChatFeedModel::refresh() {
-    QVariantList records;
+    struct FeedEntry {
+        bool savedMessages = false;
+        qint64 lastMessageId = 0;
+        QVariantMap record;
+    };
+    std::vector<FeedEntry> entries;
+    const auto query = m_search.trimmed();
     for (auto* source : {m_conversations.data(), m_servers.data()}) {
         if (!source)
             continue;
@@ -113,19 +121,24 @@ void ChatFeedModel::refresh() {
             }
             if (!row.contains(QStringLiteral("lastMessageId")))
                 row.insert(QStringLiteral("lastMessageId"), 0);
-            const auto query = m_search.trimmed();
             if (query.isEmpty() ||
-                row.value(QStringLiteral("displayName")).toString().contains(query, Qt::CaseInsensitive))
-                records.append(row);
+                row.value(QStringLiteral("displayName")).toString().contains(query, Qt::CaseInsensitive)) {
+                entries.push_back(FeedEntry{
+                    .savedMessages = row.value(QStringLiteral("savedMessages")).toBool(),
+                    .lastMessageId = row.value(QStringLiteral("lastMessageId")).toLongLong(),
+                    .record = std::move(row),
+                });
+            }
         }
     }
-    std::ranges::stable_sort(records, [](const QVariant& one, const QVariant& two) {
-        const auto a = one.toMap();
-        const auto b = two.toMap();
-        if (a.value(QStringLiteral("savedMessages")).toBool() != b.value(QStringLiteral("savedMessages")).toBool())
-            return a.value(QStringLiteral("savedMessages")).toBool();
-        return a.value(QStringLiteral("lastMessageId")).toLongLong() >
-               b.value(QStringLiteral("lastMessageId")).toLongLong();
+    std::ranges::stable_sort(entries, [](const FeedEntry& a, const FeedEntry& b) {
+        if (a.savedMessages != b.savedMessages)
+            return a.savedMessages;
+        return a.lastMessageId > b.lastMessageId;
     });
-    setRecords(records);
+    QVariantList records;
+    records.reserve(static_cast<qsizetype>(entries.size()));
+    for (auto& entry : entries) records.append(std::move(entry.record));
+    auto previous = std::exchange(m_records, std::move(records));
+    setRecords(m_records, &previous);
 }

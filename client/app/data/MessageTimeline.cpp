@@ -752,9 +752,30 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
                 row.insert(QStringLiteral("replyColor"), replyColor);
             }
             if (!message.attachments.empty()) {
-                auto refreshedAttachments = attachments(core, message);
-                if (row.value(QStringLiteral("attachments")).toList() != refreshedAttachments)
-                    row.insert(QStringLiteral("attachments"), std::move(refreshedAttachments));
+                const auto existingAttachments = row.value(QStringLiteral("attachments")).toList();
+                bool attachmentsDirty =
+                    static_cast<std::size_t>(existingAttachments.size()) != message.attachments.size();
+                if (!attachmentsDirty) {
+                    for (std::size_t idx = 0; idx < message.attachments.size(); ++idx) {
+                        const auto& att = message.attachments[idx];
+                        const auto existingMap = existingAttachments[static_cast<qsizetype>(idx)].toMap();
+                        const auto p = core.progress(att.id, false);
+                        const double progress = p ? qRound(*p * 100) / 100.0 : -1.0;
+                        const QString preview = handOut(core, att.id, true);
+                        const QString source = handOut(core, att.id, false);
+                        if (existingMap.value(QStringLiteral("progress")).toDouble() != progress ||
+                            existingMap.value(QStringLiteral("preview")).toString() != preview ||
+                            existingMap.value(QStringLiteral("source")).toString() != source) {
+                            attachmentsDirty = true;
+                            break;
+                        }
+                    }
+                }
+                if (attachmentsDirty) {
+                    auto refreshedAttachments = attachments(core, message);
+                    if (existingAttachments != refreshedAttachments)
+                        row.insert(QStringLiteral("attachments"), std::move(refreshedAttachments));
+                }
             }
             projected->row = row;
             rows.append(std::move(row));
@@ -799,7 +820,9 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             {"html",
              message.kind                      ? systemText(message, name, true)
              : linked || channelLink || invite ? QString()
-                                               : text(messages::to_html(message.content, getMentions(), mentionRoles))},
+             : message.content.find('@') == std::string::npos
+                 ? text(messages::to_html(message.content))
+                 : text(messages::to_html(message.content, getMentions(), mentionRoles))},
             {"linked", linkedRecord(linked)},
             {"channelLink",
              QVariantMap{{"serverId", channelLink ? static_cast<int>(channelLink->first.value) : -1},
