@@ -73,6 +73,13 @@ namespace {
 
     const webrtc::SdpVideoFormat av1_format("AV1");
 
+    std::vector<webrtc::SdpVideoFormat> expected_encoder_formats() {
+        auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::any_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            formats.push_back({"HYBRIDTILE1", {}, {webrtc::ScalabilityMode::kL1T1}});
+        return formats;
+    }
+
     webrtc::VideoEncoder::RateControlParameters rates(uint32_t bitrate, double fps = 60) {
         webrtc::VideoBitrateAllocation allocation;
         allocation.SetBitrate(0, 0, bitrate);
@@ -625,10 +632,7 @@ namespace {
         ASSERT_FALSE(missing);
         EXPECT_EQ(missing.error(), "NVENC library unavailable");
         const auto env = webrtc::CreateEnvironment();
-        auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
-        auto expected_formats = builtin->GetSupportedFormats();
-        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
-            expected_formats.emplace_back("HYBRIDTILE1");
+        const auto expected_formats = expected_encoder_formats();
         av1_device = -1;
         for (const auto& driver : {std::shared_ptr<NvencApi>{}, api}) {
             auto factory = create_video_encoder_factory(driver);
@@ -661,11 +665,7 @@ namespace {
         software.reset();
 
         hardware->set_mode(driscord::media::VideoEncodingMode::Nvenc);
-        auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
-        auto expected_formats = builtin->GetSupportedFormats();
-        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
-            expected_formats.emplace_back("HYBRIDTILE1");
-        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_encoder_formats());
         EXPECT_EQ(*loads, 0);
         EXPECT_TRUE(factory->QueryCodecSupport(av1_format, "L1T1", std::nullopt).is_power_efficient);
         auto hardware_encoder = factory->Create(env, av1_format);
@@ -763,11 +763,7 @@ namespace {
         EXPECT_TRUE(device->av1.supported);
         EXPECT_FALSE(device->h264.supported);
         auto factory = create_video_encoder_factory(api);
-        auto builtin = webrtc::CreateBuiltinVideoEncoderFactory();
-        auto expected_formats = builtin->GetSupportedFormats();
-        if (std::ranges::any_of(expected_formats, [](const auto& f) { return f.name == "H264"; }))
-            expected_formats.emplace_back("HYBRIDTILE1");
-        EXPECT_EQ(factory->GetSupportedFormats(), expected_formats);
+        EXPECT_EQ(factory->GetSupportedFormats(), expected_encoder_formats());
         EXPECT_TRUE(factory->QueryCodecSupport(av1_format, "L1T1", std::nullopt).is_power_efficient);
         EXPECT_FALSE(factory->QueryCodecSupport(av1_format, "L1T2", std::nullopt).is_power_efficient);
         EXPECT_FALSE(

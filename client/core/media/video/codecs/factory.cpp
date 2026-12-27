@@ -17,6 +17,7 @@
 #include "api/video_codecs/av1_profile.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
 #include "api/video_codecs/h264_profile_level_id.h"
+#include "api/video_codecs/scalability_mode.h"
 #include "api/video_codecs/video_encoder_software_fallback_wrapper.h"
 #include "media/engine/internal_encoder_factory.h"
 #include "media/engine/simulcast_encoder_adapter.h"
@@ -150,8 +151,9 @@ namespace driscord::media::detail {
         std::vector<webrtc::SdpVideoFormat> SwitchableFactory::GetSupportedFormats() const {
             // Hardware accelerates formats already advertised by the software factory.
             auto formats = software_.GetSupportedFormats();
+            // SetParameters validates dynacast changes against the negotiated format's modes.
             if (pick_base_h264_format(formats))
-                formats.emplace_back(rdp::kHybridTileCodecName);
+                formats.push_back({rdp::kHybridTileCodecName, {}, {webrtc::ScalabilityMode::kL1T1}});
             return formats;
         }
 

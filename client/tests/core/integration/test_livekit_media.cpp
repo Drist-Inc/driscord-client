@@ -3994,7 +3994,7 @@ namespace {
             [&] { return !publisher_runtime.sessions_open() && !viewer_runtime.sessions_open(); }));
     }
 
-    TEST(LiveKitIntegration, HybridTileH264OnlyViewerTriggersBackup) {
+    TEST(LiveKitIntegration, HybridTileH264OnlyViewerTriggersBackupAfterIdle) {
         const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
         if (binary.empty())
             GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
@@ -4038,6 +4038,17 @@ namespace {
 
         ASSERT_TRUE(test_util::wait_until([&] { return !sent.sid(livekit::SCREEN_SHARE).empty(); })) << server.log();
         const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        // A late viewer needs H.264 after dynacast has already paused the primary encoder.
+        const auto hybrid_has_bitrate = [&](bool active) {
+            return std::ranges::any_of(stats(publisher).publisher.outbound, [&](const auto& stream) {
+                return stream.codec == "video/HYBRIDTILE1" && stream.video() && stream.video()->frames_encoded > 0 &&
+                       stream.max_bitrate_bps.has_value() == active;
+            });
+        };
+        ASSERT_TRUE(test_util::wait_until([&] { return hybrid_has_bitrate(true); }, 10s, 100ms))
+            << sent.errors() << server.log();
+        ASSERT_TRUE(test_util::wait_until([&] { return hybrid_has_bitrate(false); }, 20s, 250ms))
+            << sent.errors() << server.log();
         h264_viewer.watch("alice", true);
         ASSERT_TRUE(test_util::wait_until(
             [&] {
