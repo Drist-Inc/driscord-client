@@ -251,10 +251,10 @@ def _reconnect_step_tuple(
         route_reset = helper_ask_token(
             (stg, hj, z3.BoolVal(False), z3.IntVal(0), z3.IntVal(0), z3.IntVal(0), z3.IntVal(0), z3.IntVal(0), z3.IntVal(0), z3.IntVal(0), ser, req, cm, cc)
         )
-        route_branch = _ite_state(stg == ST_UP, cleared_mig, route_reset)
+        route_branch = _ite_state(stg == ST_UP, st, route_reset)
         other_branch = _ite_state(
             z3.Or(stg == ST_AWAITING_TOKEN, stg == ST_WAITING_JOIN),
-            cleared_mig,
+            st,
             helper_ask_token(cleared_mig),
         )
         non_mig_path = _ite_state(reason == REJOIN_ROUTE, route_branch, other_branch)

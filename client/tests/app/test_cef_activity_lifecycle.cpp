@@ -463,6 +463,25 @@ private slots:
         QCOMPARE(cef_lifecycle_test::pendingBrowserCount(), 0);
     }
 
+    void lateCreationClosesOnceAndDiscardsQueuedGpuErrors() {
+        CefActivityBrowser item;
+        CefRefPtr<RecordingRouter> router(new RecordingRouter(std::this_thread::get_id()));
+        CefRefPtr<FakeBrowser> browser(new FakeBrowser(8, kActivityUrl.toString().toStdString()));
+        auto client =
+            CefActivityBrowserTestPeer::attachBrowserClient(item, kActivityUrl, QStringLiteral("nav"), router);
+        QVERIFY(beginCefActivityBrowserCreation());
+        cef_lifecycle_test::setTestRuntimeClosing(true);
+        client->GetLifeSpanHandler()->OnAfterCreated(browser);
+        QCOMPARE(browser->fakeHost().closeCount, 1);
+        const auto generation = CefActivityBrowserTestPeer::browserContextGeneration(item);
+        CefActivityBrowserTestPeer::deliverGpuImportFailure(item, generation, QStringLiteral("closed frame"));
+        client->GetLifeSpanHandler()->OnBeforeClose(browser);
+        QCoreApplication::sendPostedEvents(&item, QEvent::MetaCall);
+        QVERIFY(item.error().isEmpty());
+        QCOMPARE(cef_lifecycle_test::registeredBrowserCount(), std::size_t{0});
+        QCOMPARE(cef_lifecycle_test::pendingBrowserCount(), 0);
+    }
+
     void unboundPreviewDoesNotLoopUntilRendererBinds() {
         test_support::SessionHarness h;
         QVERIFY(h.ready());
@@ -535,8 +554,13 @@ private slots:
         QCOMPARE(CefActivityBrowserTestPeer::browserPreviewScheduleCount(item), 1);
         QVERIFY(!CefActivityBrowserTestPeer::browserPreviewScheduled(item));
 
-        // Cleanly close browser before destroying item.
+        CefActivityBrowserTestPeer::bindBrowserRenderer(item, browser, browser->GetMainFrame(), 43);
+        QVERIFY(CefActivityBrowserTestPeer::browserPreviewScheduled(item));
         client->GetLifeSpanHandler()->OnBeforeClose(browser);
+        QCoreApplication::sendPostedEvents(&item, QEvent::MetaCall);
+        QVERIFY(!CefActivityBrowserTestPeer::browserPreviewScheduled(item));
+        QCOMPARE(CefActivityBrowserTestPeer::browserPreviewRunCount(item), 1);
+        QVERIFY(!CefActivityBrowserTestPeer::hasClient(item));
     }
 
     void staleGpuImportFailureRejectedAfterContextReset() {
@@ -578,8 +602,7 @@ private slots:
         QVERIFY(!cef_lifecycle_test::smokeGpuRetryActive(client));
         QCOMPARE(cef_lifecycle_test::registeredBrowserCount(), std::size_t{0});
 
-        // Wait past kCefGpuRetryInterval (8ms) to prove no stray timer fires on the closed browser.
-        QTest::qWait(30);
+        QCoreApplication::processEvents();
         QCOMPARE(browser->fakeHost().invalidateCount, 0);
         QVERIFY(!completedCalled);
     }

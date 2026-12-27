@@ -342,6 +342,20 @@ namespace {
         EXPECT_TRUE(std::holds_alternative<Connected>(h.policy.phase()));
     }
 
+    TEST(Reconnect, RedundantRejoinDoesNotTurnPendingMigrationIntoADestructiveDial) {
+        Harness h;
+        h.up();
+        h.policy.rejoin_requested(h.now, Reconnect::RejoinReason::Migration);
+        h.policy.rejoin_requested(h.now);
+        h.fire(Reconnect::Timer::Token);
+        EXPECT_TRUE(std::holds_alternative<Connected>(h.policy.phase()));
+        h.policy.rejoin_requested(h.now);
+        h.fire(Reconnect::Timer::Retry);
+        h.access();
+        EXPECT_EQ(h.migrations, 1);
+        EXPECT_EQ(h.joins, 1);
+    }
+
     TEST(Reconnect, RetryFailedStandbyWithoutInterruptingTheConnectedPrimary) {
         Harness h;
         h.up();

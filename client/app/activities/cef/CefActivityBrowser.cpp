@@ -239,7 +239,7 @@ struct CefActivityBrowser::Impl {
     void create();
     void close();
     void resetContext();
-    void stopPollingAndRequests(bool incrementCookieId);
+    void stopPollingAndRequests(bool closingContext);
     void clearMediaStream(bool forgetFrames);
     void synchronize();
     void synchronizeBrowserState();
@@ -413,7 +413,7 @@ void CefActivityBrowser::Impl::clearMediaStream(bool forgetFrames) {
     previewScheduled = false;
 }
 
-void CefActivityBrowser::Impl::stopPollingAndRequests(bool incrementCookieId) {
+void CefActivityBrowser::Impl::stopPollingAndRequests(bool closingContext) {
 #if defined(DRISCORD_CEF_ACTIVITIES)
     viewPaintRetry.stop();
     popupPaintRetry.stop();
@@ -421,9 +421,9 @@ void CefActivityBrowser::Impl::stopPollingAndRequests(bool incrementCookieId) {
     cookiePoll.stop();
     mediaPoll.stop();
     cookieRequestId = 0;
-    if (incrementCookieId)
+    if (closingContext)
         ++nextCookieRequestId;
-    clearMediaStream(false);
+    clearMediaStream(closingContext);
     cancelFileDialog();
 }
 
@@ -538,7 +538,9 @@ public:
     }
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         registerCefActivityBrowser(browser);
-        if (!owner || !owner->m_impl->current() || !cefActivitiesReady()) {
+        if (!cefActivitiesReady())
+            return; // Registration already requested closure during shutdown.
+        if (!owner || !owner->m_impl->current()) {
             browser->GetHost()->CloseBrowser(true);
             return;
         }
@@ -565,11 +567,16 @@ public:
         const bool isActiveClient = item->m_impl->client == this;
         if (!isActiveClient)
             return;
-        item->m_impl->browser = nullptr;
-        item->m_impl->client = nullptr;
-        item->m_impl->windowlessFrameRate.reset();
-        item->m_impl->cancelFileDialog();
-        if (item)
+        auto& self = *item->m_impl;
+        self.browser = nullptr;
+        self.client = nullptr;
+        self.windowlessFrameRate.reset();
+        QObject::disconnect(self.publishConnection);
+        const auto generation = self.frames.resetContext();
+        item->update();
+        self.stopPollingAndRequests(true);
+        // Finishing the file dialog can destroy the item or replace its context.
+        if (item && item->m_impl->frames.contextGeneration() == generation)
             item->m_impl->setFullscreen(false);
     }
     bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
@@ -1182,8 +1189,6 @@ public:
 CefActivityBrowser::Impl::~Impl() { close(); }
 
 void CefActivityBrowser::Impl::close() {
-    if (activities)
-        activities->forgetVideoFrames(bridge, navigation);
     closing = true;
     starting = false;
     ++startupGeneration;
@@ -1420,7 +1425,9 @@ void CefActivityBrowser::Impl::schedulePreview() {
 #if defined(DRISCORD_CEF_LIFECYCLE_TEST)
     ++previewScheduleCount;
 #endif
-    QTimer::singleShot(0, &owner, [this] {
+    QTimer::singleShot(0, &owner, [this, generation = frames.contextGeneration()] {
+        if (!previewScheduled || frames.contextGeneration() != generation)
+            return;
         previewScheduled = false;
         preview();
     });

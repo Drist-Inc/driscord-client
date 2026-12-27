@@ -514,11 +514,7 @@ namespace driscord::media::detail {
                 return false;
             }
         }
-        {
-            std::scoped_lock lock(mutex_);
-            frame_.held_frame = input;
-            frame_.held_source_size = {width, height};
-        }
+        set_held_frame(input, {width, height});
         const bool published = publish_screen_frame(input, *adaptation, timestamp_us);
         {
             std::scoped_lock lock(mutex_);
@@ -567,6 +563,8 @@ namespace driscord::media::detail {
             frame_.input_size = {fitted.width, fitted.height};
         }
         if (!adaptation) {
+            if (origin == FrameOrigin::Fresh)
+                invalidate_held_frame();
             record_capture_drop(CaptureDrop::Adaptation);
             return false;
         }
@@ -574,15 +572,12 @@ namespace driscord::media::detail {
         if (fitted.width != frame->width() || fitted.height != frame->height()) {
             input = frame->Scale(fitted.width, fitted.height);
             if (!input) {
+                invalidate_held_frame();
                 record_capture_drop(CaptureDrop::Conversion);
                 return false;
             }
         }
-        {
-            std::scoped_lock lock(mutex_);
-            frame_.held_frame = input;
-            frame_.held_source_size = {frame->width(), frame->height()};
-        }
+        set_held_frame(input, {frame->width(), frame->height()});
         const bool published = publish_screen_frame(input, *adaptation, timestamp_us);
         if (published) {
             std::scoped_lock lock(mutex_);
@@ -915,10 +910,15 @@ namespace driscord::media::detail {
             (void) repeat_held_frame(timestamp_us);
     }
 
-    void DesktopVideoSource::invalidate_held_frame() {
+    void DesktopVideoSource::set_held_frame(webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame,
+                                            std::pair<int, int> source_size) {
+        // The displaced surface can run a backend release callback on its last reference.
         std::scoped_lock lock(mutex_);
-        frame_.held_frame_stale = true;
+        frame_.held_frame.swap(frame);
+        frame_.held_source_size = source_size;
     }
+
+    void DesktopVideoSource::invalidate_held_frame() { set_held_frame(nullptr, {}); }
 
     void DesktopVideoSource::mark_capture_ended(std::string error_message) {
         auto previous = capture_state_.load();
@@ -1154,10 +1154,16 @@ namespace driscord::media::detail {
         if (old.joinable()) {
             old.join();
         }
+        std::vector<uint8_t>().swap(scaled_bgra_);
+        latest_thumbnail_.reset();
+        decltype(preview_pool_) previews;
+        decltype(bgra_pool_) bgra;
         webrtc::scoped_refptr<webrtc::VideoFrameBuffer> released;
         {
             std::scoped_lock lock(mutex_);
             capture_metrics_ = {};
+            previews.swap(preview_pool_);
+            bgra.swap(bgra_pool_);
             released = std::move(frame_.held_frame);
             frame_ = {};
             bootstrap_frame_pending_ = true;
@@ -1167,13 +1173,14 @@ namespace driscord::media::detail {
             sync_demand_locked();
             local_preview_.reset();
             remote_preview_.reset();
-            latest_thumbnail_.reset();
         }
         {
             std::scoped_lock lock(preview_accounting_->mutex);
             preview_accounting_->stopped = true;
         }
         released = nullptr;
+        previews = {};
+        bgra = {};
         log_capture_summary(true);
         {
             std::scoped_lock lock(mutex_);

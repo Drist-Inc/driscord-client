@@ -126,7 +126,6 @@ namespace driscord::call {
             // MIGRATION + RECONNECT as a failed join requiring a fresh connection.
         }
 
-        migrating_ = false;
         const bool proxy_changed = reason == RejoinReason::ProxyChanged;
         const bool route_changed = proxy_changed || reason == RejoinReason::RouteChanged;
         if (route_changed) {
@@ -144,6 +143,7 @@ namespace driscord::call {
         } else if (stage_ == Stage::AwaitingToken || stage_ == Stage::WaitingJoin)
             return;
 
+        migrating_ = false;
         publish(joining_phase(route_changed ? Retry::Lost : Retry::ServerRestarting));
         ask_token(api::Freshness::Fresh, now);
     }

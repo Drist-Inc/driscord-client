@@ -11,6 +11,7 @@
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame.h"
 #include "api/video/video_sink_interface.h"
+#include "common_video/include/video_frame_buffer.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/time_utils.h"
 
@@ -473,6 +474,29 @@ namespace {
         EXPECT_EQ(space->range(), webrtc::ColorSpace::RangeID::kLimited);
     }
 
+    TEST_F(ScreenVideoSourceTest, DisplacedSurfaceCanReadSourceStateDuringRelease) {
+        auto pixels = webrtc::I420Buffer::Create(kWidth, kHeight);
+        webrtc::I420Buffer::SetBlack(pixels.get());
+        auto released = std::make_shared<bool>(false);
+        auto frame = webrtc::WrapI420Buffer(kWidth,
+                                            kHeight,
+                                            pixels->DataY(),
+                                            pixels->StrideY(),
+                                            pixels->DataU(),
+                                            pixels->StrideU(),
+                                            pixels->DataV(),
+                                            pixels->StrideV(),
+                                            [capture = source.get(), pixels, released] {
+                                                EXPECT_FALSE(capture->refresh_pending());
+                                                *released = true;
+                                            });
+        ASSERT_TRUE(source->submit_native(frame, 1'000'000));
+        frame = nullptr;
+        EXPECT_FALSE(*released);
+        ASSERT_TRUE(source->submit_native(pixels, 2'000'000));
+        EXPECT_TRUE(*released);
+    }
+
     TEST_F(ScreenVideoSourceTest, SummarySeparatesFreshFramesHeldRepeatsAndAdaptationDrops) {
         const std::vector<uint8_t> pixels(static_cast<size_t>(kWidth) * kHeight * 4, 255);
         ASSERT_TRUE(source->submit_bgra(pixels, kWidth, kHeight, kWidth * 4, 1'000'000));
@@ -551,7 +575,10 @@ namespace {
 
             track_source->AddOrUpdateSink(&outgoing, webrtc::VideoSinkWants{});
             track_source->RequestRefreshFrame();
+            // A refresh without the new surface must not replay the superseded capture.
+            capture->repeat_idle_frame(2'500'000);
             EXPECT_EQ(outgoing.count(), accepted_before_resume);
+            EXPECT_TRUE(capture->refresh_pending());
             // WGC has no new frame after the rejected capture, but still owns its latest texture.
             capture->repeat_idle_frame(3'000'000, latest);
             ASSERT_EQ(outgoing.count(), accepted_before_resume + 1);
@@ -632,14 +659,15 @@ namespace {
         EXPECT_EQ(source->preview_buffer_metrics().live_bytes, 3U * bytes);
         previews.clear();
         EXPECT_EQ(source->preview_buffer_metrics().occupied_slots, 0U);
+        EXPECT_EQ(source->preview_buffer_metrics().live_bytes, 0U);
         source->submit_bgra(pixels, kWidth, kHeight, kWidth * 4, 2'000'000);
-        const auto reused = source->preview_buffer_metrics();
-        EXPECT_EQ(reused.allocations, 4U);
-        EXPECT_EQ(reused.live_buffers, 3U);
-        EXPECT_EQ(reused.live_bytes, 3U * bytes);
-        EXPECT_EQ(reused.peak_buffers, 4U);
-        EXPECT_EQ(reused.peak_bytes, 4U * bytes);
-        EXPECT_EQ(reused.occupied_slots, 1U);
+        const auto restarted = source->preview_buffer_metrics();
+        EXPECT_EQ(restarted.allocations, 5U);
+        EXPECT_EQ(restarted.live_buffers, 1U);
+        EXPECT_EQ(restarted.live_bytes, bytes);
+        EXPECT_EQ(restarted.peak_buffers, 4U);
+        EXPECT_EQ(restarted.peak_bytes, 4U * bytes);
+        EXPECT_EQ(restarted.occupied_slots, 1U);
         const std::weak_ptr<const void> retained = previews.back().keep_alive;
         source = nullptr;
         EXPECT_FALSE(retained.expired());

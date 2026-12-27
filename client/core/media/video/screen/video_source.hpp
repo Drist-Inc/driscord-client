@@ -167,6 +167,7 @@ namespace driscord::media::detail {
         [[nodiscard]] bool should_wake_capture() const noexcept;
         void sync_demand_locked();
         void mark_capture_ended(std::string error_message = {});
+        void set_held_frame(webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame, std::pair<int, int> source_size);
         void invalidate_held_frame();
         bool capture_tick(const std::function<void()>& probe,
                           bool hidden,

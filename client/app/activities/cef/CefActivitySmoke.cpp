@@ -247,6 +247,8 @@ namespace {
             qInfo() << "[cef-activities] smoke browser created";
             activeBrowser_ = browser;
             registerCefActivityBrowser(browser);
+            if (!cefActivitiesReady())
+                return;
             browser->GetHost()->NotifyScreenInfoChanged();
             browser->GetHost()->WasResized();
             browser->GetHost()->WasHidden(false);

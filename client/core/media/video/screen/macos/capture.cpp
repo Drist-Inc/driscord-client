@@ -190,12 +190,14 @@ namespace driscord::media::detail {
 
         const auto switch_to_sck_cpu = [&](std::string_view reason) -> bool {
             LOG_WARNING() << "Screen capture: " << reason << "; switching ScreenCaptureKit to CPU";
+            invalidate_held_frame();
+            latest_native = nullptr;
+            latest_cpu.reset();
+            latest_thumbnail_.reset();
             if (backend)
                 backend->stop();
             backend.reset();
             gpu_mode = false;
-            latest_native = nullptr;
-            latest_cpu.reset();
             if (auto started = start_dcapture(false)) {
                 backend = std::move(*started);
                 bind_wake();
