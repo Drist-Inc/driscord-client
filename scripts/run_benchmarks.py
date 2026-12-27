@@ -282,6 +282,12 @@ def main() -> int:
     parser.add_argument("--max-cpu-busy", type=float, default=20.0, help="Wait until host CPU busy%% <= threshold")
     parser.add_argument("--max-wait-s", type=float, default=60.0, help="Max seconds to wait for idle CPU per run")
     parser.add_argument("--skip-startup", action="store_true", help="Skip driscord_client cold startup probe")
+    parser.add_argument(
+        "--only",
+        type=str,
+        default=None,
+        help="Comma-separated list of suites to run (e.g. client_data,storage,video_app)",
+    )
     parser.add_argument("--label", type=str, default="", help="Optional hardware label")
     parser.add_argument("--out", type=Path, required=True, help="Output JSON path")
     args = parser.parse_args()
@@ -303,6 +309,16 @@ def main() -> int:
     ]
     if not args.skip_startup:
         targets.append(("startup", resolve_bin("driscord_client", ".builds/client-tests/client/driscord_client")))
+    if args.only is not None:
+        requested = [item.strip() for item in args.only.split(",") if item.strip()]
+        if not requested:
+            parser.error("--only must name at least one suite")
+        valid_names = {name for name, _ in targets}
+        unknown = [name for name in requested if name not in valid_names]
+        if unknown:
+            parser.error(f"unknown suite(s) in --only: {', '.join(unknown)}")
+        selected = set(requested)
+        targets = [(name, binary) for name, binary in targets if name in selected]
 
     base_env = os.environ.copy()
     base_env["QT_QPA_PLATFORM"] = "offscreen"

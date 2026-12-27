@@ -209,6 +209,23 @@ class BenchmarkRunner(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(result["errors"], ["storage failed (rc=3): bad input", f"missing binary: {missing}"])
 
+    def test_only_filters_suites_and_rejects_unknown(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            binary = Path(cmd[0]).name
+            seen.append(binary)
+            return subprocess.CompletedProcess(cmd, 0, f"BENCH|{binary}|capture|wall_us=12|allocs=1|bytes=8")
+
+        status, result = self.run_suite(run, "--skip-startup", "--only", "storage,video_app")
+        self.assertEqual(status, 0)
+        self.assertEqual(seen, ["benchmark_storage", "benchmark_video_app"])
+        self.assertEqual(len(result["metrics"]), 2)
+        for bad in ("nonexistent", "", " , , "):
+            with self.subTest(only=bad), self.assertRaises(SystemExit) as exc:
+                self.run_suite(run, "--skip-startup", "--only", bad)
+            self.assertEqual(exc.exception.code, 2)
+
     def test_success_without_metrics_fails_for_targets_and_startup(self):
         def run(cmd, **kwargs):
             return subprocess.CompletedProcess(cmd, 0, "banner only")
