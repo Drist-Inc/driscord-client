@@ -157,7 +157,7 @@ private:
     QTimer m_ringing{this};
     QTimer m_saveSettingsTimer{this};
     std::optional<driscord::media::AudioSettings> m_pendingSettingsSave;
-    QMediaDevices m_devices;
+    std::unique_ptr<QMediaDevices> m_devices;
     double m_lastInputLevel = driscord::media::kSilenceDbfs;
     bool m_lastInputGateOpen = false;
 #endif

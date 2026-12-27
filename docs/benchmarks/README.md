@@ -20,13 +20,14 @@ Reproducible Release (`-O3 -DNDEBUG`) baselines recorded across three x86_64 Lin
 | `client_data.chat.to_html_plain_500msgs` | 3.86 ms -> 0.47 ms (-88%) | 5.01 ms -> 0.68 ms (-86%) | 8.91 ms -> 0.81 ms (-91%) | 80 KB -> 80 KB |
 | `client_data.chat.to_html_mentions_emoji_500msgs` | 6.77 ms -> 1.11 ms (-84%) | 9.81 ms -> 1.70 ms (-83%) | 18.85 ms -> 1.95 ms (-90%) | 468 KB -> 468 KB |
 | `client_data.roster.directory_members_refresh_1000` | 6.19 ms -> 2.11 ms (-66%) | 12.10 ms -> 3.81 ms (-69%) | 15.58 ms -> 3.35 ms (-78%) | 6.7 MB -> 2.7 MB |
-| `client_data.timeline.cold_300msgs_60att` | 4.96 ms -> 3.98 ms (-20%) | 7.95 ms -> 6.64 ms (-16%) | 11.94 ms -> 6.39 ms (-47%) | 4.6 MB -> 4.6 MB |
-| `client_data.timeline.incremental_1msg_in_300` | 405 us -> 294 us (-27%) | 597 us -> 417 us (-30%) | 940 us -> 432 us (-54%) | 680 KB -> 112 KB |
+| `client_data.timeline.cold_300msgs_60att` | 4.96 ms -> 3.46 ms (-30%) | 7.95 ms -> 5.59 ms (-30%) | 11.94 ms -> 5.13 ms (-57%) | 4.6 MB -> 4.2 MB |
+| `client_data.timeline.incremental_1msg_in_300` | 405 us -> 247 us (-39%) | 597 us -> 331 us (-45%) | 940 us -> 345 us (-63%) | 680 KB -> 108 KB |
 | `client_data.feed.chat_feed_refresh_100` | 260 us -> 221 us (-15%) | 364 us -> 302 us (-17%) | 632 us -> 354 us (-44%) | 331 KB -> 329 KB |
 | `video_app.CameraEffects.gpuPreview Blur NV12 1080p` | 4.80 ms -> 3.64 ms (-24%) | 7.21 ms -> 7.07 ms (-2%) | 12.24 ms -> 8.19 ms (-33%) | 528 B -> 528 B |
 | `video_app.CameraEffects.e2e Blur NV12 1080p` | 5.77 ms -> 4.67 ms (-19%) | 8.44 ms -> 8.79 ms (+4%) | 14.75 ms -> 9.77 ms (-34%) | 560 B -> 560 B |
 | `video_core.HybridRtp.decode_delta_ui 1440p60` | 2.41 ms -> 2.12 ms (-12%) | 4.61 ms -> 3.46 ms (-25%) | 6.14 ms -> 4.36 ms (-29%) | 14.1 MB -> 1 KB |
-| `startup.total_ms` (offscreen, no CEF) | 615.7 ms -> 533.2 ms (-13%) | 323.5 ms -> 319.8 ms (-1%) | 662.6 ms -> 577.9 ms (-13%) | 284 MB -> 301 MB RSS |
+| `startup.app_ctor_ms` (offscreen, no CEF) | 428.2 ms -> 30.2 ms (-93%) | 116.8 ms -> 31 ms* | 352.1 ms -> 31.1 ms (-91%) | 0 B |
+| `startup.total_ms` (offscreen, no CEF) | 615.7 ms -> 226.0 ms (-63%) | 323.5 ms -> 319.8 ms (-1%) | 662.6 ms -> 234.8 ms (-65%) | 284 MB -> 132 MB RSS |
 
 ## Running and Comparing
 

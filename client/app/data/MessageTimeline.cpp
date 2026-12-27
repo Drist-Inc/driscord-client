@@ -651,7 +651,15 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
     const auto [inChannel, manage] = m_channelState();
     const bool writable = core.live() && !core.restored();
     const QDate today = QDate::currentDate();
+    const QLocale locale;
     const auto zone = QTimeZone::systemTimeZoneId();
+    static const QVariantMap kEmptyChannelLink{
+        {"serverId", -1},
+        {"channelId", -1},
+        {"roomId", 0},
+        {"floor", 0},
+    };
+    static const QVariantMap kEmptyLinked = linkedRecord(std::nullopt);
     if (m_projectionDay != today || m_projectionZone != zone) {
         m_projectionDay = today;
         m_projectionZone = zone;
@@ -786,23 +794,22 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
         const auto name =
             author.value(QStringLiteral("displayName"), message.kind ? text(message.content) : trMsg("Unknown user"))
                 .toString();
+        const bool maybeUrl = !message.kind && message.content.find("://") != std::string::npos;
         // A message that is only a GIF link shows the GIF in place of its text.
-        const auto linked = message.kind ? std::nullopt : gifs::linked(message.content);
+        const auto linked = maybeUrl ? gifs::linked(message.content) : std::nullopt;
         // A message that is only a link to a channel of ours shows as its card.
-        const auto spaceLink = message.kind || linked
-                                   ? std::nullopt
-                                   : driscord::directory::Directory::space_room_link(message.content, origin);
+        const auto spaceLink = maybeUrl && !linked
+                                   ? driscord::directory::Directory::space_room_link(message.content, origin)
+                                   : std::nullopt;
         const auto channelLink = spaceLink ? std::optional(std::pair{spaceLink->server, spaceLink->channel})
-                                 : message.kind || linked
-                                     ? std::nullopt
-                                     : driscord::directory::Directory::channel_link(message.content, origin);
+                                 : maybeUrl && !linked
+                                     ? driscord::directory::Directory::channel_link(message.content, origin)
+                                     : std::nullopt;
         // Likewise an invite link; a bare code stays text.
-        const auto invite =
-            message.kind || linked || channelLink || message.content.find("/invites/") == std::string::npos
-                ? std::nullopt
-                : driscord::directory::Directory::invite_code(message.content, origin);
-        auto row = replyRecord(message, inChannel);
-        row.insert(QVariantMap{
+        const auto invite = !maybeUrl || linked || channelLink || message.content.find("/invites/") == std::string::npos
+                                ? std::nullopt
+                                : driscord::directory::Directory::invite_code(message.content, origin);
+        QVariantMap row{
             {"id", static_cast<qlonglong>(message.id.value)},
             {"authorId", static_cast<int>(message.author_id.value)},
             {"displayName", name},
@@ -823,12 +830,14 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
              : message.content.find('@') == std::string::npos
                  ? text(messages::to_html(message.content))
                  : text(messages::to_html(message.content, getMentions(), mentionRoles))},
-            {"linked", linkedRecord(linked)},
+            {"linked", linked ? linkedRecord(linked) : kEmptyLinked},
             {"channelLink",
-             QVariantMap{{"serverId", channelLink ? static_cast<int>(channelLink->first.value) : -1},
-                         {"channelId", channelLink ? static_cast<int>(channelLink->second.value) : -1},
-                         {"roomId", spaceLink ? spaceLink->room : 0},
-                         {"floor", spaceLink ? spaceLink->floor : 0}}},
+             channelLink || spaceLink
+                 ? QVariantMap{{"serverId", channelLink ? static_cast<int>(channelLink->first.value) : -1},
+                               {"channelId", channelLink ? static_cast<int>(channelLink->second.value) : -1},
+                               {"roomId", spaceLink ? spaceLink->room : 0},
+                               {"floor", spaceLink ? spaceLink->floor : 0}}
+                 : kEmptyChannelLink},
             {"inviteCode",
              invite ? QString::fromUtf8(invite->data(), static_cast<qsizetype>(invite->size())) : QString()},
             {"text",
@@ -836,7 +845,7 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
                  ? systemText(message, name)
                  : text(message.content)},
             {"time", timeText(time, today)},
-            {"clockTime", time.isValid() ? QLocale().toString(time.time(), QLocale::ShortFormat) : QString()},
+            {"clockTime", time.isValid() ? locale.toString(time.time(), QLocale::ShortFormat) : QString()},
             {"day", newDay ? dayText(time.date()) : QString()},
             {"firstUnread", firstUnread},
             {"grouped", grouped},
@@ -847,14 +856,28 @@ QVariantList MessageTimeline::buildRows(const Core& core) {
             // Nobody edits a system message; only manage_messages deletes it.
             {"canEdit", core.can_edit(message)},
             {"canDelete", writable && !pending && (message.kind ? manage : mine || manage)},
-            {"attachments", attachments(core, message)},
+            {"attachments", message.attachments.empty() ? QVariantList{} : attachments(core, message)},
             {"kind", kind},
             {"missedCall", missedCall(message, m_self)},
             {"reactions", reactions(message)},
             {"threadRootId", static_cast<qlonglong>(message.thread_root_id ? message.thread_root_id->value : -1)},
             {"threadReplyCount", static_cast<qlonglong>(message.thread_reply_count.value_or(0))},
             {"threadUnread", threadUnread},
-        });
+        };
+        if (message.reply_to) {
+            row.insert(replyRecord(message, inChannel));
+        } else {
+            row.insert(QStringLiteral("replyId"), -1LL);
+            row.insert(QStringLiteral("replyAuthorId"), -1);
+            row.insert(QStringLiteral("replyAuthorName"), QString());
+            row.insert(QStringLiteral("replyAvatar"), QString());
+            row.insert(QStringLiteral("replyColor"), QString());
+            row.insert(QStringLiteral("replyExcerpt"), QString());
+            row.insert(QStringLiteral("replyAttachment"), QString());
+            row.insert(QStringLiteral("replyDeleted"), false);
+            row.insert(QStringLiteral("replyKind"), QString());
+            row.insert(QStringLiteral("replyGif"), QString());
+        }
         if (cacheable) {
             m_projections.insert(message.id.value,
                                  Projection{

@@ -241,10 +241,9 @@ namespace rdp {
                 cfg.enable_scroll = 1;
                 cfg.enable_hybrid_video_routing = 1;
                 cfg.video_bypass_threshold_pct = 65;
-                const unsigned hw = std::thread::hardware_concurrency();
-                cfg.num_threads = (static_cast<uint64_t>(w) * h >= 1920ull * 1080ull && hw >= 4u)
-                                      ? static_cast<int>(std::min<unsigned>(4u, hw / 2u))
-                                      : 1;
+                // Keep tile encoder single-threaded: on typical UI delta frames, multi-thread
+                // dispatch overhead outweighs parallel tile gain.
+                cfg.num_threads = 1;
                 tc_enc = tc_encoder_create(&cfg);
                 if (!tc_enc)
                     return false;
