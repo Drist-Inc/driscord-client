@@ -5650,7 +5650,8 @@ namespace {
                     },
             });
 
-        const auto call_id = controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
+        const auto call_id =
+            controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
         ASSERT_TRUE(test_util::wait_until([&] { return token_call.load() == call_id && token_req.load() == 1; }, 3s));
         controller.provide_token(call_id, 1, handlers::LiveKitToken{.url = "ws://old-region", .token = "t1"});
 
@@ -5750,8 +5751,7 @@ namespace {
             3s));
         {
             std::scoped_lock lock(state_mutex);
-            for (const auto& [phase, _] : states)
-                EXPECT_FALSE(std::holds_alternative<call::Reconnecting>(phase));
+            for (const auto& [phase, _] : states) EXPECT_FALSE(std::holds_alternative<call::Reconnecting>(phase));
         }
         EXPECT_EQ(ended_started, initial_started);
         controller.shutdown();
