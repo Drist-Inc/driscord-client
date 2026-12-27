@@ -1,10 +1,3 @@
-driscord_add_test(test_timing_stats LABELS unit media LIBS driscord_shared
-    SOURCES unit/test_timing_stats.cpp ${CMAKE_SOURCE_DIR}/client/core/media/timing_stats.cpp)
-target_include_directories(test_timing_stats PRIVATE ${CMAKE_SOURCE_DIR}/client/core)
-
-driscord_add_test(test_timestamp LABELS unit LIBS driscord_shared
-    SOURCES unit/test_timestamp.cpp)
-
 set(TEST_INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/client/core
     ${CMAKE_SOURCE_DIR}/client/core/utils
@@ -16,8 +9,10 @@ set(TEST_INCLUDE_DIRS
     $<TARGET_PROPERTY:dcapture::dcapture,INTERFACE_INCLUDE_DIRECTORIES>
 )
 
-driscord_add_test(test_delayed_worker LIBS driscord_shared
-    SOURCES unit/test_delayed_worker.cpp ${CMAKE_SOURCE_DIR}/client/core/utils/delayed_worker.cpp)
+driscord_add_test(test_core_utils LABELS unit media LIBS driscord_shared
+    SOURCES unit/test_timing_stats.cpp unit/test_timestamp.cpp unit/test_delayed_worker.cpp
+        ${CMAKE_SOURCE_DIR}/client/core/media/timing_stats.cpp
+        ${CMAKE_SOURCE_DIR}/client/core/utils/delayed_worker.cpp)
 
 driscord_add_test(test_preview_chunks LABELS unit media
     SOURCES unit/test_preview_chunks.cpp ${CMAKE_SOURCE_DIR}/client/core/media/preview_chunks.cpp)
@@ -28,49 +23,21 @@ driscord_add_test(test_screen_sharing LABELS unit media LIBS hwvideo::hwvideo sy
         ${CMAKE_SOURCE_DIR}/client/core/media/video/screen/sharing_state.cpp
         ${CMAKE_SOURCE_DIR}/client/core/media/video/start_requests.cpp
         ${CMAKE_SOURCE_DIR}/client/core/utils/delayed_worker.cpp)
-driscord_add_test(test_own_voice LIBS driscord_shared driscord_api_gen
-    SOURCES unit/test_own_voice.cpp ${CMAKE_SOURCE_DIR}/client/core/media/audio/voice_mode.cpp)
-driscord_add_test(test_call_policy LIBS driscord_shared driscord_api_gen
-    SOURCES unit/test_call_policy.cpp
-        ${CMAKE_SOURCE_DIR}/client/core/call/policy/reconnect.cpp)
-driscord_add_test(test_call_rules LIBS driscord_shared driscord_api_gen hwvideo::hwvideo
-    SOURCES unit/test_rtt_history.cpp
-        ${CMAKE_SOURCE_DIR}/client/core/call/pulse.cpp
-        ${CMAKE_SOURCE_DIR}/client/core/call/peer_sound.cpp)
 
-driscord_add_test(test_session_calls LIBS driscord_shared driscord_api_gen hwvideo::hwvideo
-    SOURCES unit/test_session_calls.cpp
-        ${CMAKE_SOURCE_DIR}/client/core/call/policy/session_calls.cpp
-        ${CMAKE_SOURCE_DIR}/client/core/call/peer_sound.cpp)
+driscord_add_test(test_call_policies LABELS unit LIBS driscord_call_model
+    SOURCES unit/test_call_policy.cpp unit/test_rtt_history.cpp unit/test_session_calls.cpp
+        unit/test_focus.cpp unit/test_tile_controls.cpp)
 
 driscord_add_test(test_notification LABELS unit media LIBS driscord_notification
     COMPILE_DEFINITIONS DRISCORD_NOTIFICATION_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/client/resources/sounds")
 
-foreach(target IN ITEMS test_call_rules test_session_calls)
-    target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/client/core/call/participant_key.cpp)
-endforeach()
-
 if(BUILD_CORE)
-    driscord_add_test(test_microphone_test_state LIBS driscord_shared driscord_api_gen
-        SOURCES unit/test_microphone_test_state.cpp ${CMAKE_SOURCE_DIR}/client/core/media/audio/microphone/test_state.cpp)
-    driscord_add_test(test_audio_diagnostics LABELS unit media LIBS driscord_shared
-        SOURCES unit/test_audio_diagnostics.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/media/audio/devices/diagnostics.cpp)
+    driscord_add_test(test_audio_policy LABELS unit media LIBS driscord_webrtc_backend
+        SOURCES unit/test_own_voice.cpp unit/test_microphone_test_state.cpp unit/test_audio_diagnostics.cpp
+            unit/test_audio_settings.cpp unit/test_audio_format.cpp)
     if(WIN32)
-        target_link_libraries(test_audio_diagnostics PRIVATE ole32 mmdevapi)
+        target_link_libraries(test_audio_policy PRIVATE ole32 mmdevapi)
     endif()
-    driscord_add_test(test_audio_settings LIBS driscord_shared driscord_api_gen
-        SOURCES unit/test_audio_settings.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/media/audio/settings.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/media/audio/devices/selection_state.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/media/audio/microphone/voice_processing.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/media/audio/denoisers/mode.cpp)
-    driscord_add_test(test_focus LIBS driscord_shared driscord_api_gen hwvideo::hwvideo
-        SOURCES unit/test_focus.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/call/policy/focus.cpp)
-    driscord_add_test(test_tile_controls LIBS driscord_shared driscord_api_gen hwvideo::hwvideo
-        SOURCES unit/test_tile_controls.cpp
-            ${CMAKE_SOURCE_DIR}/client/core/call/policy/tile_controls.cpp)
 
     # Under Wine, GPU integration tests dynamically load the FFmpeg DLLs if
     # DRISCORD_FFMPEG_LIB_DIR or DRISCORD_QT_WIN_ROOT provides them, and the
@@ -333,6 +300,9 @@ if(BUILD_CORE)
     driscord_add_test(test_h264_codecs ${media_unit_labels}
         LIBS driscord_webrtc_backend driscord::google_webrtc
         COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
+    driscord_add_test(test_hybrid_rtp_decoder ${media_unit_labels}
+        LIBS driscord_webrtc_backend driscord::google_webrtc
+        COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
     driscord_add_test(test_decoder_factory ${media_unit_labels}
         LIBS driscord_webrtc_backend driscord::google_webrtc driscord_nv_codec_headers
         COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
@@ -360,17 +330,12 @@ if(BUILD_CORE)
     driscord_add_test(test_stats_parse ${media_unit_labels}
         LIBS driscord_webrtc_backend driscord::google_webrtc
         COMPILE_OPTIONS $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
-    driscord_add_test(test_frame_marker ${media_unit_labels}
+    driscord_add_test(test_media_support ${media_unit_labels}
+        SOURCES unit/test_frame_marker.cpp unit/test_video_quality_accumulator.cpp unit/test_chirp_detector.cpp
         LIBS driscord_test_media_support driscord::google_webrtc)
-    driscord_add_test(test_video_quality_accumulator ${media_unit_labels}
-        LIBS driscord_test_media_support driscord::google_webrtc)
-    driscord_add_test(test_chirp_detector ${media_unit_labels}
-        LIBS driscord_test_media_support)
     # Opens the host's audio devices: a sound server that stops answering costs each
     # runtime a few 5 s PulseAudio waits before the dummy device takes over.
     driscord_add_test(test_webrtc_runtime ${media_unit_labels} TIMEOUT 120
-        LIBS driscord_webrtc_backend)
-    driscord_add_test(test_audio_format ${media_unit_labels}
         LIBS driscord_webrtc_backend)
     driscord_add_test(test_capture_state ${media_unit_labels}
         LIBS hwvideo::hwvideo dcapture::dcapture
@@ -393,7 +358,7 @@ if(BUILD_CORE)
     # Linux-only benchmark harness (uses CLOCK_PROCESS_CPUTIME_ID and glibc malloc interposition).
     if(UNIX AND NOT APPLE)
         add_executable(benchmark_video_core benchmark_video_core.cpp)
-        target_include_directories(benchmark_video_core PRIVATE ${TEST_INCLUDE_DIRS})
+        target_include_directories(benchmark_video_core PRIVATE ${TEST_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/client/tests)
         target_include_directories(benchmark_video_core SYSTEM PRIVATE
             $<TARGET_PROPERTY:driscord_google_webrtc,INTERFACE_INCLUDE_DIRECTORIES>)
         target_compile_definitions(benchmark_video_core PRIVATE

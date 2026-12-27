@@ -6,18 +6,31 @@ else()
     set(CLIENT_TEST_WARNING_FLAGS -Wall -Wextra -Wpedantic)
 endif()
 
-# driscord_client_test(<name> [TIMEOUT <seconds>] [NO_HOST_AUDIO] SOURCES <client sources relative to app/> LIBS <libs>)
-# builds tests/<name>.cpp against the listed client sources, with a 120s default timeout.
+# driscord_client_test(<name> [SUITES <test name> <selector> ...] [TIMEOUT <seconds>] [NO_HOST_AUDIO] SOURCES <client sources relative to app/> LIBS <libs>)
+# Each suite builds <test name>.cpp and has a separate CTest entry. Single tests default to <name>.cpp.
 # NO_HOST_AUDIO points libpulse at a socket that does not exist, so a test that
 # stands up a MediaContext always gets the core's dummy audio device: a stalled
 # host PulseAudio server neither slows nor breaks it.
 function(driscord_client_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_HOST_AUDIO" "TIMEOUT" "SOURCES;LIBS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_HOST_AUDIO" "TIMEOUT" "SUITES;SOURCES;LIBS")
     if(NOT DEFINED ARG_TIMEOUT)
         set(ARG_TIMEOUT 120)
     endif()
     list(TRANSFORM ARG_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../app/")
-    add_executable(${name} ${name}.cpp ${ARG_SOURCES})
+    add_executable(${name} ${ARG_SOURCES})
+    if(ARG_SUITES)
+        set(tests)
+        while(ARG_SUITES)
+            list(POP_FRONT ARG_SUITES test_name selector)
+            target_sources(${name} PRIVATE ${test_name}.cpp)
+            add_test(NAME ${test_name} COMMAND ${name} --suite ${selector})
+            list(APPEND tests ${test_name})
+        endwhile()
+    else()
+        target_sources(${name} PRIVATE ${name}.cpp)
+        add_test(NAME ${name} COMMAND ${name})
+        set(tests ${name})
+    endif()
     target_include_directories(${name} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../app
         ${CMAKE_CURRENT_SOURCE_DIR}/..
@@ -25,10 +38,9 @@ function(driscord_client_test name)
         ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${name} PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
-    add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+    set_tests_properties(${tests} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
     if(ARG_NO_HOST_AUDIO)
-        set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "PULSE_SERVER=unix:/nonexistent/driscord-test")
+        set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT "PULSE_SERVER=unix:/nonexistent/driscord-test")
     endif()
 endfunction()
 
@@ -325,13 +337,18 @@ driscord_client_test(test_json_decoder
     SOURCES api/JsonDecoder.cpp
     LIBS driscord_shared)
 
-driscord_client_test(test_proxy_archive
-    SOURCES api/ProxyArchive.cpp
-    LIBS ${DRISCORD_LOG_ZLIB})
-
 driscord_client_test(test_proxy_versions
+    SUITES
+        test_proxy_archive archive
+        test_proxy_versions versions
     SOURCES api/ProxyVersions.cpp api/ProxyVersions.h api/ProxyArchive.cpp
     LIBS Qt6::Network Qt6::Qml ${DRISCORD_LOG_ZLIB})
+
+add_test(NAME test_qttest_suite_selection COMMAND test_proxy_versions --suite versions -functions)
+set_tests_properties(test_qttest_suite_selection PROPERTIES
+    TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "progressDoesNotRebuildVersionList"
+    FAIL_REGULAR_EXPRESSION "extract[(]")
 
 driscord_client_test(test_proxy_link
     SOURCES api/ProxyLink.cpp
@@ -346,8 +363,12 @@ driscord_client_test(test_encrypted_cache
     LIBS driscord_shared Qt6::Network driscord::boringssl_headers driscord::google_webrtc)
 
 driscord_client_test(test_avatar_images
-    SOURCES storage/Aead.cpp storage/EncryptedCache.cpp data/AvatarImageProvider.cpp
-    LIBS driscord_shared driscord_sandboxed_image_decoder Qt6::Quick Qt6::Network driscord::boringssl_headers driscord::google_webrtc)
+    SUITES
+        test_avatar_tint tint
+        test_avatar_images images
+    SOURCES storage/Aead.cpp storage/EncryptedCache.cpp data/AvatarImageProvider.cpp ui/AvatarTintProvider.cpp
+    LIBS driscord_api driscord_shared driscord_sandboxed_image_decoder Qt6::Quick Qt6::Network
+        driscord::boringssl_headers driscord::google_webrtc)
 set_tests_properties(test_avatar_images PROPERTIES COST 20)
 
 driscord_client_test(test_secret_store
@@ -382,11 +403,10 @@ endif()
 
 # One block per test.
 
-driscord_client_test(test_activity_authorization
-    SOURCES activities/authorization/ActivityAuthorization.cpp activities/authorization/BrowserSessionAuthorization.cpp
-    LIBS Qt6::Qml Qt6::WebSockets driscord_shared)
-
-driscord_client_test(test_browser_session_authorization
+driscord_client_test(test_browser_authorization
+    SUITES
+        test_activity_authorization activity
+        test_browser_session_authorization browser_session
     SOURCES activities/authorization/ActivityAuthorization.cpp activities/authorization/BrowserSessionAuthorization.cpp
     LIBS Qt6::Qml Qt6::WebSockets driscord_shared)
 
@@ -423,37 +443,30 @@ driscord_client_test(test_local_profile
     LIBS driscord_api driscord_core Qt6::Network native_keychain::native_keychain
         driscord::boringssl_headers driscord::google_webrtc)
 
-driscord_client_test(test_invite_activation
-    SOURCES app/InviteActivation.cpp
-    LIBS Qt6::Network driscord_api)
-if(WIN32)
-    target_link_libraries(test_invite_activation PRIVATE user32)
-endif()
-
-driscord_client_test(test_invite_url_events
-    SOURCES app/InviteUrlEvents.cpp
-    LIBS Qt6::Gui)
-
-driscord_client_test(test_linux_invite_protocol
-    SOURCES app/LinuxInviteProtocol.cpp)
-
 driscord_client_test(test_invite_protocol
-    SOURCES app/InviteProtocol.cpp)
+    SUITES
+        test_invite_protocol protocol
+        test_linux_invite_protocol linux_protocol
+        test_invite_url_events url_events
+        test_invite_activation activation
+    SOURCES app/InviteProtocol.cpp app/LinuxInviteProtocol.cpp app/InviteUrlEvents.cpp app/InviteActivation.cpp
+    LIBS Qt6::Gui Qt6::Network driscord_api)
 if(WIN32)
-    target_link_libraries(test_invite_protocol PRIVATE shell32 advapi32)
+    target_link_libraries(test_invite_protocol PRIVATE shell32 advapi32 user32)
 endif()
 
-driscord_client_test(test_settings_search_matcher SOURCES settings/SettingsSearchMatcher.cpp)
-
-driscord_client_test(test_settings_search_model
+driscord_client_test(test_settings_search
+    SUITES
+        test_settings_search_matcher matcher
+        test_settings_search_model model
     SOURCES settings/SettingsSearchEntry.cpp settings/SettingsSearchModel.cpp settings/SettingsSearchMatcher.cpp app/LanguageSettings.cpp
     LIBS Qt6::Qml Qt6::Gui)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Qt6::Gui is linked solely for its static QMetaType (e.g. QFont/4097)
-    # registrations under QTEST_GUILESS_MAIN; prevent -Wl,--as-needed from dropping it.
-    target_link_options(test_settings_search_model PRIVATE -Wl,--no-as-needed)
+    # registrations with QCoreApplication; prevent -Wl,--as-needed from dropping it.
+    target_link_options(test_settings_search PRIVATE -Wl,--no-as-needed)
 endif()
-qt_add_resources(test_settings_search_model "settings_search_model_test_translations"
+qt_add_resources(test_settings_search "settings_search_model_test_translations"
     PREFIX "/translations" BASE "${CMAKE_CURRENT_SOURCE_DIR}/../../translations"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../translations/driscord_ru.qm")
 
@@ -494,7 +507,7 @@ target_compile_options(driscord_session_test_objects PRIVATE ${CLIENT_TEST_WARNI
 target_link_libraries(driscord_session_test_objects PUBLIC
     Qt6::Test ${DRISCORD_SESSION_TEST_LIBS} ${DRISCORD_API_TEST_LIBS})
 
-foreach(name IN ITEMS test_session test_session_cache test_spaces_session test_call test_voice_channels test_messages)
+foreach(name IN ITEMS test_session test_session_cache test_spaces_session test_call test_voice_channels test_messages test_directory_members)
     driscord_client_test(${name} LIBS driscord_session_test_objects)
 endforeach()
 driscord_client_test(test_media_diagnostics
@@ -867,11 +880,6 @@ endif()
 driscord_client_test(test_qt_gateway_socket
     SOURCES api/QtGatewaySocket.cpp api/JsonDecoder.cpp api/ServerRoute.cpp
     LIBS Qt6::Network Qt6::WebSockets driscord_api)
-
-driscord_client_test(test_avatar_tint
-    SOURCES ui/AvatarTintProvider.cpp data/AvatarImageProvider.cpp storage/Aead.cpp storage/EncryptedCache.cpp
-    LIBS Qt6::Network Qt6::Gui Qt6::Quick driscord_api driscord_shared driscord_sandboxed_image_decoder
-        driscord::boringssl_headers driscord::google_webrtc)
 
 driscord_client_test(test_keybinds
     SOURCES ui/Keybinds.cpp

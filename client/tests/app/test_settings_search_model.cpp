@@ -1,6 +1,7 @@
 #include "app/LanguageSettings.h"
 #include "settings/SettingsSearchEntry.h"
 #include "settings/SettingsSearchModel.h"
+#include "support/test_suites.h"
 
 #include <QAbstractItemModelTester>
 #include <QCoreApplication>
@@ -575,5 +576,14 @@ private:
     QTemporaryDir m_settingsDirectory;
 };
 
-QTEST_GUILESS_MAIN(TestSettingsSearchModel)
+int runSettingsSearchMatcherTests(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    return test_support::runSuites(
+        argc,
+        argv,
+        {{"matcher", runSettingsSearchMatcherTests}, {"model", test_support::runSuite<TestSettingsSearchModel>}});
+}
+
 #include "test_settings_search_model.moc"

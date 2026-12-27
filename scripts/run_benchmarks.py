@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import platform
 import re
@@ -105,12 +106,15 @@ def detect_hardware() -> dict[str, Any]:
 
 
 BENCH_RE = re.compile(r"^BENCH\|([^|]+)\|([^|]+)\|(.*)$")
+NUMBER = r"\d+(?:\.\d+)?"
 PIPE_ROW_RE = re.compile(
-    r"^(?P<name>.+?)\s+\|\s+wall=\s*(?P<wall>[0-9.]+)\s*us\s+\|\s+cpu=\s*(?P<cpu>[0-9.]+)\s*us\s+\|\s+"
-    r"min=\s*(?P<min>[0-9.]+)\s+max=\s*(?P<max>[0-9.]+)\s+\|\s+allocs=\s*(?P<allocs>[0-9.]+)\s+\|\s+bytes=\s*(?P<bytes>[0-9.]+)"
+    rf"^(?P<name>.+?)\s+\|\s+wall=\s*(?P<wall>{NUMBER})\s*us\s+\|\s+cpu=\s*(?P<cpu>{NUMBER})\s*us\s+\|\s+"
+    rf"min=\s*(?P<min>{NUMBER})\s+max=\s*(?P<max>{NUMBER})\s+\|\s+allocs=\s*(?P<allocs>{NUMBER})\s+\|\s+"
+    rf"bytes=\s*(?P<bytes>{NUMBER})$"
 )
 AUDIO_ROW_RE = re.compile(
-    r"^(?P<name>[a-zA-Z0-9_]+)\s+\|\s+rmed=\s*(?P<wall>[0-9.]+)\s*us/f.*fp50=\s*(?P<p50>[0-9.]+)\s+fp95=\s*(?P<p95>[0-9.]+)\s*us\s+\|\s+budget=\s*(?P<budget>[0-9.]+)%"
+    rf"^(?P<name>[a-zA-Z0-9_]+)\s+\|\s+rmed=\s*(?P<wall>{NUMBER})\s*us/f.*fp50=\s*(?P<p50>{NUMBER})\s+"
+    rf"fp95=\s*(?P<p95>{NUMBER})\s*us\s+\|\s+budget=\s*(?P<budget>{NUMBER})%"
 )
 STARTUP_RE = re.compile(r"^STARTUP_BENCH\|(.*)$")
 
@@ -118,13 +122,19 @@ STARTUP_RE = re.compile(r"^STARTUP_BENCH\|(.*)$")
 def parse_kv(s: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for item in s.split("|"):
-        if "=" not in item:
-            continue
-        k, v = item.split("=", 1)
-        try:
-            out[k] = float(v)
-        except ValueError:
+        k, _, v = item.partition("=")
+        if not k or not v or k in out:
+            return {}
+        if k == "stage":
             out[k] = v
+            continue
+        try:
+            value = float(v)
+        except ValueError:
+            return {}
+        if not math.isfinite(value):
+            return {}
+        out[k] = value
     return out
 
 
@@ -137,12 +147,14 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
         m = BENCH_RE.match(line)
         if m:
             kv = parse_kv(m.group(3))
+            if "wall_us" not in kv:
+                continue
             rows.append(
                 {
                     "suite": m.group(1),
                     "name": m.group(2),
-                    "wall_us": kv.get("wall_us", 0.0),
-                    "p95_us": kv.get("p95_us", kv.get("wall_us", 0.0)),
+                    "wall_us": kv["wall_us"],
+                    "p95_us": kv.get("p95_us", kv["wall_us"]),
                     "cpu_us": kv.get("cpu_us", 0.0),
                     "allocs": kv.get("allocs", 0.0),
                     "bytes": kv.get("bytes", 0.0),
@@ -180,7 +192,7 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
         m = STARTUP_RE.match(line)
         if m:
             kv = parse_kv(m.group(1))
-            if kv.get("stage") != "frame_swapped":
+            if kv.get("stage") != "frame_swapped" or "total_ms" not in kv:
                 continue
             for field in ("prepare_graphics_ms", "app_ctor_ms", "qml_load_ms", "first_frame_ms", "total_ms"):
                 if field in kv:
@@ -200,14 +212,20 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
 
 
 def run_cmd(cmd: list[str], env: dict[str, str], timeout_s: int = 180) -> tuple[int, str]:
-    proc = subprocess.run(
-        cmd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=timeout_s,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        return 124, f"{output}\ntimed out after {timeout_s}s"
     return proc.returncode, proc.stdout
 
 
@@ -270,14 +288,15 @@ def main() -> int:
         return args.repo_root / default_rel
 
     targets = [
-        ("client_data", resolve_bin("benchmark_client_data", ".builds/client-tests/client/tests/app/benchmark_client_data"), []),
-        ("storage", resolve_bin("benchmark_storage", ".builds/client-tests/client/tests/app/benchmark_storage"), []),
-        ("spaces", resolve_bin("benchmark_spaces", ".builds/client-tests/client/tests/app/benchmark_spaces"), []),
-        ("video_core", resolve_bin("benchmark_video_core", ".builds/core-tests/client/tests/core/benchmark_video_core"), []),
-        ("video_app", resolve_bin("benchmark_video_app", ".builds/client-tests/client/tests/app/benchmark_video_app"), []),
-        ("audio_dsp", resolve_bin("bench_audio_dsp", ".builds/core-tests/client/tests/core/bench_audio_dsp"), []),
+        ("client_data", resolve_bin("benchmark_client_data", ".builds/client-tests/client/tests/app/benchmark_client_data")),
+        ("storage", resolve_bin("benchmark_storage", ".builds/client-tests/client/tests/app/benchmark_storage")),
+        ("spaces", resolve_bin("benchmark_spaces", ".builds/client-tests/client/tests/app/benchmark_spaces")),
+        ("video_core", resolve_bin("benchmark_video_core", ".builds/core-tests/client/tests/core/benchmark_video_core")),
+        ("video_app", resolve_bin("benchmark_video_app", ".builds/client-tests/client/tests/app/benchmark_video_app")),
+        ("audio_dsp", resolve_bin("bench_audio_dsp", ".builds/core-tests/client/tests/core/bench_audio_dsp")),
     ]
-    client_bin = resolve_bin("driscord_client", ".builds/client-tests/client/driscord_client")
+    if not args.skip_startup:
+        targets.append(("startup", resolve_bin("driscord_client", ".builds/client-tests/client/driscord_client")))
 
     base_env = os.environ.copy()
     base_env["QT_QPA_PLATFORM"] = "offscreen"
@@ -316,29 +335,26 @@ def main() -> int:
             flush=True,
         )
         run_rows: list[dict[str, Any]] = []
-        for suite_name, binary, extra_args in targets:
+        for suite_name, binary in targets:
             if not binary.exists():
                 errors.append(f"missing binary: {binary}")
                 continue
-            rc, out = run_cmd([str(binary), *extra_args], base_env)
+            if suite_name == "startup":
+                env = dict(base_env, DRISCORD_BENCH_STARTUP="1", DRISCORD_TEST_NO_INVITE_REGISTRATION="1")
+                cmd = [str(binary), "--disable-activities", "--profile", f"bench_startup_{run_idx}"]
+                rc, out = run_cmd(cmd, env, timeout_s=30)
+            else:
+                rc, out = run_cmd([str(binary)], base_env)
             if rc != 0:
-                errors.append(f"{suite_name} failed (rc={rc}): {out[-400:]}")
+                label = "startup probe" if suite_name == "startup" else suite_name
+                errors.append(f"{label} failed (rc={rc}): {out[-400:]}")
                 continue
             parsed = parse_output(suite_name, out)
+            if not parsed:
+                errors.append(f"{suite_name} produced no metrics: {out[-400:]}")
+                continue
             run_rows.extend(parsed)
             print(f"  {suite_name}: {len(parsed)} metrics", file=sys.stderr, flush=True)
-
-        if not args.skip_startup and client_bin.exists():
-            senv = base_env.copy()
-            senv["DRISCORD_BENCH_STARTUP"] = "1"
-            senv["DRISCORD_TEST_NO_INVITE_REGISTRATION"] = "1"
-            rc, out = run_cmd([str(client_bin), "--disable-activities", "--profile", f"bench_startup_{run_idx}"], senv, timeout_s=30)
-            parsed = parse_output("startup", out) if rc == 0 else []
-            if rc == 0 and parsed:
-                run_rows.extend(parsed)
-                print(f"  startup: {len(parsed)} metrics", file=sys.stderr, flush=True)
-            else:
-                errors.append(f"startup probe failed (rc={rc}): {out[-400:]}")
 
         all_runs.append(run_rows)
 

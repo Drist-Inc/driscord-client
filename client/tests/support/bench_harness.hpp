@@ -108,6 +108,7 @@ namespace driscord_bench {
 
     template<typename Fn>
     BenchResult run(int warmup, int iters, int rounds, Fn&& fn) {
+        g_track_allocs.store(false, std::memory_order_release);
         for (int i = 0; i < warmup; ++i) fn(i);
 
         std::vector<double> wall_rounds;
@@ -117,14 +118,7 @@ namespace driscord_bench {
         cpu_rounds.reserve(static_cast<size_t>(rounds));
         iter_samples.reserve(static_cast<size_t>(rounds * iters));
 
-        uint64_t total_allocs = 0;
-        uint64_t total_bytes = 0;
-
         for (int r = 0; r < rounds; ++r) {
-            g_alloc_count.store(0, std::memory_order_relaxed);
-            g_alloc_bytes.store(0, std::memory_order_relaxed);
-            g_track_allocs.store(true, std::memory_order_release);
-
             const double cpu0 = process_cpu_us();
             const auto t0 = Clock::now();
             for (int i = 0; i < iters; ++i) {
@@ -136,27 +130,29 @@ namespace driscord_bench {
             const auto t1 = Clock::now();
             const double cpu1 = process_cpu_us();
 
-            g_track_allocs.store(false, std::memory_order_release);
-            total_allocs += g_alloc_count.load(std::memory_order_relaxed);
-            total_bytes += g_alloc_bytes.load(std::memory_order_relaxed);
-
             wall_rounds.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count() /
                                   static_cast<double>(iters));
             cpu_rounds.push_back((cpu1 - cpu0) / static_cast<double>(iters));
         }
 
+        // Keep allocation counter updates out of the timed rounds.
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_alloc_bytes.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_release);
+        for (int i = 0; i < iters; ++i) fn(warmup + rounds * iters + i);
+        g_track_allocs.store(false, std::memory_order_release);
+
         std::ranges::sort(wall_rounds);
         std::ranges::sort(cpu_rounds);
         const size_t mid = wall_rounds.size() / 2;
-        const double denom = static_cast<double>(rounds) * static_cast<double>(iters);
         return BenchResult{
             .wall_median_us = wall_rounds[mid],
             .wall_p95_us = percentile(iter_samples, 0.95),
             .wall_min_us = wall_rounds.front(),
             .wall_max_us = wall_rounds.back(),
             .cpu_median_us = cpu_rounds[mid],
-            .allocs_per_iter = static_cast<double>(total_allocs) / denom,
-            .bytes_per_iter = static_cast<double>(total_bytes) / denom,
+            .allocs_per_iter = static_cast<double>(g_alloc_count.load(std::memory_order_relaxed)) / iters,
+            .bytes_per_iter = static_cast<double>(g_alloc_bytes.load(std::memory_order_relaxed)) / iters,
         };
     }
 

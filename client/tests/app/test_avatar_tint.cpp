@@ -111,5 +111,9 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestAvatarTint)
+int runAvatarTintTests(int argc, char** argv) {
+    TestAvatarTint test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_avatar_tint.moc"

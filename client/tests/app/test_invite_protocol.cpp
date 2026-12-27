@@ -245,5 +245,9 @@ private slots:
 #endif
 };
 
-QTEST_GUILESS_MAIN(TestInviteProtocol)
+int runInviteProtocolTests(int argc, char** argv) {
+    TestInviteProtocol test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_invite_protocol.moc"

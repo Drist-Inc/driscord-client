@@ -383,6 +383,19 @@ private slots:
         QCOMPARE(restarted.engine.voice(), VoiceMode::Active);
     }
 
+    void teardownBeforeDeferredDeviceInitFlushesPendingSettings() {
+        MediaContext context;
+        {
+            AudioEngine audio(context.audio());
+            audio.setMasterVolume(0.25f);
+            audio.onSettingsChanged(context.audio().settings());
+            QCOMPARE(audio_settings_store::load().master_volume, AudioSettings{}.master_volume);
+        }
+        QCOMPARE(audio_settings_store::load().master_volume, 0.25f);
+        QTest::qWait(300);
+        QCOMPARE(audio_settings_store::load().master_volume, 0.25f);
+    }
+
     void rapidSettingsChangesAreDebouncedAndFlushedOnDestruction() {
         MediaContext context;
         {

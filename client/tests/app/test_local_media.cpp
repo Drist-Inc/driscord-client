@@ -15,7 +15,6 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QThreadPool>
 #include <QVideoFrame>
 #include <QVideoFrameFormat>
 #include <QVideoSink>
@@ -593,21 +592,28 @@ private slots:
         QCOMPARE(harness.local->property("defaultScreenFps").toInt(), 30);
     }
 
+    void teardownBeforeDeferredCameraRefresh() {
+        Harness harness;
+        harness.local.reset();
+        // Exercise the deferred camera refresh after teardown to catch use-after-free crashes.
+        QTest::qWait(150);
+    }
+
     void theChosenCameraIsTheCoresAndStored() {
         Harness harness;
         LocalMedia& local = *harness.local;
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
-        QCoreApplication::processEvents();
+        // Device enumeration emits both signals. Only a choice emits the singular signal alone.
+        QSignalSpy devices(&local, &LocalMedia::cameraDevicesChanged);
         QSignalSpy device(&local, &LocalMedia::cameraDeviceChanged);
         QVERIFY(local.setProperty("cameraDevice", QStringLiteral("cam-x")));
-        QTRY_COMPARE(device.count(), 1);
+        QTRY_COMPARE(device.count() - devices.count(), 1);
         QCOMPARE(harness.context.camera().device(), std::string("cam-x"));
         QCOMPARE(video_settings_store::loadCameraDevice(), QStringLiteral("cam-x"));
         QCOMPARE(local.property("cameraDevices").toList().size(), local.cameraDevices().size());
 
         local.setCameraDevice(QStringLiteral("cam-x"));
-        QTest::qWait(100);
-        QCOMPARE(device.count(), 2);
+        QTRY_COMPARE(device.count() - devices.count(), 2);
+        QCOMPARE(video_settings_store::loadCameraDevice(), QStringLiteral("cam-x"));
     }
 
     void aCameraStartWithoutACallSaysSo() {

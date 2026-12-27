@@ -46,5 +46,9 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestInviteUrlEvents)
+int runInviteUrlEventsTests(int argc, char** argv) {
+    TestInviteUrlEvents test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_invite_url_events.moc"

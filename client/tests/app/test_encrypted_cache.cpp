@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -44,6 +45,18 @@ namespace {
         QDir directory(root + QLatin1Char('/') + cache.namespaceToken() + QLatin1Char('/') + kind);
         const auto files = directory.entryList({QStringLiteral("*.cache")}, QDir::Files);
         return files.size() == 1 ? directory.filePath(files.first()) : QString();
+    }
+
+    bool age(const QString& path, int days) {
+        QFile file(path);
+        return file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly) &&
+               file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-days), QFileDevice::FileModificationTime);
+    }
+
+    void agePair(const QString& first) {
+        const auto files = QFileInfo(first).dir().entryInfoList({QStringLiteral("*.cache")}, QDir::Files);
+        QCOMPARE(files.size(), 2);
+        for (const auto& file : files) QVERIFY(age(file.filePath(), file.filePath() == first ? 2 : 1));
     }
 
     QByteArray contents(const QString& path) {
@@ -219,6 +232,65 @@ private slots:
         QCOMPARE(read(cache, Kind::Avatar, QStringLiteral("three")).bytes, bytes);
     }
 
+    void writeRecreatesExternallyDeletedCacheDirectory() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        EncryptedCache cache(directory.path());
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        const auto id = QStringLiteral("avatar");
+        QCOMPARE(write(cache, Kind::Avatar, id, "old"), Status::Stored);
+        const auto account = directory.filePath(cache.namespaceToken());
+        const auto avatars = account + QStringLiteral("/avatars");
+        QVERIFY(QDir(avatars).exists());
+        QVERIFY(QDir(account).removeRecursively());
+        QCOMPARE(write(cache, Kind::Avatar, id, "new"), Status::Stored);
+        for (const auto& path : {account, avatars}) {
+            QVERIFY(QFileInfo(path).isDir());
+#ifdef Q_OS_UNIX
+            const auto owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+            const auto others = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
+                                QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+            QCOMPARE(QFile::permissions(path) & (owner | others), owner);
+#endif
+        }
+        const auto result = read(cache, Kind::Avatar, id);
+        QCOMPARE(result.status, Status::Hit);
+        QCOMPARE(result.bytes, QByteArray("new"));
+    }
+
+    void avatarQuotaReconcilesExternalChangesOnThe64thWrite() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        constexpr qint64 quota = 500;
+        EncryptedCache cache(directory.path(), nullptr, quota, quota);
+        QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
+        const QByteArray bytes(200, 'a');
+        const auto id = QStringLiteral("current");
+        QCOMPARE(write(cache, Kind::Avatar, QStringLiteral("removed"), bytes), Status::Stored);
+        const auto removed = onlyFile(directory.path(), cache, QStringLiteral("avatars"));
+        QVERIFY(!removed.isEmpty());
+        // The initial scan is followed by one tracked write before the external changes.
+        QCOMPARE(write(cache, Kind::Avatar, id, bytes), Status::Stored);
+        const auto avatars = QFileInfo(removed).dir();
+        const auto oldest = avatars.filePath(QStringLiteral("oldest.cache"));
+        const auto recent = avatars.filePath(QStringLiteral("recent.cache"));
+        QVERIFY(QFile::copy(removed, oldest));
+        QVERIFY(QFile::copy(removed, recent));
+        QVERIFY(QFile::remove(removed));
+        QVERIFY(age(oldest, 2));
+        QVERIFY(age(recent, 1));
+
+        for (int i = 1; i < 64; ++i) QCOMPARE(write(cache, Kind::Avatar, id, bytes), Status::Stored);
+        QVERIFY(QFile::exists(oldest));
+        QCOMPARE(write(cache, Kind::Avatar, id, bytes), Status::Stored);
+        QVERIFY(!QFile::exists(oldest));
+        QVERIFY(QFile::exists(recent));
+        qint64 total = 0;
+        for (const auto& file : avatars.entryInfoList(QDir::Files)) total += file.size();
+        QVERIFY(total <= quota);
+        QCOMPARE(read(cache, Kind::Avatar, id).bytes, bytes);
+    }
+
     void avatarWritesBelowQuota() {
         QTemporaryDir directory;
         EncryptedCache cache(directory.path());
@@ -248,11 +320,11 @@ private slots:
         QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
         const QByteArray bytes(200, 'a');
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("first"), bytes), Status::Stored);
-        QTest::qWait(5);
+        const auto first = onlyFile(directory.path(), cache);
+        QVERIFY(!first.isEmpty());
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("second"), bytes), Status::Stored);
-        QTest::qWait(5);
+        agePair(first);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("first")).status, Status::Hit);
-        QTest::qWait(5);
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("third"), bytes), Status::Stored);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("second")).status, Status::Miss);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("first")).status, Status::Hit);
@@ -307,20 +379,15 @@ private slots:
         const QDir metadata(directory.path() + QLatin1Char('/') + cache.namespaceToken() + QStringLiteral("/metadata"));
         // Filesystem timestamps can tie across consecutive writes. Age only the
         // eviction candidates, then let a real read refresh the oldest server.
-        const auto age = [&](const QString& name, int days) {
-            QFile file(metadata.filePath(name));
-            return file.open(QIODevice::ReadWrite) &&
-                   file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-days), QFileDevice::FileModificationTime);
-        };
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100000"), "server"), Status::Stored);
         const auto first = metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files);
         QCOMPARE(first.size(), 1);
-        QVERIFY(age(first.front(), 2));
+        QVERIFY(age(metadata.filePath(first.front()), 2));
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100001"), "server"), Status::Stored);
         auto second = metadata.entryList({QStringLiteral("server-*.cache")}, QDir::Files);
         second.removeAll(first.front());
         QCOMPARE(second.size(), 1);
-        QVERIFY(age(second.front(), 1));
+        QVERIFY(age(metadata.filePath(second.front()), 1));
         for (int i = 2; i < 32; ++i)
             QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/%1").arg(100000 + i), "server"),
                      Status::Stored);
@@ -331,7 +398,7 @@ private slots:
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/200000"), "chat"), Status::Stored);
         const auto chat = metadata.entryList({QStringLiteral("chat-*.cache")}, QDir::Files);
         QCOMPARE(chat.size(), 1);
-        QVERIFY(age(chat.front(), 1));
+        QVERIFY(age(metadata.filePath(chat.front()), 1));
         for (int i = 1; i < 33; ++i)
             QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/%1").arg(200000 + i), "chat"),
                      Status::Stored);
@@ -350,9 +417,10 @@ private slots:
         EncryptedCache cache(directory.path(), nullptr, 600, 600);
         QVERIFY(cache.activate(QStringLiteral("account"), QByteArray(32, 'k')));
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("catalogue"), QByteArray(300, 'c')), Status::Stored);
-        QTest::qWait(2);
+        const auto catalogue = onlyFile(directory.path(), cache);
+        QVERIFY(!catalogue.isEmpty());
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("server/100000"), QByteArray(200, 'a')), Status::Stored);
-        QTest::qWait(2);
+        agePair(catalogue);
         QCOMPARE(write(cache, Kind::Metadata, QStringLiteral("chat/direct/200000"), QByteArray(200, 'b')),
                  Status::Stored);
         QCOMPARE(read(cache, Kind::Metadata, QStringLiteral("catalogue")).status, Status::Hit);

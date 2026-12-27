@@ -1,5 +1,6 @@
 #include "api/ProxyVersionCatalog.h"
 #include "api/ProxyVersions.h"
+#include "support/test_suites.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -266,5 +267,14 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestProxyVersions)
+int runProxyArchiveTests(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    return test_support::runSuites(
+        argc,
+        argv,
+        {{"archive", runProxyArchiveTests}, {"versions", test_support::runSuite<TestProxyVersions>}});
+}
+
 #include "test_proxy_versions.moc"

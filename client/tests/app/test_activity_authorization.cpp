@@ -321,5 +321,9 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(ActivityAuthorizationTest)
+int runActivityAuthorizationTests(int argc, char** argv) {
+    ActivityAuthorizationTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_activity_authorization.moc"

@@ -325,16 +325,18 @@ namespace {
                   timeline.refresh(core);
               }));
 
-        timeline.refresh(core);
-        std::int64_t nextId = 1000;
-        print(kSuite, "timeline.incremental_1msg_in_300", run(3, 25, rounds, [&](int iter) {
-                  const auto id = nextId++;
-                  core.received(makeRichMessage(id,
-                                                (iter % 500) + 1,
-                                                "New live message #" + std::to_string(id),
-                                                (iter % 5) == 0));
-                  timeline.refresh(core);
-              }));
+        // Slide the window by one row so every refresh inserts a new message.
+        std::int64_t newest = 300;
+        const auto result = run(3, 25, rounds, [&](int) {
+            const auto id = ++newest;
+            core.received(makeRichMessage(id, id % 500 + 1, "Live message #" + std::to_string(id), id % 5 == 0));
+            core.deleted(handlers::MessageId{id - 300});
+            timeline.refresh(core);
+        });
+        if (core.messages().size() != 300 || timeline.model()->count() != 300 || timeline.indexOfId(newest) != 0 ||
+            timeline.model()->get(0).value("text").toString() != QStringLiteral("Live message #%1").arg(newest))
+            qFatal("Expected the latest incoming message in a 300-row timeline");
+        print(kSuite, "timeline.incremental_1msg_in_300", result);
     }
 } // namespace
 

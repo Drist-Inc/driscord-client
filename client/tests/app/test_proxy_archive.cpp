@@ -147,5 +147,9 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestProxyArchive)
+int runProxyArchiveTests(int argc, char** argv) {
+    TestProxyArchive test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_proxy_archive.moc"

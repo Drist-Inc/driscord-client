@@ -214,5 +214,9 @@ void MatcherTest::profileLargeInventory() {
                 << "warmups=1 repeats=7 min/median/max=" << samples.first() << samples[3] << samples.last();
     }
 }
-QTEST_GUILESS_MAIN(MatcherTest)
+int runSettingsSearchMatcherTests(int argc, char** argv) {
+    MatcherTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "test_settings_search_matcher.moc"

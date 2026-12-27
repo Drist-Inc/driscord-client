@@ -8,6 +8,7 @@
 #include "media/video/screen/dcapture_bridge.hpp"
 #include "media/video/screen/video_source.hpp"
 #include "media/video/sinks.hpp"
+#include "support/bench_harness.hpp"
 
 #include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"
@@ -21,158 +22,30 @@
 #include <hwvideo/encoder.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#if defined(__GLIBC__)
-extern "C" {
-void* __libc_malloc(size_t size);
-void* __libc_calloc(size_t nmemb, size_t size);
-void* __libc_realloc(void* ptr, size_t size);
-void* __libc_memalign(size_t alignment, size_t size);
-void __libc_free(void* ptr);
-}
+DRISCORD_BENCH_INSTALL_MALLOC_HOOKS()
 
 namespace {
-    std::atomic<bool> g_track_allocs{false};
-    std::atomic<uint64_t> g_alloc_count{0};
-    std::atomic<uint64_t> g_alloc_bytes{0};
-
-    inline void record_alloc(size_t bytes) noexcept {
-        if (g_track_allocs.load(std::memory_order_relaxed)) {
-            g_alloc_count.fetch_add(1, std::memory_order_relaxed);
-            g_alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
-        }
-    }
-} // namespace
-
-extern "C" {
-__attribute__((visibility("default"))) void* malloc(size_t size) {
-    record_alloc(size);
-    return __libc_malloc(size);
-}
-
-__attribute__((visibility("default"))) void* calloc(size_t nmemb, size_t size) {
-    record_alloc(nmemb * size);
-    return __libc_calloc(nmemb, size);
-}
-
-__attribute__((visibility("default"))) void* realloc(void* ptr, size_t size) {
-    record_alloc(size);
-    return __libc_realloc(ptr, size);
-}
-
-__attribute__((visibility("default"))) int posix_memalign(void** memptr, size_t alignment, size_t size) {
-    record_alloc(size);
-    void* p = __libc_memalign(alignment, size);
-    if (!p)
-        return 12; // ENOMEM
-    *memptr = p;
-    return 0;
-}
-
-__attribute__((visibility("default"))) void* aligned_alloc(size_t alignment, size_t size) {
-    record_alloc(size);
-    return __libc_memalign(alignment, size);
-}
-
-__attribute__((visibility("default"))) void* memalign(size_t alignment, size_t size) {
-    record_alloc(size);
-    return __libc_memalign(alignment, size);
-}
-
-__attribute__((visibility("default"))) void free(void* ptr) { __libc_free(ptr); }
-}
-#else
-namespace {
-    std::atomic<bool> g_track_allocs{false};
-    std::atomic<uint64_t> g_alloc_count{0};
-    std::atomic<uint64_t> g_alloc_bytes{0};
-} // namespace
-#endif
-
-namespace {
-    using Clock = std::chrono::steady_clock;
+    using driscord_bench::Clock;
     using namespace driscord::media;
     using namespace driscord::media::detail;
 
-    double process_cpu_us() noexcept {
-        struct timespec ts{};
-        if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0)
-            return 0.0;
-        return static_cast<double>(ts.tv_sec) * 1e6 + static_cast<double>(ts.tv_nsec) * 1e-3;
-    }
-
-    struct BenchResult {
-        double median_us = 0.0;
-        double cpu_median_us = 0.0;
-        double min_us = 0.0;
-        double max_us = 0.0;
-        double allocs_per_iter = 0.0;
-        double bytes_per_iter = 0.0;
-    };
-
-    template<typename Fn>
-    BenchResult run_bench(int warmup, int iters, int rounds, Fn&& fn) {
-        g_track_allocs.store(false, std::memory_order_release);
-        for (int i = 0; i < warmup; ++i) fn(i);
-
-        std::vector<double> round_us;
-        std::vector<double> round_cpu_us;
-        round_us.reserve(static_cast<size_t>(rounds));
-        round_cpu_us.reserve(static_cast<size_t>(rounds));
-
-        // Pure timing rounds without allocation-hook atomic updates.
-        int step = warmup;
-        for (int r = 0; r < rounds; ++r) {
-            const double cpu0 = process_cpu_us();
-            const auto t0 = Clock::now();
-            for (int i = 0; i < iters; ++i) fn(step++);
-            const auto t1 = Clock::now();
-            const double cpu1 = process_cpu_us();
-
-            const double elapsed_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-            round_us.push_back(elapsed_us / static_cast<double>(iters));
-            round_cpu_us.push_back((cpu1 - cpu0) / static_cast<double>(iters));
-        }
-
-        // Separate allocation accounting pass.
-        g_alloc_count.store(0, std::memory_order_relaxed);
-        g_alloc_bytes.store(0, std::memory_order_relaxed);
-        g_track_allocs.store(true, std::memory_order_release);
-        for (int i = 0; i < iters; ++i) fn(step++);
-        g_track_allocs.store(false, std::memory_order_release);
-
-        std::sort(round_us.begin(), round_us.end());
-        std::sort(round_cpu_us.begin(), round_cpu_us.end());
-        return BenchResult{
-            .median_us = round_us[round_us.size() / 2],
-            .cpu_median_us = round_cpu_us[round_cpu_us.size() / 2],
-            .min_us = round_us.front(),
-            .max_us = round_us.back(),
-            .allocs_per_iter =
-                static_cast<double>(g_alloc_count.load(std::memory_order_relaxed)) / static_cast<double>(iters),
-            .bytes_per_iter =
-                static_cast<double>(g_alloc_bytes.load(std::memory_order_relaxed)) / static_cast<double>(iters),
-        };
-    }
-
-    void print_row(const char* name, const BenchResult& r) {
+    void print_row(const char* name, const driscord_bench::BenchResult& r) {
         std::printf("%-52s | wall=%8.2f us | cpu=%8.2f us | min=%8.2f max=%8.2f | allocs=%5.2f | bytes=%10.0f\n",
                     name,
-                    r.median_us,
+                    r.wall_median_us,
                     r.cpu_median_us,
-                    r.min_us,
-                    r.max_us,
+                    r.wall_min_us,
+                    r.wall_max_us,
                     r.allocs_per_iter,
                     r.bytes_per_iter);
         std::fflush(stdout);
@@ -340,7 +213,7 @@ int main(int argc, char** argv) {
                 static_cast<webrtc::VideoTrackSourceInterface*>(source.get())
                     ->AddOrUpdateSink(&sink, webrtc::VideoSinkWants{});
                 uint64_t submitted = 0;
-                const auto r = run_bench(10, 60, rounds, [&](int i) {
+                const auto r = driscord_bench::run(10, 60, rounds, [&](int i) {
                     const bool ok = source->submit_bgra(bgras[static_cast<size_t>(i % 3)],
                                                         w,
                                                         h,
@@ -377,7 +250,7 @@ int main(int argc, char** argv) {
                 static_cast<webrtc::VideoTrackSourceInterface*>(source.get())
                     ->AddOrUpdateSink(&sink, webrtc::VideoSinkWants{});
                 uint64_t submitted = 0;
-                const auto r = run_bench(10, 60, rounds, [&](int i) {
+                const auto r = driscord_bench::run(10, 60, rounds, [&](int i) {
                     const bool ok = source->submit_bgra(bgras[static_cast<size_t>(i % 3)],
                                                         w,
                                                         h,
@@ -400,7 +273,7 @@ int main(int argc, char** argv) {
                     std::make_shared<std::vector<uint8_t>>(bgras[1]),
                     std::make_shared<std::vector<uint8_t>>(bgras[2]),
                 };
-                const auto r = run_bench(5, 30, rounds, [&](int i) {
+                const auto r = driscord_bench::run(5, 30, rounds, [&](int i) {
                     const auto& buf = owned_pixels[static_cast<size_t>(i % 3)];
                     ::dcapture::CpuBgraSurface surface{
                         .data = buf->data(),
@@ -422,7 +295,7 @@ int main(int argc, char** argv) {
             const std::string name = std::string("capture_preview.copy_bgra same-size ") + label;
             if (want(name.c_str())) {
                 std::vector<uint8_t> dst(bgras[0].size());
-                const auto r = run_bench(5, 30, rounds, [&](int i) {
+                const auto r = driscord_bench::run(5, 30, rounds, [&](int i) {
                     const BgraVideoFrameView src{
                         .data = bgras[static_cast<size_t>(i % 3)].data(),
                         .stride = stride,
@@ -510,7 +383,7 @@ int main(int argc, char** argv) {
             static_cast<webrtc::VideoTrackSourceInterface*>(source.get())
                 ->AddOrUpdateSink(&sink, webrtc::VideoSinkWants{});
             uint64_t submitted = 0;
-            const auto r = run_bench(10, 60, rounds, [&](int) {
+            const auto r = driscord_bench::run(10, 60, rounds, [&](int) {
                 require(source->submit(c.view), "CameraVideoSource::submit failed");
                 ++submitted;
             });
@@ -564,7 +437,7 @@ int main(int argc, char** argv) {
 
                 const int iters = use_nv12 ? 60 : 200;
                 uint64_t submitted = 0;
-                const auto r = run_bench(10, iters, rounds, [&](int i) {
+                const auto r = driscord_bench::run(10, iters, rounds, [&](int i) {
                     const auto frame = webrtc::VideoFrame::Builder()
                                            .set_video_frame_buffer(buf)
                                            .set_rtp_timestamp(static_cast<uint32_t>((i + 1) * 1500))
@@ -735,7 +608,6 @@ int main(int argc, char** argv) {
         // Produce a monotonic sequence of encoded delta AUs for decode benchmarking.
         const int decode_iters = 20;
         const int decode_warmup = 4;
-        // run_bench executes warmup + rounds*iters + 1 extra allocation-accounting pass of iters.
         const int total_delta_aus = decode_warmup + decode_iters * (rounds + 1) + 4;
         std::vector<std::vector<uint8_t>> delta_aus;
         delta_aus.reserve(static_cast<size_t>(total_delta_aus));
@@ -750,7 +622,7 @@ int main(int argc, char** argv) {
         }
 
         if (want(enc_name.c_str())) {
-            const auto r = run_bench(4, 20, rounds, [&](int i) {
+            const auto r = driscord_bench::run(4, 20, rounds, [&](int i) {
                 auto df = webrtc::VideoFrame::Builder()
                               .set_video_frame_buffer((i & 1) ? buf_a : buf_b)
                               .set_rtp_timestamp(static_cast<uint32_t>((i + total_delta_aus + 10) * 1500))
@@ -761,9 +633,7 @@ int main(int argc, char** argv) {
         }
 
         if (want(dec_name.c_str())) {
-            int decode_idx = 0;
-            const auto r = run_bench(decode_warmup, decode_iters, rounds, [&](int) {
-                const int idx = decode_idx++;
+            const auto r = driscord_bench::run(decode_warmup, decode_iters, rounds, [&](int idx) {
                 const auto& au = delta_aus[static_cast<size_t>(idx)];
                 webrtc::EncodedImage img;
                 img.SetEncodedData(webrtc::EncodedImageBuffer::Create(au.data(), au.size()));

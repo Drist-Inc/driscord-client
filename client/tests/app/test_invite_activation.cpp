@@ -1,5 +1,6 @@
 #include "app/InviteActivation.h"
 #include "driscord/client_build_config.hpp"
+#include "support/test_suites.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -474,5 +475,18 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestInviteActivation)
+int runInviteProtocolTests(int argc, char** argv);
+int runLinuxInviteProtocolTests(int argc, char** argv);
+int runInviteUrlEventsTests(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    return test_support::runSuites(argc,
+                                   argv,
+                                   {{"protocol", runInviteProtocolTests},
+                                    {"linux_protocol", runLinuxInviteProtocolTests},
+                                    {"url_events", runInviteUrlEventsTests},
+                                    {"activation", test_support::runSuite<TestInviteActivation>}});
+}
+
 #include "test_invite_activation.moc"

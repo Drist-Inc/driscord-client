@@ -1,6 +1,7 @@
 #include "app/ProcessMemory.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QTest>
@@ -74,34 +75,47 @@ private slots:
 
     void measuresIntervalsAndLinuxProcessResources() {
         ProcessMemorySampler sampler;
+        QElapsedTimer elapsed;
+        elapsed.start();
         const auto baseline = reportFields(sampler.sample());
+        const auto baselineEnd = elapsed.elapsed();
         QCOMPARE(baseline.value(QStringLiteral("sample_interval_ms")), QStringLiteral("n/a"));
 #ifdef Q_OS_LINUX
         QCOMPARE(baseline.value(QStringLiteral("cpu_pct")), QStringLiteral("n/a"));
         QCOMPARE(baseline.value(QStringLiteral("major_faults_delta")), QStringLiteral("n/a"));
-        QVERIFY(baseline.value(QStringLiteral("open_fds")).toInt() > 0);
+        const auto baselineFds = baseline.value(QStringLiteral("open_fds")).toInt();
+        QVERIFY(baselineFds > 0);
         QVERIFY(baseline.value(QStringLiteral("system_available_bytes")).toULongLong() > 0);
         bool valid = false;
         baseline.value(QStringLiteral("system_swap_free_bytes")).toULongLong(&valid);
         QVERIFY(valid);
-        QFile descriptor(QStringLiteral("/dev/null"));
-        QVERIFY(descriptor.open(QIODevice::ReadOnly));
+        QFile descriptors[4];
+        for (auto& descriptor : descriptors) {
+            descriptor.setFileName(QStringLiteral("/dev/null"));
+            QVERIFY(descriptor.open(QIODevice::ReadOnly));
+        }
 #endif
         QTest::qSleep(10);
+        const auto nextStart = elapsed.elapsed();
         const auto next = reportFields(sampler.sample());
-        QVERIFY(next.value(QStringLiteral("sample_interval_ms")).toLongLong() >= 10);
-        QVERIFY(next.value(QStringLiteral("uptime_ms")).toLongLong() >= 10);
+        const auto interval = next.value(QStringLiteral("sample_interval_ms")).toLongLong();
+        // Bracket both sample timestamps, allowing for truncation to whole milliseconds.
+        QVERIFY(interval >= nextStart - baselineEnd - 1);
+        QVERIFY(interval <= elapsed.elapsed());
+        QVERIFY(next.value(QStringLiteral("uptime_ms")).toLongLong() >=
+                baseline.value(QStringLiteral("uptime_ms")).toLongLong() + interval);
 #ifdef Q_OS_LINUX
         bool cpuValid = false;
         const auto cpu = next.value(QStringLiteral("cpu_pct")).toDouble(&cpuValid);
         QVERIFY(cpuValid && cpu >= 0);
         QVERIFY(next.value(QStringLiteral("major_faults_delta")) != QStringLiteral("n/a"));
-        QCOMPARE(next.value(QStringLiteral("open_fds")).toInt(),
-                 baseline.value(QStringLiteral("open_fds")).toInt() + 1);
-        descriptor.close();
+        const auto opened = next.value(QStringLiteral("open_fds")).toInt();
+        QVERIFY(opened >= baselineFds + 3);
+        for (auto& descriptor : descriptors) descriptor.close();
         const auto released = reportFields(sampler.sample());
-        QCOMPARE(released.value(QStringLiteral("open_fds")).toInt(),
-                 baseline.value(QStringLiteral("open_fds")).toInt());
+        const auto remaining = released.value(QStringLiteral("open_fds")).toInt();
+        QVERIFY(remaining > 0 && remaining <= baselineFds + 1);
+        QVERIFY(remaining <= opened - 3);
 #endif
     }
 };

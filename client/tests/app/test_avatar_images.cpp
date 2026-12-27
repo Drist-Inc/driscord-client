@@ -1,9 +1,11 @@
 #include "data/AvatarImageProvider.h"
 #include "storage/EncryptedCache.h"
+#include "support/test_suites.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QGuiApplication>
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -15,6 +17,7 @@
 #include <QTest>
 #include <QTimer>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <optional>
 
@@ -221,7 +224,7 @@ private slots:
         images.requestBytes(QStringLiteral("https://example.test/avatar.png"), this, [&](QByteArray bytes) {
             received = std::move(bytes);
         });
-        QTRY_VERIFY_WITH_TIMEOUT(received.has_value(), 250);
+        QTRY_VERIFY(received.has_value());
         QVERIFY(received->isEmpty());
         QCOMPARE(network.requests.size(), 1);
     }
@@ -243,12 +246,13 @@ private slots:
         const auto url = QStringLiteral("https://example.test/avatar.png");
         QList<QByteArray> received;
         images.requestBytes(url, this, [&](QByteArray bytes) { received.append(std::move(bytes)); });
-        QTest::qWait(50);
+        QSignalSpy failed(network.findChild<QNetworkReply*>(), &QNetworkReply::finished);
+        QVERIFY(failed.wait());
         QVERIFY(received.isEmpty());
         QCOMPARE(network.requests.size(), 1);
         images.requestBytes(url, this, [&](QByteArray bytes) { received.append(std::move(bytes)); });
         QCOMPARE(network.requests.size(), 1);
-        QTRY_COMPARE_WITH_TIMEOUT(received.size(), 2, 1500);
+        QTRY_COMPARE(received.size(), 2);
         QCOMPARE(received[0], original);
         QCOMPARE(received[1], original);
         QCOMPARE(network.requests.size(), 2);
@@ -266,7 +270,8 @@ private slots:
         const auto url = QStringLiteral("https://example.test/avatar.png");
         std::optional<QByteArray> old;
         images.requestBytes(url, this, [&](QByteArray bytes) { old = std::move(bytes); });
-        QTest::qWait(50);
+        QSignalSpy failed(network.findChild<QNetworkReply*>(), &QNetworkReply::finished);
+        QVERIFY(failed.wait());
         QVERIFY(!old.has_value());
         QCOMPARE(network.requests.size(), 1);
         QVERIFY(cache.activate(QStringLiteral("new"), QByteArray(32, 'k')));
@@ -276,7 +281,7 @@ private slots:
         images.requestBytes(url, this, [&](QByteArray bytes) { current = std::move(bytes); });
         QTRY_VERIFY(current.has_value());
         QCOMPARE(*current, original);
-        QTest::qWait(550);
+        QTest::qWait(driscord::client_config::kAvatarRetryBackoff.front() + std::chrono::milliseconds(100));
         QCOMPARE(network.requests.size(), 2);
     }
 
@@ -695,5 +700,14 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestAvatarImages)
+int runAvatarTintTests(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    QGuiApplication app(argc, argv);
+    return test_support::runSuites(
+        argc,
+        argv,
+        {{"tint", runAvatarTintTests}, {"images", test_support::runSuite<TestAvatarImages>}});
+}
+
 #include "test_avatar_images.moc"

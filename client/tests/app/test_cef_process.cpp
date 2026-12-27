@@ -186,22 +186,28 @@ private slots:
 
         // 5. Watchdog wakeup before a future explicit deadline must preserve that explicit deadline.
         {
-            QElapsedTimer clock;
-            QList<qint64> times;
+            int calls = 0;
+            QDeadlineTimer due;
+            bool watchdogBeforeDeadline = false;
+            QDeadlineTimer nextWake;
             CefActivityPump pump([&] {
-                if (clock.isValid())
-                    times.push_back(clock.elapsed());
+                if (++calls == 2) {
+                    watchdogBeforeDeadline = !due.hasExpired();
+                    // Keep the next watchdog well beyond the pending request.
+                    pump.setQuiescent(true);
+                } else if (calls == 3) {
+                    nextWake = QDeadlineTimer::current(Qt::PreciseTimer);
+                }
             });
             pump.start();
             QCoreApplication::processEvents();
-            pump.setQuiescent(true);
-            clock.start();
-
-            QTest::qWait(800);
-            pump.schedule(CefActivityPump::deadline(400)); // due around 1200ms; watchdog due around 1000ms
-            QTRY_VERIFY_WITH_TIMEOUT(times.size() >= 2, 700);
-            // First wakeup is watchdog (~1000ms); second wakeup must be the preserved explicit deadline (~1200ms).
-            QVERIFY2(times.at(1) < 1450, "Watchdog execution discarded the future explicit deadline");
+            QCOMPARE(calls, 1);
+            due = CefActivityPump::deadline(400);
+            pump.schedule(due);
+            QTRY_VERIFY(calls >= 3);
+            QVERIFY2(watchdogBeforeDeadline, "Active watchdog failed to precede the explicit request");
+            QVERIFY(nextWake >= due);
+            QVERIFY2(nextWake < due + 500, "Watchdog discarded the explicit request");
             pump.stop();
         }
     }

@@ -1,5 +1,6 @@
 #include "activities/authorization/ActivityAuthorization.h"
 #include "activities/authorization/BrowserSessionAuthorization.h"
+#include "support/test_suites.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -229,5 +230,14 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(BrowserSessionAuthorizationTest)
+int runActivityAuthorizationTests(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    return test_support::runSuites(argc,
+                                   argv,
+                                   {{"activity", runActivityAuthorizationTests},
+                                    {"browser_session", test_support::runSuite<BrowserSessionAuthorizationTest>}});
+}
+
 #include "test_browser_session_authorization.moc"

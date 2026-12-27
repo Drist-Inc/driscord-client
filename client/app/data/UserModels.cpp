@@ -75,7 +75,7 @@ namespace user_models {
             return value && *value ? QString::fromStdString(**value) : QString{};
         };
         return {
-            {"id", user.id ? static_cast<int>(user.id->value) : 0},
+            {"id", user.id ? static_cast<qint64>(user.id->value) : qint64{0}},
             {"username", username},
             {"displayName", label(displayName, username)},
             {"customDisplayName", displayName},

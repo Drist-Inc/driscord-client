@@ -24,7 +24,7 @@ namespace {
 
     constexpr std::string_view kSuite = "storage";
 
-    Status syncWrite(EncryptedCache& cache, Kind kind, const QString& id, const QByteArray& bytes) {
+    void syncWrite(EncryptedCache& cache, Kind kind, const QString& id, const QByteArray& bytes) {
         QEventLoop loop;
         Status result = Status::IoError;
         cache.write(kind, id, bytes, &loop, [&](Status status) {
@@ -33,10 +33,11 @@ namespace {
         });
         QTimer::singleShot(10000, &loop, &QEventLoop::quit);
         loop.exec();
-        return result;
+        if (result != Status::Stored)
+            qFatal("Cache write failed for %s (status %d)", qPrintable(id), static_cast<int>(result));
     }
 
-    EncryptedCache::ReadResult syncRead(EncryptedCache& cache, Kind kind, const QString& id) {
+    void syncRead(EncryptedCache& cache, Kind kind, const QString& id, Status expected) {
         QEventLoop loop;
         EncryptedCache::ReadResult result{Status::IoError, {}};
         cache.read(kind, id, &loop, [&](EncryptedCache::ReadResult value) {
@@ -45,16 +46,23 @@ namespace {
         });
         QTimer::singleShot(10000, &loop, &QEventLoop::quit);
         loop.exec();
-        return result;
+        if (result.status != expected)
+            qFatal("Cache read failed for %s (status %d, expected %d)",
+                   qPrintable(id),
+                   static_cast<int>(result.status),
+                   static_cast<int>(expected));
     }
 
     void benchEncryptedCache(int rounds) {
         QTemporaryDir dir;
+        if (!dir.isValid())
+            qFatal("Cannot create cache fixture directory: %s", qPrintable(dir.errorString()));
         EncryptedCache cache(dir.path());
         const auto ns = EncryptedCache::accountNamespace(QStringLiteral("https://api.example.test"),
                                                          QStringLiteral("bench"),
                                                          QStringLiteral("user1"));
-        cache.activate(ns, QByteArray(32, 'k'));
+        if (!cache.activate(ns, QByteArray(32, 'k')))
+            qFatal("Cannot activate encrypted cache fixture");
 
         const QByteArray payload(16384, 'A'); // 16 KiB typical avatar/metadata entry
         constexpr int kPopulated = 500;
@@ -66,14 +74,14 @@ namespace {
         print(kSuite, "encrypted_cache.read_50_hits_in_500", run(1, 3, rounds, [&](int iter) {
                   for (int i = 0; i < 50; ++i) {
                       const int idx = (iter * 50 + i) % kPopulated;
-                      (void) syncRead(cache, Kind::Avatar, QStringLiteral("avatar_%1").arg(idx));
+                      syncRead(cache, Kind::Avatar, QStringLiteral("avatar_%1").arg(idx), Status::Hit);
                   }
               }));
 
         // Batch of 50 sequential reads (misses) with 500 files already in cache
         print(kSuite, "encrypted_cache.read_50_misses_in_500", run(1, 3, rounds, [&](int iter) {
                   for (int i = 0; i < 50; ++i) {
-                      (void) syncRead(cache, Kind::Avatar, QStringLiteral("missing_%1_%2").arg(iter).arg(i));
+                      syncRead(cache, Kind::Avatar, QStringLiteral("missing_%1_%2").arg(iter).arg(i), Status::Miss);
                   }
               }));
 
@@ -81,21 +89,21 @@ namespace {
         print(kSuite, "encrypted_cache.write_25_in_500", run(1, 3, rounds, [&](int iter) {
                   for (int i = 0; i < 25; ++i) {
                       const int idx = (iter * 25 + i) % kPopulated;
-                      (void) syncWrite(cache, Kind::Avatar, QStringLiteral("avatar_%1").arg(idx), payload);
+                      syncWrite(cache, Kind::Avatar, QStringLiteral("avatar_%1").arg(idx), payload);
                   }
               }));
     }
 
     void benchAttachmentCache(int rounds) {
         QTemporaryDir dir;
+        if (!dir.isValid())
+            qFatal("Cannot create cache fixture directory: %s", qPrintable(dir.errorString()));
         constexpr int kFiles = 500;
         const QByteArray data(8192, 'B');
         for (int i = 0; i < kFiles; ++i) {
             QFile f(dir.filePath(QStringLiteral("att_%1.bin").arg(i)));
-            if (f.open(QIODevice::WriteOnly)) {
-                f.write(data);
-                f.close();
-            }
+            if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size() || !f.flush())
+                qFatal("Cannot write attachment fixture %s: %s", qPrintable(f.fileName()), qPrintable(f.errorString()));
         }
         // Limit above current size (~4 MB vs 64 MB limit): tests under-quota scan path.
         AttachmentCache underQuota(dir.path(), 64LL * 1024 * 1024, {}, {});

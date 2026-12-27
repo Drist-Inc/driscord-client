@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -108,90 +109,114 @@ namespace {
     }
 
     TEST(AudioControls, ZeroNotificationVolumeSilencesAllToggles) {
-        std::atomic<size_t> audible{0};
-        MediaContext context({}, [&](std::span<const int16_t> samples, int, size_t) {
-            if (std::ranges::any_of(samples, [](auto sample) { return sample != 0; }))
-                ++audible;
-        });
+        std::atomic<size_t> changes{0};
+        std::atomic<bool> audible{false};
+        MediaContext context({.audio = {.on_own_voice_changed = [&](auto, auto) { ++changes; }}},
+                             [&](std::span<const int16_t> samples, int, size_t) {
+                                 if (std::ranges::any_of(samples, [](auto sample) { return sample != 0; }))
+                                     audible = true;
+                             });
         auto& controls = context.audio();
         controls.set_notification_volume(0);
         controls.toggle_mute();
         controls.toggle_mute();
         controls.toggle_deafen();
         controls.toggle_deafen();
-        std::this_thread::sleep_for(200ms);
-        EXPECT_EQ(audible, 0u);
+        ASSERT_TRUE(test_util::wait_until([&] { return changes == 4; }, 3s));
+        EXPECT_FALSE(test_util::wait_until([&] { return audible.load(); }, 200ms));
         EXPECT_EQ(controls.voice(), handlers::VoiceMode::Active);
     }
 
+    struct PlayoutProbe {
+        std::atomic<int> peak{0};
+        std::atomic<int> silent_blocks{0};
+
+        void operator()(std::span<const int16_t> samples, int, size_t) {
+            int level = 0;
+            for (const auto sample : samples) level = std::max(level, std::abs(static_cast<int>(sample)));
+            if (level == 0) {
+                ++silent_blocks;
+                return;
+            }
+            silent_blocks = 0;
+            if (level > peak.load())
+                peak = level;
+        }
+
+        bool wait_for_sound() const {
+            return test_util::wait_until([&] { return peak > 0; }, 3s);
+        }
+
+        bool drained() {
+            silent_blocks = 0;
+            return test_util::wait_until([&] { return silent_blocks >= 10; }, 3s);
+        }
+
+        bool stays_silent(int blocks) {
+            silent_blocks = 0;
+            return test_util::wait_until([&] { return peak > 0 || silent_blocks >= blocks; }, 3s) && peak == 0;
+        }
+    };
+
     TEST(AudioControls, OutgoingRingUsesTheExistingPlayoutAndHonorsNotificationVolumeAndDeafen) {
-        std::atomic<size_t> audible{0};
-        MediaContext context({}, [&](std::span<const int16_t> samples, int, size_t) {
-            if (std::ranges::any_of(samples, [](auto sample) { return sample != 0; }))
-                ++audible;
-        });
+        PlayoutProbe audio;
+        MediaContext context({}, std::ref(audio));
         auto& controls = context.audio();
         controls.set_master_volume(0);
         controls.set_notification_volume(0.25f);
-        controls.ring(500ms, Ringtone::Outgoing);
-        ASSERT_TRUE(test_util::wait_until([&] { return audible > 0; }, 3s));
+        // Keep the injected output running across both suppressed ring requests.
+        controls.ring(5s, Ringtone::Outgoing);
+        ASSERT_TRUE(audio.wait_for_sound());
         controls.stop_ringing();
-        std::this_thread::sleep_for(100ms);
-        const auto stopped = audible.load();
-        std::this_thread::sleep_for(100ms);
-        EXPECT_EQ(audible, stopped);
+        ASSERT_TRUE(audio.drained());
+        audio.peak = 0;
+        // Outgoing ringtone has a ~760ms natural gap; verify silence outlasts it.
+        EXPECT_TRUE(audio.stays_silent(85));
         controls.set_notification_volume(0);
         controls.ring(500ms, Ringtone::Outgoing);
-        std::this_thread::sleep_for(750ms);
-        EXPECT_EQ(audible, stopped);
+        EXPECT_TRUE(audio.stays_silent(50));
         controls.set_notification_volume(0.25f);
         controls.load_voice({.deafened = true});
         controls.ring(500ms, Ringtone::Outgoing);
-        std::this_thread::sleep_for(750ms);
-        EXPECT_EQ(audible, stopped);
+        EXPECT_TRUE(audio.stays_silent(50));
         EXPECT_FALSE(context.runtime().sessions_open());
     }
 
     TEST(AudioControls, SoundboardUsesWebRtcPlayoutAndHonorsMasterVolumeAndDeafen) {
-        std::atomic<int> peak{0};
-        MediaContext context({}, [&](std::span<const int16_t> samples, int, size_t) {
-            for (const auto sample : samples) {
-                int before = peak.load();
-                const int level = std::abs(static_cast<int>(sample));
-                while (before < level && !peak.compare_exchange_weak(before, level)) {
-                }
-            }
-        });
+        PlayoutProbe audio;
+        std::atomic<int> settings_changes{0};
+        MediaContext context({.audio = {.on_settings_changed = [&](AudioSettings) { ++settings_changes; }}},
+                             std::ref(audio));
         auto& controls = context.audio();
-        controls.set_notification_volume(0);
+        // A zero-gain request alone never starts the injected output.
+        context.runtime().play_soundboard(std::vector<int16_t>(4 * 48000), 1);
         controls.set_master_volume(0);
         controls.play_soundboard(std::vector<int16_t>(48000, 10000), 1);
-        std::this_thread::sleep_for(150ms);
-        EXPECT_EQ(peak, 0);
+        controls.set_notification_volume(0);
+        ASSERT_TRUE(test_util::wait_until([&] { return settings_changes == 2; }, 3s));
+        ASSERT_TRUE(audio.stays_silent(15));
 
         controls.set_master_volume(0.5f);
-        controls.play_soundboard(std::vector<int16_t>(48000, 10000), 0.5f);
-        ASSERT_TRUE(test_util::wait_until([&] { return peak.load() > 0; }, 3s));
-        EXPECT_EQ(peak, 2500);
+        controls.play_soundboard(std::vector<int16_t>(4 * 48000, 10000), 0.5f);
+        ASSERT_TRUE(audio.wait_for_sound());
+        EXPECT_EQ(audio.peak, 2500);
         controls.set_master_volume(0);
-        std::this_thread::sleep_for(150ms);
-        peak.store(0);
-        std::this_thread::sleep_for(100ms);
-        EXPECT_EQ(peak, 0);
+        ASSERT_TRUE(audio.drained());
+        audio.peak = 0;
+        EXPECT_TRUE(audio.stays_silent(10));
 
+        controls.load_voice({.deafened = true});
         controls.set_master_volume(1);
-        controls.load_voice({.deafened = true});
         controls.play_soundboard(std::vector<int16_t>(48000, 10000), 1);
-        std::this_thread::sleep_for(150ms);
-        EXPECT_EQ(peak, 0);
+        ASSERT_TRUE(test_util::wait_until([&] { return settings_changes == 5; }, 3s));
+        EXPECT_TRUE(audio.stays_silent(15));
         controls.load_voice({});
-        controls.play_soundboard(std::vector<int16_t>(48000, 10000), 1);
-        ASSERT_TRUE(test_util::wait_until([&] { return peak.load() > 0; }, 3s));
+        controls.play_soundboard(std::vector<int16_t>(4 * 48000, 10000), 1);
+        ASSERT_TRUE(audio.wait_for_sound());
         controls.load_voice({.deafened = true});
-        std::this_thread::sleep_for(150ms);
-        peak.store(0);
-        std::this_thread::sleep_for(100ms);
-        EXPECT_EQ(peak, 0);
+        ASSERT_TRUE(audio.drained());
+        audio.peak = 0;
+        EXPECT_TRUE(audio.stays_silent(10));
         EXPECT_FALSE(context.runtime().sessions_open());
     }
 
@@ -210,10 +235,12 @@ namespace {
         ASSERT_FALSE(expected.empty());
         std::mutex mutex;
         std::vector<int16_t> rendered;
-        MediaContext context({}, [&](std::span<const int16_t> samples, int, size_t channels) {
-            std::scoped_lock lock(mutex);
-            for (size_t i = 0; i < samples.size(); i += channels) rendered.push_back(samples[i]);
-        });
+        std::atomic<size_t> changes{0};
+        MediaContext context({.audio = {.on_own_voice_changed = [&](auto, auto) { ++changes; }}},
+                             [&](std::span<const int16_t> samples, int, size_t channels) {
+                                 std::scoped_lock lock(mutex);
+                                 for (size_t i = 0; i < samples.size(); i += channels) rendered.push_back(samples[i]);
+                             });
         auto& controls = context.audio();
         controls.set_master_volume(0);
         controls.set_notification_volume(0);
@@ -223,7 +250,7 @@ namespace {
             else
                 controls.toggle_mute();
         }
-        std::this_thread::sleep_for(50ms);
+        ASSERT_TRUE(test_util::wait_until([&] { return changes == GetParam().preparation.size(); }, 3s));
         {
             std::scoped_lock lock(mutex);
             EXPECT_TRUE(std::ranges::all_of(rendered, [](auto sample) { return sample == 0; }));
