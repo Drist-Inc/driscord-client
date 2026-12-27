@@ -1090,16 +1090,9 @@ void SpaceCanvas::updateObjectModel(int floor) {
         if (object.value("floor").toInt() != floor)
             continue;
         const int id = object.value("id").toInt();
+        const auto source = object.value("source");
         object = withDepthMask(std::move(object), {floor, DepthKind::Object, id});
-        auto screens = object.value("surfaces").toList();
-        for (qsizetype i = 0; i < screens.size(); ++i) {
-            auto screen = screens[i].toMap();
-            screen["depthMask"] = depthMask(screenDepthKey(floor, id, static_cast<int>(i)));
-            screens[i] = std::move(screen);
-        }
-        if (!screens.empty())
-            object["surfaces"] = std::move(screens);
-        records.push_back(QVariantMap{{"id", object.value("id")}, {"object", object}});
+        records.push_back(QVariantMap{{"id", id}, {"unmaskedSource", source}, {"object", std::move(object)}});
     }
     found->second->setRecords(records);
 }
@@ -1113,16 +1106,10 @@ void SpaceCanvas::updateObjectModels() {
         const int floor = object.value("floor").toInt();
         if (m_objectModels.contains(floor)) {
             const int id = object.value("id").toInt();
+            const auto source = object.value("source");
             object = withDepthMask(std::move(object), {floor, DepthKind::Object, id});
-            auto screens = object.value("surfaces").toList();
-            for (qsizetype i = 0; i < screens.size(); ++i) {
-                auto screen = screens[i].toMap();
-                screen["depthMask"] = depthMask(screenDepthKey(floor, id, static_cast<int>(i)));
-                screens[i] = std::move(screen);
-            }
-            if (!screens.empty())
-                object["surfaces"] = std::move(screens);
-            records[floor].push_back(QVariantMap{{"id", object.value("id")}, {"object", object}});
+            records[floor].push_back(
+                QVariantMap{{"id", id}, {"unmaskedSource", source}, {"object", std::move(object)}});
         }
     }
     for (const auto& [floor, model] : m_objectModels) model->setRecords(records[floor]);

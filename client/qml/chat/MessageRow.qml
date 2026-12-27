@@ -123,7 +123,7 @@ Item {
             root.settledMediaId = root.id;
     }
     onMediaInViewChanged: root.updateSettledMedia()
-    onListMovingChanged: root.updateSettledMedia()
+    onListMovingChanged: if (!root.listMoving && root.mediaInView) root.settledMediaId = root.id
 
     readonly property bool controlsFocused: root.activeFocus || ((threadButtonLoader.item as Item)?.activeFocus ?? false)
     readonly property bool lit: !root.mobile && (rowHover.hovered || root.controlsFocused)

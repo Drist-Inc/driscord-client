@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 
 namespace driscord::spaces::render {
     inline constexpr double kEmptyDepth = -std::numeric_limits<double>::infinity();
@@ -58,10 +59,11 @@ namespace driscord::spaces::render {
     struct DepthFace {
         DepthFace(DepthPoint origin, DepthPoint b, DepthPoint c);
         double at(ScreenPoint point) const;
+        void scanline(ScreenPoint first, std::span<double> depths) const;
 
     private:
         DepthPoint origin_, ab_, ac_;
-        double area_;
+        double area_, inv_area_;
     };
 
     double viewDepth(driscord::spaces::Position position, driscord::spaces::Facing camera);
@@ -94,8 +96,12 @@ namespace driscord::spaces::render {
 
     private:
         using Bin = std::tuple<int, int, int>;
-        std::map<DepthKey, DepthSurface> m_surfaces;
-        std::map<Bin, std::vector<DepthKey>> m_bins;
+        struct Hash {
+            std::size_t operator()(DepthKey key) const noexcept;
+            std::size_t operator()(Bin bin) const noexcept;
+        };
+        std::unordered_map<DepthKey, DepthSurface, Hash> m_surfaces;
+        std::unordered_map<Bin, std::vector<DepthKey>, Hash> m_bins;
         // A wall cutaway can invalidate the final video mask, but never
         // changes the screen outline or its host artwork.
         mutable std::map<DepthKey, DepthMask> m_screenOutlines;

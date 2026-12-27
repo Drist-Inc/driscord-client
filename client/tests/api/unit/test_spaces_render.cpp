@@ -84,6 +84,35 @@ namespace {
         }
     }
 
+    void scanlineMasksMatchScalarDepthAtEverySample() {
+        const DepthKey target{-1, DepthKind::Ground, 17}, blocker{-1, DepthKind::Wall, 23};
+        const Bounds bounds{-34, -8, 71, 19};
+        const DepthPoint a{{-33.75, -7.75}, -4}, b{{36.25, -7.75}, 4.75};
+        const DepthPoint c{{36.25, 10.25}, 4.75}, d{{-33.75, 10.25}, -4};
+        const std::array back{DepthFace(a, b, c), DepthFace(a, c, d), DepthFace(a, a, d)};
+        const auto ground = [&](ScreenPoint p) { return faceDepth(back, p); };
+        for (double offset : {-0.03125, 0., 0.03125}) {
+            const DepthPoint tip{{-2.75, 10.25}, offset};
+            const std::array front{DepthFace(tip, b, a)};
+            const auto wall = [&](ScreenPoint p) { return p.x > 3 && p.x < 6 ? kEmptyDepth : faceDepth(front, p); };
+            SpaceDepth depth;
+            depth.add({target, bounds, 2, true, ground});
+            depth.add({blocker, bounds, 1, true, wall});
+            const auto mask = depth.visibilityMask(target);
+            require(mask.width == 142 && mask.height == 38, __func__);
+            for (int y = 0; y < mask.height; ++y)
+                for (int x = 0; x < mask.width; ++x) {
+                    const ScreenPoint p{bounds.x + (x + .5) / kDepthSamplesPerPixel,
+                                        bounds.y + (y + .5) / kDepthSamplesPerPixel};
+                    const double u = ground(p), v = wall(p);
+                    // Walls win equal quantized depths against ground.
+                    const bool hidden =
+                        std::isfinite(u) && std::isfinite(v) && std::llround(v * 16) >= std::llround(u * 16);
+                    require(mask.pixels[y * mask.width + x] == (hidden ? 0u : 0xffffffffu), __func__);
+                }
+        }
+    }
+
     void tileGroupsWaitForTheirEntireRearBoundaryAndDrawWallsAtConnections() {
         const std::array<GridRect, 1> rectangles{{GridRect(1, 1, 5, 1)}};
         const TileGroupOrder order(GridRect(0, 0, 7, 4), rectangles);
@@ -404,6 +433,7 @@ int main() {
         sharedMovementCurve();
         screenOutlineSurvivesCutaways();
         geometryDepthKeepsOnePanelBetweenGroundAndWallsAcrossCameraTurns();
+        scanlineMasksMatchScalarDepthAtEverySample();
         tileGroupsWaitForTheirEntireRearBoundaryAndDrawWallsAtConnections();
         overlappingRectanglesMergeUntilTheirBoundsAreDisjoint();
         tileGroupDepthFallbackIsLimitedToInternalConflicts();

@@ -33,12 +33,53 @@ const SpaceDepth& SpaceCanvas::geometryDepth() const {
         if (revision != m_depthWallRevision) {
             const auto dirty = m_geometryDepth->updateCutaways(m_walls->depthSurfaces(),
                                                                [this](int id) { return wallObjectOpacity(id) >= .5; });
+            // Wall model decoration can reach this revision before updateCutawayModels().
+            // Invalidate every mask before notifying delegates or resolving a screen's host.
+            std::set<DepthKey> objects;
             for (const auto key : dirty) {
                 m_depthMasks.erase(key);
                 m_groundTopMasks.erase(key);
                 m_maskedArtwork.erase(key);
+                if (key.kind == DepthKind::Object)
+                    objects.insert(key);
+                else if (key.kind == DepthKind::Screen)
+                    objects.insert({key.floor, DepthKind::Object, key.id / kDepthScreensPerObject});
             }
             m_depthWallRevision = revision;
+            for (const auto key : dirty) {
+                if (key.kind != DepthKind::Ground)
+                    continue;
+                const auto found = m_tileModels.find(key.floor);
+                if (found == m_tileModels.end())
+                    continue;
+                const auto origin = scene().origin(key.floor);
+                const int width = scene().width(key.floor);
+                const auto id = QString::number(origin.x + key.id % width) + QLatin1Char(':') +
+                                QString::number(origin.y + key.id / width);
+                auto* model = found->second;
+                const auto row = model->indexOfId(id);
+                if (row < 0)
+                    continue;
+                auto tile = model->get(row).value("tile").toMap();
+                if (tile.value("depthMask").toString() == depthMask(key))
+                    continue;
+                model->updateField(id, "tile", withDepthMask(std::move(tile), key));
+            }
+            for (const auto key : objects) {
+                const auto found = m_objectModels.find(key.floor);
+                if (found == m_objectModels.end())
+                    continue;
+                auto* model = found->second;
+                const int id = static_cast<int>(key.id);
+                const auto row = model->indexOfId(id);
+                if (row < 0)
+                    continue;
+                const auto record = model->get(row);
+                auto object = record.value("object").toMap();
+                if (object.value("source") != record.value("unmaskedSource"))
+                    object["source"] = record.value("unmaskedSource");
+                model->updateField(id, "object", withDepthMask(std::move(object), key));
+            }
         }
         return *m_geometryDepth;
     }
@@ -67,35 +108,14 @@ const SpaceDepth& SpaceCanvas::geometryDepth() const {
 void SpaceCanvas::updateCutawayModels() {
     if (!scene().catalog() || (m_tileModels.empty() && m_objectModels.empty()))
         return;
-    const auto revision = wallRenderRevision();
-    if (!m_geometryDepth) {
-        if (!m_tileModels.empty())
-            updateTileModels();
-        if (!m_objectModels.empty())
-            updateObjectModels();
+    if (m_geometryDepth) {
+        (void) geometryDepth();
         return;
     }
-    if (revision == m_depthWallRevision)
-        return;
-    const auto dirty = m_geometryDepth->updateCutaways(m_walls->depthSurfaces(),
-                                                       [this](int id) { return wallObjectOpacity(id) >= .5; });
-    std::set<int> dirtyTileFloors, dirtyObjectFloors;
-    for (const auto key : dirty) {
-        m_depthMasks.erase(key);
-        m_groundTopMasks.erase(key);
-        m_maskedArtwork.erase(key);
-        if (key.kind == DepthKind::Ground)
-            dirtyTileFloors.insert(key.floor);
-        else if (key.kind == DepthKind::Object || key.kind == DepthKind::Screen)
-            dirtyObjectFloors.insert(key.floor);
-    }
-    m_depthWallRevision = revision;
-    for (const int floor : dirtyTileFloors)
-        if (m_tileModels.contains(floor))
-            updateTileModel(floor);
-    for (const int floor : dirtyObjectFloors)
-        if (m_objectModels.contains(floor))
-            updateObjectModel(floor);
+    if (!m_tileModels.empty())
+        updateTileModels();
+    if (!m_objectModels.empty())
+        updateObjectModels();
 }
 
 QString SpaceCanvas::depthMask(DepthKey key) const {
@@ -140,8 +160,23 @@ QVariantMap SpaceCanvas::withDepthMask(QVariantMap record, DepthKey key) const {
             record["depthMask"] = mask;
             record["topDepthMask"] = m_groundTopMasks.at(key).source();
             record["depthMaskHeight"] = geometryDepth().surface(key)->bounds.h;
+        } else if (record.contains("depthMask")) {
+            record.remove("depthMask");
+            record.remove("topDepthMask");
+            record.remove("depthMaskHeight");
         }
         return record;
+    }
+
+    if (key.kind == DepthKind::Object) {
+        auto screens = record.value("surfaces").toList();
+        for (qsizetype i = 0; i < screens.size(); ++i) {
+            auto screen = screens.at(i).toMap();
+            screen["depthMask"] = depthMask(screenDepthKey(key.floor, static_cast<int>(key.id), static_cast<int>(i)));
+            screens[i] = std::move(screen);
+        }
+        if (!screens.empty())
+            record["surfaces"] = std::move(screens);
     }
 
     // Only ground and screen masks go to QML. Composite artwork directly

@@ -1,11 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
+import QtQuick.Shapes
 import driscord
 
-// A soft coloured glow drifting between two points of its parent, given as
-// fractions of the parent's size. A small disc is blurred once and scaled up,
-// so the glow stays cheap however large it is; the drift runs on the render
-// thread and only while `running`.
+// The gradient includes the halo beyond the original disc.
 Item {
     id: root
 
@@ -29,14 +27,29 @@ Item {
     scale: 4
     Accessible.ignored: true
 
-    Rectangle { id: disc; anchors.fill: parent; radius: width / 2; color: root.tint; visible: false }
-    MultiEffect {
-        anchors.fill: parent
-        source: disc
+    Shape {
+        id: glow
+        anchors.centerIn: parent
+        width: root.width * 1.8
+        height: width
         visible: !Theme.simpleAppearance && !root.softwareBackend
-        blurEnabled: true
-        blur: 1.0
-        blurMax: 64
+
+        ShapePath {
+            strokeWidth: -1
+            fillGradient: RadialGradient {
+                centerX: glow.width / 2
+                centerY: glow.height / 2
+                focalX: centerX
+                focalY: centerY
+                centerRadius: centerX
+                GradientStop { position: 0; color: root.tint }
+                GradientStop { position: 0.25; color: Qt.alpha(root.tint, root.tint.a * 0.90) }
+                GradientStop { position: 0.55; color: Qt.alpha(root.tint, root.tint.a * 0.44) }
+                GradientStop { position: 0.80; color: Qt.alpha(root.tint, root.tint.a * 0.07) }
+                GradientStop { position: 1; color: Qt.alpha(root.tint, 0) }
+            }
+            PathRectangle { width: glow.width; height: glow.height }
+        }
     }
 
     SequentialAnimation {

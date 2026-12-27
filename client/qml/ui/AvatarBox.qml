@@ -37,6 +37,7 @@ Item {
     property bool speaking: false
     // Plays the avatar's animation; silence holds the frame.
     property bool animating: root.speaking
+    property bool animateWhileInactive: false
 
     // An animated avatar's URL carries its reel in the fragment, as
     // "#reel=<frames>,<fps>,<url>": user_models::avatarUrl in C++ puts it there.
@@ -139,7 +140,7 @@ Item {
         Timer {
             interval: root.reel !== null ? 1000 / root.reel.fps : 1000
             repeat: true
-            running: root.animateReel && root.visible && root.windowVisible && reelView.ready
+            running: root.animateReel && root.visible && root.windowVisible && (root.animateWhileInactive || reelView.Window.active) && reelView.ready
             onTriggered: root.reelFrame = (root.reelFrame + 1) % root.reel.frames
         }
     }

@@ -44,12 +44,11 @@ Item {
     readonly property bool effectVisible: root.effectAssetReady || (root.appearanceEnabled && !!root.effectArtwork.paint)
     readonly property bool frameVisible: root.frameAssetReady || (root.appearanceEnabled && !!root.frameArtwork.paint)
     readonly property var hostWindow: QuickWindow.Window.window
-    readonly property bool motionVisible: root.visible
-        && (!root.hostWindow || (root.hostWindow.visible && root.hostWindow.visibility !== QuickWindow.Window.Minimized))
+    readonly property bool motionVisible: root.visible && !!root.hostWindow
+        && root.hostWindow.active && root.hostWindow.visible && root.hostWindow.visibility !== QuickWindow.Window.Minimized
     readonly property bool playing: root.motionVisible && root.effectVisible && root.effectHeight > 0
         && root.motionActive && !Theme.reducedMotion
     property int effectFrame: 0
-    property real phase: 0
 
     onEffectAssetChanged: root.effectFrame = 0
     Connections {
@@ -94,21 +93,20 @@ Item {
 
     SequentialAnimation {
         running: root.playing && !root.effectAssetReady
+        onStopped: effectLayer.opacity = 1
         loops: Animation.Infinite
 
-        NumberAnimation {
-            target: root
-            property: "phase"
-            from: 0
+        OpacityAnimator {
+            target: effectLayer
+            from: 0.76
             to: 1
             duration: 2600
             easing.type: Easing.InOutSine
         }
-        NumberAnimation {
-            target: root
-            property: "phase"
+        OpacityAnimator {
+            target: effectLayer
             from: 1
-            to: 0
+            to: 0.76
             duration: 2600
             easing.type: Easing.InOutSine
         }
@@ -147,7 +145,6 @@ Item {
         readonly property var draw: root.effectAssetReady ? root.effectArtwork.overlay : root.effectArtwork.paint
         active: root.visible && root.effectVisible && !!draw && height > 0
         visible: active
-        opacity: root.playing && !root.effectAssetReady ? 0.76 + root.phase * 0.24 : 1
 
         sourceComponent: ArtworkCanvas {
             draw: effectLayer.draw

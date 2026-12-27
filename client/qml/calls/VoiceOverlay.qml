@@ -433,6 +433,7 @@ OverlayWindow {
                         avatarUrl: participant.avatarUrl
                         speaking: participant.speaking
                         animating: root.visible && participant.index < root.maxRows && participant.speaking
+                        animateWhileInactive: true
                         size: root.avatarSize
                     }
                     Rectangle {

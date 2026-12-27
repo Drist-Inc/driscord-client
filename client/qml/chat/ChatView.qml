@@ -959,6 +959,9 @@ Rectangle {
                     // Keep the same grace period across wheel reversals and touch flicks.
                     readonly property bool scrolling: list.moving || historyBar.pressed
                     property bool deferMedia: false
+                    // Share one stepped viewport during flicks. Restore exact edges on release.
+                    readonly property real mediaY: list.scrolling
+                        ? Math.round(list.contentY / Theme.space32) * Theme.space32 : list.contentY
                     Timer {
                         id: resumeMedia
                         interval: 120
@@ -1032,9 +1035,9 @@ Rectangle {
                         canThread: !row.pending && root.channel && !root.inThread && row.threadRootId < 0 && row.kind === ""
                                    && row.threadReplyCount >= 0
                                    && (row.threadReplyCount > 0 || composer.writable)
-                        readonly property bool tracksViewport: row.attachments.length > 0 || row.linked.url !== ""
-                        viewTop: row.tracksViewport ? list.contentY - row.y : 0
-                        viewBottom: row.tracksViewport ? row.viewTop + list.height : row.height
+                        readonly property bool tracksViewport: !row.pooled && (row.attachments.length > 0 || row.linked.url !== "")
+                        viewTop: row.tracksViewport ? Math.min(row.height, Math.max(0, list.mediaY - row.y)) : 0
+                        viewBottom: row.tracksViewport ? Math.max(0, Math.min(row.height, list.mediaY + list.height - row.y)) : row.height
                         windowActive: root.windowActive && !row.pooled
                         listMoving: list.deferMedia
 

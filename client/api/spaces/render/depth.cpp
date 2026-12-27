@@ -27,6 +27,29 @@ namespace driscord::spaces::render {
         constexpr int kDepthMarker = 0x80;
         constexpr int kDepthMarkerMask = 0xc0;
 
+        // Surface callbacks own their triangles and may also sample alpha or sprites.
+        // Share triangle runs only within this block of one mask row, on the calling thread.
+        struct MaskScanline;
+        thread_local MaskScanline* currentLine = nullptr;
+        struct MaskScanline {
+            static constexpr int kLength = 64;
+            struct Run {
+                std::span<const DepthFace> faces;
+                std::array<double, kLength> depths;
+            };
+            Run runs[2];
+            ScreenPoint first, point;
+            int index, count;
+            MaskScanline* previous = currentLine;
+
+            MaskScanline(ScreenPoint start, int length)
+                : first(start)
+                , count(length) {
+                currentLine = this;
+            }
+            ~MaskScanline() { currentLine = previous; }
+        };
+
         int depthBin(double value) { return static_cast<int>(std::floor(value / kBinSize)); }
 
         auto rank(double depth, DepthKey key) {
@@ -51,7 +74,8 @@ namespace driscord::spaces::render {
         : origin_(origin)
         , ab_{{b.pixel.x - origin.pixel.x, b.pixel.y - origin.pixel.y}, b.depth - origin.depth}
         , ac_{{c.pixel.x - origin.pixel.x, c.pixel.y - origin.pixel.y}, c.depth - origin.depth}
-        , area_(ab_.pixel.x * ac_.pixel.y - ab_.pixel.y * ac_.pixel.x) {}
+        , area_(ab_.pixel.x * ac_.pixel.y - ab_.pixel.y * ac_.pixel.x)
+        , inv_area_(area_ == 0 ? 0 : 1.0 / area_) {}
 
     double DepthFace::at(ScreenPoint point) const {
         if (area_ == 0)
@@ -64,12 +88,54 @@ namespace driscord::spaces::render {
         return origin_.depth + ab_.depth * u + ac_.depth * v;
     }
 
+    void DepthFace::scanline(ScreenPoint first, std::span<double> depths) const {
+        const double x = first.x - origin_.pixel.x, y = first.y - origin_.pixel.y;
+        constexpr double step = 1.0 / kDepthSamplesPerPixel;
+        if (area_ == 0 || y < std::min({0., ab_.pixel.y, ac_.pixel.y}) ||
+            y > std::max({0., ab_.pixel.y, ac_.pixel.y}) || x > std::max({0., ab_.pixel.x, ac_.pixel.x}) ||
+            x + depths.size() * step < std::min({0., ab_.pixel.x, ac_.pixel.x}))
+            return;
+        if (std::abs(inv_area_) > 1e3) {
+            for (std::size_t i = 0; i < depths.size(); ++i)
+                depths[i] = std::max(depths[i], at({first.x + i * step, first.y}));
+            return;
+        }
+        const double du = ac_.pixel.y * step * inv_area_, dv = -ab_.pixel.y * step * inv_area_;
+        double u = (x * ac_.pixel.y - y * ac_.pixel.x) * inv_area_;
+        double v = (ab_.pixel.x * y - ab_.pixel.y * x) * inv_area_;
+        constexpr double epsilon = 1e-6;
+        constexpr double rankEpsilon = 1e-3;
+        for (std::size_t i = 0; i < depths.size(); ++i, u += du, v += dv) {
+            if (u < -epsilon || v < -epsilon || u + v > 1 + epsilon)
+                continue;
+            double depth = origin_.depth + ab_.depth * u + ac_.depth * v;
+            // Keep the scalar inclusion and rounding rules at shared edges and half ranks.
+            const double scaled = depth / kDepthPrecision;
+            if (u < epsilon || v < epsilon || u + v > 1 - epsilon ||
+                std::abs(scaled - std::nearbyint(scaled)) > .5 - rankEpsilon)
+                depth = at({first.x + i * step, first.y});
+            depths[i] = std::max(depths[i], depth);
+        }
+    }
+
     void appendDepthQuad(std::vector<DepthFace>& faces, const std::array<DepthPoint, 4>& q) {
         faces.emplace_back(q[0], q[1], q[2]);
         faces.emplace_back(q[0], q[2], q[3]);
     }
 
     double faceDepth(std::span<const DepthFace> faces, ScreenPoint point) {
+        if (auto* line = currentLine; line && !faces.empty() && point.x == line->point.x && point.y == line->point.y) {
+            for (auto& run : line->runs) {
+                if (run.faces.empty()) {
+                    run.faces = faces;
+                    auto depths = std::span(run.depths).first(line->count);
+                    std::ranges::fill(depths, kEmptyDepth);
+                    for (const auto& face : faces) face.scanline(line->first, depths);
+                }
+                if (run.faces.data() == faces.data() && run.faces.size() == faces.size())
+                    return run.depths[line->index];
+            }
+        }
         double depth = kEmptyDepth;
         for (const auto& face : faces) depth = std::max(depth, face.at(point));
         return depth;
@@ -83,6 +149,16 @@ namespace driscord::spaces::render {
         const int sample =
             (((pixel & 255) & ~kDepthMarkerMask) << 16) | (((pixel >> 16) & 255) << 8) | ((pixel >> 8) & 255);
         return anchor + (sample - kDepthZero) * kDepthPrecision;
+    }
+
+    std::size_t SpaceDepth::Hash::operator()(DepthKey key) const noexcept {
+        return std::hash<std::int64_t>{}(key.id) ^ (std::size_t(key.floor) * 73856093u) ^
+               (std::size_t(key.kind) * 19349663u);
+    }
+
+    std::size_t SpaceDepth::Hash::operator()(Bin bin) const noexcept {
+        const auto [floor, x, y] = bin;
+        return (std::size_t(floor) * 73856093u) ^ (std::size_t(x) * 19349663u) ^ (std::size_t(y) * 83492791u);
     }
 
     SpaceDepth::SpaceDepth(ConflictPolicy conflicts)
@@ -245,13 +321,23 @@ namespace driscord::spaces::render {
         const int height = static_cast<int>(std::round(bounds.h * kDepthSamplesPerPixel));
         if (width <= 0 || height <= 0)
             return {};
-        std::set<DepthKey> neighbors;
+        const auto host = screenHost(key);
+        std::vector<DepthKey> neighbors;
         for (int y = depthBin(bounds.top()); y <= depthBin(bounds.bottom()); ++y)
             for (int x = depthBin(bounds.left()); x <= depthBin(bounds.right()); ++x) {
                 const auto bin = m_bins.find({key.floor, x, y});
-                if (bin != m_bins.end())
-                    neighbors.insert(bin->second.begin(), bin->second.end());
+                if (bin == m_bins.end())
+                    continue;
+                for (const auto other : bin->second) {
+                    // Distinct ground footprints already sort by camera-facing grid coordinates.
+                    if (other == key || other == host ||
+                        (key.kind == DepthKind::Ground && other.kind == DepthKind::Ground))
+                        continue;
+                    neighbors.push_back(other);
+                }
             }
+        std::ranges::sort(neighbors);
+        neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
 
         DepthMask mask;
         const auto pointAt = [&](int x, int y) {
@@ -263,28 +349,33 @@ namespace driscord::spaces::render {
                 mask = {width, height, std::vector<std::uint32_t>(std::size_t(width) * height, 0xffffffffu)};
             mask.pixels[y * width + x] = 0;
         };
-        const auto host = screenHost(key);
+        const auto scan = [&](int left, int top, int right, int bottom, auto&& hidden) {
+            for (int y = top; y < bottom; ++y)
+                for (int start = left; start < right; start += MaskScanline::kLength) {
+                    MaskScanline line(pointAt(start, y), std::min(right - start, MaskScanline::kLength));
+                    for (line.index = 0; line.index < line.count; ++line.index) {
+                        const int x = start + line.index;
+                        if (!mask.isNull() && !mask.pixels[y * width + x])
+                            continue;
+                        line.point = pointAt(x, y);
+                        if (hidden(line.point))
+                            hide(x, y);
+                    }
+                }
+        };
         if (host) {
             if (const auto cached = m_screenOutlines.find(key); cached != m_screenOutlines.end()) {
                 mask = cached->second;
             } else if (const auto* sprite = surface(*host)) {
-                for (int y = 0; y < height; ++y)
-                    for (int x = 0; x < width; ++x) {
-                        const auto point = pointAt(x, y);
-                        if (std::isfinite(target->sample(point)) && !std::isfinite(sprite->sample(point)))
-                            hide(x, y);
-                    }
+                scan(0, 0, width, height, [&](ScreenPoint point) {
+                    return std::isfinite(target->sample(point)) && !std::isfinite(sprite->sample(point));
+                });
                 m_screenOutlines.emplace(key, mask);
             }
         }
         for (const auto neighbor : neighbors) {
             const auto& blocker = m_surfaces.at(neighbor);
-            if (neighbor == key || !blocker.opaque || blocker.layer > target->layer)
-                continue;
-            // Along any ray, distinct tile footprints already sort by their camera-facing grid coordinates.
-            if (key.kind == DepthKind::Ground && neighbor.kind == DepthKind::Ground)
-                continue;
-            if (neighbor == host)
+            if (!blocker.opaque || blocker.layer > target->layer)
                 continue;
             if (m_conflicts && !m_conflicts(key, neighbor))
                 continue;
@@ -296,19 +387,17 @@ namespace driscord::spaces::render {
             const int top = std::max(0, int(std::floor((overlap.y - bounds.y) * kDepthSamplesPerPixel)));
             const int right = std::min(width, int(std::ceil((overlap.right() - bounds.x) * kDepthSamplesPerPixel)));
             const int bottom = std::min(height, int(std::ceil((overlap.bottom() - bounds.y) * kDepthSamplesPerPixel)));
-            for (int y = top; y < bottom; ++y)
-                for (int x = left; x < right; ++x) {
-                    if (!mask.isNull() && !mask.pixels[y * width + x])
-                        continue;
-                    const auto point = pointAt(x, y);
-                    const auto back = target->sample(point);
-                    if (!std::isfinite(back))
-                        continue;
-                    const auto front = blocker.sample(point);
-                    if (!std::isfinite(front) || rank(front, neighbor) <= rank(back, key))
-                        continue;
-                    hide(x, y);
-                }
+            scan(left, top, right, bottom, [&](ScreenPoint point) {
+                const auto back = target->sample(point);
+                if (!std::isfinite(back))
+                    return false;
+                const auto front = blocker.sample(point);
+                if (!std::isfinite(front))
+                    return false;
+                if (std::abs(front - back) > kDepthPrecision)
+                    return front > back;
+                return rank(front, neighbor) > rank(back, key);
+            });
         }
         return mask;
     }
