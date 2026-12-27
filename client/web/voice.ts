@@ -5,7 +5,7 @@ import { createVoiceOverlay } from "./calls/voice-overlay.js";
 import { holdMenu } from "./chat/hold-menu.js";
 import { callFocus } from "./calls/focus.js";
 import { streamWatches } from "./calls/watching.js";
-import { callLayout, columnMotion } from "./calls/layout.js";
+import { callLayout, columnMotion, detachedWheel } from "./calls/layout.js";
 import { streamZoom, tileViewport, type TileSize } from "./calls/stream-zoom.js";
 import { stageActions } from "./calls/tile-actions.js";
 import { participantMenu } from "./calls/participant-menu.js";
@@ -1062,14 +1062,15 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
             media.setViewport(identity, source, width, height);
         }
     }
-    const scrollUp = iconButton("chevron-down", "Прокрутить вверх", () => { --columnFirst; layoutTiles(); });
-    const scrollDown = iconButton("chevron-down", "Прокрутить вниз", () => { ++columnFirst; layoutTiles(); });
+    const previous = iconButton("chevron-down", "Прокрутить вверх", () => { --columnFirst; layoutTiles(); });
+    const next = iconButton("chevron-down", "Прокрутить вниз", () => { ++columnFirst; layoutTiles(); });
     const pager = document.createElement("div");
     pager.className = "call-column-pager";
-    pager.append(scrollUp, scrollDown);
+    pager.append(previous, next);
     stage.append(pager);
     let columnFirst = 0;
     const columnScroll = columnMotion(stage, layoutTiles);
+    const wheelStep = detachedWheel();
     // A ResizeObserver from the main document stops following the stage in Document PiP.
     let stageObserver: ResizeObserver;
     function observeStage() {
@@ -1136,7 +1137,15 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
         layoutTiles();
     }
     stage.addEventListener("wheel", event => {
-        if (sideMax && (event.target as Element).closest(".side-item")) {
+        const target = event.target as Element;
+        if (columnScroll.current && !pager.hidden && target.closest(".call-column-viewport") &&
+            !target.closest("button,.media-stream-stats,.media-stream-viewers-popup,.zoomed,[role=menu]")) {
+            const step = wheelStep(event, columnScroll.current.horizontal);
+            if (step && !(step < 0 ? previous : next).disabled) {
+                columnFirst += step;
+                layoutTiles();
+            }
+        } else if (sideMax && target.closest(".side-item")) {
             event.preventDefault();
             scrollSide(event.deltaY);
         }
@@ -1180,12 +1189,19 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
         emptyState.hidden = !!tiles.length;
         const mobile = !popOut.detached && touchInput.matches;
         const {slots, toggle, first, last, side, column: track} = callLayout(stageWidth, stageHeight,
-            tiles.length, focus, popOut.detached || stripOpen, mobile, column ? columnFirst : null, full);
+            tiles.length, focus, popOut.detached || stripOpen, mobile, column ? columnFirst : null, full,
+            columnScroll.current);
         controls.sync(tiles[focus], mobile);
         columnFirst = first;
         pager.hidden = !last;
-        scrollUp.disabled = first === 0;
-        scrollDown.disabled = first === last;
+        const horizontal = track?.horizontal ?? false;
+        if (pager.classList.contains("horizontal") !== horizontal) {
+            pager.classList.toggle("horizontal", horizontal);
+            previous.title = previous.ariaLabel = horizontal ? "Прокрутить влево" : "Прокрутить вверх";
+            next.title = next.ariaLabel = horizontal ? "Прокрутить вправо" : "Прокрутить вниз";
+        }
+        previous.disabled = first === 0;
+        next.disabled = first === last;
         stage.classList.toggle("column-mode", column);
         columnScroll.position(track);
         stripToggle.hidden = !toggle || popOut.detached || full;

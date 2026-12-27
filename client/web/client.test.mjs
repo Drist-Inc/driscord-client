@@ -1278,7 +1278,7 @@ test("CallStage positions desktop, mobile and detached participants", async () =
     assert.equal(mobile.toggle.rotation, 270);
     const column = callLayout(464, 324, 5, 1, true, false, 9);
     assert.equal(column.first, 2);
-    assert.ok(column.column);
+    assert.equal(column.column.horizontal, false);
     assert.deepEqual(column.slots.map(slot => slot.hidden), [true, true, false, false, false]);
     assert.equal(column.slots[2].y, 2 * (column.slots[2].height + 8));
     assert.equal(column.column.trackOffset, column.first * (column.slots[2].height + 8));
@@ -1295,6 +1295,102 @@ test("CallStage positions desktop, mobile and detached participants", async () =
     const voice = file("voice.js").toString();
     assert.doesNotMatch(voice, /from\s*["']\.\/calls\//);
     assert.match(voice, /documentPictureInPicture/);
+});
+
+test("A short detached CallStage fits one row above 16:9 and clamps the first participant on resize", async () => {
+    const {callLayout} = await importTypeScript("./calls/layout.ts");
+    const detached = (width, height, first = 0, previous) =>
+        callLayout(width, height, 7, -1, true, false, first, false, previous);
+    assert.equal(detached(480, 270).column.horizontal, false);
+    assert.equal(detached(481, 270).column.horizontal, true);
+    const row = detached(792, 180, 2);
+    assert.equal(row.first, 2);
+    assert.equal(row.last, 3);
+    assert.deepEqual(row.column, {x: 0, y: 36, width: 792, height: 108, trackOffset: 400, horizontal: true, columns: 4});
+    assert.deepEqual(row.slots.map(slot => slot.hidden), [true, true, false, false, false, false, true]);
+    assert.deepEqual(row.slots[2], {x: 400, y: 0, width: 192, height: 108, hidden: false});
+    assert.equal(detached(464, 324, row.first, row.column).first, 0);
+    const wide = detached(1080, 90, row.first, row.column);
+    assert.equal(wide.first, 1);
+    assert.equal(wide.column.x, 40);
+    assert.equal(wide.column.y, 0);
+    assert.deepEqual(wide.slots.map(slot => slot.hidden), [true, false, false, false, false, false, false]);
+    assert.equal(detached(1600, 180, wide.first).last, 0);
+    assert.equal(detached(150, 70).last, 6);
+});
+
+test("Detached CallStage picks the largest fitting grid and centers incomplete rows", async () => {
+    const {callLayout} = await importTypeScript("./calls/layout.ts");
+    const detached = (width, height, count) => callLayout(width, height, count, -1, true, false, 0);
+    assert.equal(detached(519, 296, 3).column.columns, 1);
+    assert.equal(detached(520, 295, 3).column.columns, 1);
+    const grid = detached(520, 296, 3);
+    assert.equal(grid.last, 0);
+    assert.deepEqual(grid.slots.map(({x, y, width, height}) => [x, y, width, height]),
+        [[0, 0, 256, 144], [264, 0, 256, 144], [132, 152, 256, 144]]);
+    // Both arrangements yield 480 x 270. Break the tie in favor of fewer columns.
+    assert.equal(detached(968, 548, 2).column.columns, 1);
+    const wide = detached(968, 548, 3);
+    assert.equal(wide.column.columns, 2);
+    assert.equal(wide.slots[2].x, 244);
+    assert.equal(wide.slots[2].width, 480);
+});
+
+test("Detached CallStage scrolls full rows and resets after changing the column count", async () => {
+    const {callLayout} = await importTypeScript("./calls/layout.ts");
+    const page = (width, first, previous) => callLayout(width, 296, 9, -1, true, false, first, false, previous);
+    const grid = page(520, 1);
+    assert.equal(grid.last, 3);
+    assert.equal(grid.column.trackOffset, 152);
+    assert.deepEqual(grid.slots.flatMap((slot, i) => slot.hidden ? [] : [i]), [2, 3, 4, 5]);
+    const end = page(520, 10, grid.column);
+    assert.equal(end.first, 3);
+    assert.deepEqual(end.slots.flatMap((slot, i) => slot.hidden ? [] : [i]), [6, 7, 8]);
+    assert.deepEqual(end.slots[8], {x: 132, y: 608, width: 256, height: 144, hidden: false});
+    assert.equal(page(525, end.first, end.column).first, 3);
+    const resized = page(792, end.first, end.column);
+    assert.equal(resized.first, 0);
+    assert.equal(resized.last, 1);
+    assert.equal(resized.column.columns, 4);
+    assert.equal(resized.column.horizontal, false);
+    assert.equal(resized.slots[8].x, 300);
+});
+
+test("Detached CallStage wheel steps respect zoom and limit touchpad bursts", async () => {
+    const {detachedWheel} = await importTypeScript("./calls/layout.ts");
+    const step = detachedWheel();
+    const event = {timeStamp: 0, deltaX: 0, deltaY: 20, deltaMode: 0, preventDefault() {}};
+    assert.equal(step({...event, ctrlKey: true}, false), 0);
+    assert.equal(step({...event, defaultPrevented: true}, false), 0);
+    assert.equal(step(event, false), 0);
+    assert.equal(step({...event, timeStamp: 10}, false), 1);
+    assert.equal(step({...event, timeStamp: 30, deltaY: 120}, false), 0);
+    assert.equal(step({...event, timeStamp: 200, deltaX: -50}, true), -1);
+    assert.equal(step({...event, timeStamp: 220, deltaY: -3, deltaMode: 1}, false), -1);
+});
+
+test("Detached CallStage keeps outgoing videos active until a scroll settles or the axis changes", async () => {
+    const {callLayout, columnMotion} = await importTypeScript("./calls/layout.ts");
+    let motion;
+    const track = {style: {}, getAnimations: () => motion ? [motion] : []};
+    const view = {getComputedStyle: () => ({transform: "none"})};
+    const stage = {
+        querySelector: name => name === ".call-column-track" ? track : {style: {}},
+        ownerDocument: {defaultView: view},
+    };
+    const scroll = columnMotion(stage, () => {});
+    scroll.position(callLayout(440, 180, 5, -1, true, false, 0).column);
+    let cancelled = false;
+    motion = {transitionProperty: "transform", finished: new Promise(() => {}), cancel() { cancelled = true; }};
+    const row = callLayout(440, 180, 5, -1, true, false, 1);
+    scroll.position(row.column);
+    assert.equal(track.style.transform, "translateX(-224px)");
+    assert.deepEqual(row.slots.map(slot => scroll.hidden(slot, row.column)), [false, false, false, true, true]);
+    const column = callLayout(340, 216, 5, -1, true, false, 2);
+    scroll.position(column.column);
+    assert.equal(track.style.transform, "translateY(-224px)");
+    assert.ok(cancelled);
+    assert.deepEqual(column.slots.map(slot => scroll.hidden(slot, column.column)), [true, true, false, false, true]);
 });
 
 test("VoiceOverlay persists size, resets dragged position with the corner and never restores editing", async t => {

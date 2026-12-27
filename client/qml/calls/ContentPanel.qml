@@ -860,37 +860,40 @@ Rectangle {
                             }
                         }
 
-                        Column {
-                            anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: Theme.space8 }
+                        Item {
+                            anchors { fill: parent; margins: Theme.space8 }
                             visible: stage.columnCanScrollUp || stage.columnCanScrollDown
-                            spacing: Theme.space4
 
                             Repeater {
-                                model: [
-                                    { name: "callPopOutScrollUp", step: -1, label: qsTr("Scroll up") },
-                                    { name: "callPopOutScrollDown", step: 1, label: qsTr("Scroll down") }
-                                ]
+                                model: 2
                                 delegate: IconButton {
                                     id: scrollChoice
-                                    required property var modelData
-                                    objectName: modelData.name
-                                    enabled: modelData.step < 0 ? stage.columnCanScrollUp : stage.columnCanScrollDown
+                                    required property int index
+                                    readonly property bool previous: index === 0
+                                    readonly property string label: stage.horizontalPage
+                                        ? (previous ? qsTr("Scroll left") : qsTr("Scroll right"))
+                                        : (previous ? qsTr("Scroll up") : qsTr("Scroll down"))
+                                    objectName: previous ? "callPopOutScrollUp" : "callPopOutScrollDown"
+                                    enabled: previous ? stage.columnCanScrollUp : stage.columnCanScrollDown
+                                    x: stage.horizontalPage && previous ? 0 : parent.width - width
+                                    y: (parent.height - height) / 2 + (stage.horizontalPage ? 0
+                                        : (previous ? -1 : 1) * (height + Theme.space4) / 2)
                                     opacity: enabled ? 1 : 0.45
                                     hoverEnabled: true
                                     focusPolicy: Qt.TabFocus
                                     icon.source: "qrc:/icons/chevron-down.svg"
-                                    rotation: modelData.step < 0 ? 180 : 0
+                                    rotation: (previous ? 180 : 0) - (stage.horizontalPage ? 90 : 0)
                                     restColor: Theme.overlayPanel
                                     iconColor: Theme.textOnAccent
-                                    Accessible.name: modelData.label
-                                    onClicked: stage.scrollColumn(modelData.step)
+                                    Accessible.name: label
+                                    onClicked: stage.scrollColumn(previous ? -1 : 1)
                                     Loader {
                                         active: scrollChoice.hovered || scrollChoice.visualFocus
                                         sourceComponent: PlainToolTip {
                                             objectName: "callPopOutTooltip"
                                             parent: scrollChoice
                                             visible: true
-                                            text: scrollChoice.modelData.label
+                                            text: scrollChoice.label
                                         }
                                     }
                                 }

@@ -582,6 +582,11 @@ input.discord-slider.media-input-sensitivity-range[type=range]::-webkit-slider-t
 #call.call-detached #call-stage .call-column-pager button:disabled { opacity:.45; }
 #call-stage .call-column-pager { position:absolute; z-index:4; right:0; top:50%; transform:translateY(-50%); display:grid; gap:4px; }
 .call-column-pager button:first-child { transform:rotate(180deg); }
+#call-stage .call-column-pager.horizontal {
+    left:0; grid-auto-flow:column; justify-content:space-between; pointer-events:none;
+}
+.call-column-pager.horizontal button { pointer-events:auto; transform:rotate(-90deg); }
+.call-column-pager.horizontal button:first-child { transform:rotate(90deg); }
 #call.call-detached :is(.call-layout-toolbar,.call-column-pager,.call-action-bar,#call-popout-chat-toggle) { transition:opacity var(--anim-fast) linear; }
 #call.call-detached { --chrome-opacity:0; }
 #call.call-detached:has(> :not(#chat-pane):hover, :is(.call-layout-toolbar,.call-column-pager,.call-action-bar) :focus-visible, #call-popout-chat-toggle:focus-visible),

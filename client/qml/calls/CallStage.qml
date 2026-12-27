@@ -28,12 +28,13 @@ Item {
     readonly property int gap: Theme.space8
     readonly property int count: tiles.count
     readonly property int focusedRow: stage.presentation === App.VisibleTiles.Speaker ? -1 : visibleTiles.focusedRow
-    readonly property int columnPageSize: Math.min(stage.count,
-        Math.max(1, Math.floor((stage.height + stage.gap) / (Theme.dp(96) + stage.gap))))
-    readonly property int columnLastStart: stage.count - stage.columnPageSize
-    readonly property real columnTileHeight: Math.max(0, Math.min(stage.width * 9 / 16,
-        (stage.height - Math.max(0, stage.columnPageSize - 1) * stage.gap) / Math.max(1, stage.columnPageSize)))
-    readonly property real columnStep: stage.columnTileHeight + stage.gap
+    readonly property var grid: bestGrid()
+    readonly property bool wrapPage: stage.columnMode && stage.width >= 2 * Theme.dp(256) + stage.gap
+        && stage.height >= 2 * Theme.dp(144) + stage.gap
+    readonly property bool horizontalPage: stage.columnMode && !stage.wrapPage && stage.width * 9 > stage.height * 16
+    readonly property int columnStride: stage.horizontalPage ? 1 : stage.grid.columns
+    readonly property int columnPageSize: stage.horizontalPage ? stage.grid.columns : stage.grid.rows
+    readonly property int columnLastStart: Math.max(0, Math.ceil(stage.count / stage.columnStride) - stage.columnPageSize)
     readonly property bool columnCanScrollUp: stage.columnMode && stage.columnFirstRow > 0
     readonly property bool columnCanScrollDown: stage.columnMode && stage.columnFirstRow < stage.columnLastStart
     readonly property bool presentingVideo: {
@@ -59,7 +60,6 @@ Item {
     readonly property rect focusArea: fullscreen ? Qt.rect(0, 0, width, height)
         : sideStrip ? Qt.rect(0, 0, Math.max(0, width - sideStripWidth - gap), height)
         : fitted(width, height - (stripHeight > 0 ? stripHeight + gap : 0))
-    readonly property var grid: bestGrid()
 
     signal fullscreenToggled()
     signal pictureInPictureRequested(string key)
@@ -70,8 +70,10 @@ Item {
 
     objectName: fullscreen ? "fullscreenStage" : "callStage"
 
-    onColumnModeChanged: if (!stage.columnMode) stage.columnFirstRow = 0
-    onColumnLastStartChanged: stage.columnFirstRow = Math.min(stage.columnFirstRow, stage.columnLastStart)
+    onColumnModeChanged: snapToRow(0)
+    onHorizontalPageChanged: snapToRow(0)
+    onColumnStrideChanged: snapToRow(0)
+    onColumnLastStartChanged: snapToRow(Math.min(stage.columnFirstRow, stage.columnLastStart))
 
     HoverHandler { id: stageHover }
     App.VisibleTiles {
@@ -100,19 +102,58 @@ Item {
         id: columnViewport
         objectName: "callPopOutColumnViewport"
         anchors.centerIn: parent
-        width: stage.columnTileHeight * 16 / 9
-        height: stage.columnPageSize * stage.columnTileHeight + Math.max(0, stage.columnPageSize - 1) * stage.gap
+        width: stage.grid.columns * (stage.grid.width + stage.gap) - stage.gap
+        height: Math.max(0, stage.grid.rows * (stage.grid.width * 9 / 16 + stage.gap) - stage.gap)
         visible: stage.columnMode
         clip: true
 
+        MouseArea {
+            id: pageWheel
+            anchors.fill: parent
+            enabled: stage.columnLastStart > 0
+            acceptedButtons: Qt.NoButton
+            property real pending: 0
+            Timer { id: wheelPause; interval: 100 }
+            Timer { id: wheelIdle; interval: 160; onTriggered: pageWheel.pending = 0 }
+            onWheel: wheel => {
+                if (wheel.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) {
+                    wheel.accepted = false;
+                    return;
+                }
+                const pixels = wheel.pixelDelta.x !== 0 || wheel.pixelDelta.y !== 0;
+                const delta = pixels ? wheel.pixelDelta : wheel.angleDelta;
+                const amount = stage.horizontalPage && Math.abs(delta.x) > Math.abs(delta.y) ? delta.x : delta.y;
+                if (!amount)
+                    return;
+                if (pixels || Math.abs(amount) < 120) {
+                    if (wheelPause.running)
+                        return;
+                    wheelIdle.restart();
+                    if (pending * amount < 0)
+                        pending = 0;
+                    pending += amount;
+                    if (Math.abs(pending) < (pixels ? 40 : 120))
+                        return;
+                    wheelPause.restart();
+                }
+                pending = 0;
+                stage.scrollColumn(amount > 0 ? -1 : 1);
+            }
+        }
+
         Item {
             id: columnTrack
+            property real first: 0
             width: parent.width
-            y: -stage.columnFirstRow * stage.columnStep
+            x: stage.horizontalPage ? -first * (stage.grid.width + stage.gap) : 0
+            y: stage.horizontalPage ? 0 : -first * (stage.grid.width * 9 / 16 + stage.gap)
 
-            Behavior on y {
-                enabled: stage.columnMode
-                NumberAnimation { duration: Theme.animNormal; easing.type: Theme.easeStandard }
+            NumberAnimation {
+                id: scrollAnimation
+                target: columnTrack
+                property: "first"
+                duration: Theme.animNormal
+                easing.type: Theme.easeStandard
             }
         }
     }
@@ -126,10 +167,11 @@ Item {
             required property int index
             readonly property bool focused: index === stage.focusedRow
             readonly property rect slot: stage.slotOf(index)
-            readonly property real columnY: columnTrack.y + slot.y
             readonly property bool hidden: {
-                if (stage.columnMode)
-                    return columnY >= columnViewport.height || columnY + slot.height <= 0;
+                if (stage.columnMode) {
+                    const row = Math.floor(index / stage.columnStride);
+                    return row + 1 <= columnTrack.first || row >= columnTrack.first + stage.columnPageSize;
+                }
                 if (!stage.enlarged || focused)
                     return false;
                 if (!stage.stripShown)
@@ -221,25 +263,48 @@ Item {
         return Qt.rect((w - width) / 2, (h - height) / 2, width, height)
     }
 
+    function snapToRow(row: int) {
+        scrollAnimation.stop();
+        stage.columnFirstRow = row;
+        columnTrack.first = row;
+    }
+
     function scrollColumn(step: int) {
-        stage.columnFirstRow = Math.max(0, Math.min(stage.columnLastStart, stage.columnFirstRow + step));
+        const row = Math.max(0, Math.min(stage.columnLastStart, stage.columnFirstRow + step));
+        if (row === stage.columnFirstRow)
+            return;
+        stage.columnFirstRow = row;
+        scrollAnimation.to = row;
+        scrollAnimation.restart();
     }
 
     function bestGrid() {
-        let best = { columns: 1, width: 0 }
-        for (let columns = 1; columns <= stage.count; ++columns) {
-            const rows = Math.ceil(stage.count / columns)
-            const width = Math.min((stage.width - (columns - 1) * stage.gap) / columns,
-                (stage.height - (rows - 1) * stage.gap) / rows * 16 / 9)
-            if (width > best.width)
-                best = { columns: columns, width: width }
+        let maxColumns = stage.count;
+        let maxRows = stage.count;
+        if (stage.columnMode) {
+            const minHeight = Theme.dp(96);
+            maxColumns = stage.wrapPage || stage.horizontalPage
+                ? Math.max(1, Math.floor((stage.width + stage.gap) / (minHeight * 16 / 9 + stage.gap))) : 1;
+            maxRows = stage.horizontalPage ? 1
+                : Math.max(1, Math.floor((stage.height + stage.gap) / (minHeight + stage.gap)));
         }
-        return best
+        const visible = Math.min(stage.count, maxColumns * maxRows);
+        const minimum = Math.max(1, Math.ceil(visible / Math.max(1, maxRows)));
+        const best = { columns: minimum, rows: Math.ceil(visible / minimum), width: 0 };
+        for (let columns = minimum; columns <= Math.min(maxColumns, visible); ++columns) {
+            const rows = Math.ceil(visible / columns);
+            const width = Math.min((stage.width - (columns - 1) * stage.gap) / columns,
+                (stage.height - (rows - 1) * stage.gap) / rows * 16 / 9);
+            if (width > best.width) {
+                best.columns = columns;
+                best.rows = rows;
+                best.width = width;
+            }
+        }
+        return best;
     }
 
     function slotOf(index) {
-        if (stage.columnMode)
-            return Qt.rect(0, index * stage.columnStep, columnViewport.width, stage.columnTileHeight)
         if (!stage.enlarged)
             return gridSlot(index)
         if (index === stage.focusedRow)
@@ -249,13 +314,15 @@ Item {
 
     function gridSlot(index) {
         const columns = stage.grid.columns
-        const width = Math.max(0, stage.grid.width)
+        const width = stage.grid.width
         const height = width * 9 / 16
-        const rows = Math.ceil(stage.count / columns)
+        if (stage.horizontalPage)
+            return Qt.rect(index * (width + stage.gap), 0, width, height)
         const row = Math.floor(index / columns)
-        const inRow = row === rows - 1 ? stage.count - row * columns : columns
-        const left = (stage.width - inRow * width - (inRow - 1) * stage.gap) / 2
-        const top = (stage.height - rows * height - (rows - 1) * stage.gap) / 2
+        const inRow = Math.min(columns, stage.count - row * columns)
+        const available = stage.columnMode ? columnViewport.width : stage.width
+        const left = (available - inRow * width - (inRow - 1) * stage.gap) / 2
+        const top = stage.columnMode ? 0 : (stage.height - stage.grid.rows * (height + stage.gap) + stage.gap) / 2
         return Qt.rect(left + (index % columns) * (width + stage.gap), top + row * (height + stage.gap),
                        width, height)
     }

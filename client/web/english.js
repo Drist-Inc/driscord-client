@@ -1084,6 +1084,8 @@ export const translations = {
     "Не удалось открыть звонок в отдельном окне.": "Unable to open the call in a separate window.",
     "Прокрутить вверх": "Scroll up",
     "Прокрутить вниз": "Scroll down",
+    "Прокрутить влево": "Scroll left",
+    "Прокрутить вправо": "Scroll right",
     "Покинуть активность": "Leave activity",
     "Покинуть пространство": "Leave Space",
     "Вернуться к активности": "Return to activity",

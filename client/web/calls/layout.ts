@@ -1,6 +1,6 @@
 type CallLayoutRect = { x: number; y: number; width: number; height: number };
 type CallLayoutSlot = CallLayoutRect & {hidden: boolean};
-type CallLayoutColumn = CallLayoutRect & {trackOffset: number};
+type CallLayoutColumn = CallLayoutRect & {trackOffset: number; horizontal: boolean; columns: number};
 
 export type CallLayout = {
     slots: CallLayoutSlot[];
@@ -15,8 +15,8 @@ const GAP = 8;
 const DESKTOP_TOGGLE_SIZE = 32;
 const MOBILE_TOGGLE_SIZE = 44;
 
-// CallStage.qml. Grid, focus and column coordinates are relative to the stage.
-// Landscape strip items are relative to its separate scrolling viewport.
+// CallStage.qml. Detached tiles and the mobile side strip each use their
+// own scrolling viewport. Other coordinates are relative to the stage.
 export function callLayout(
     width: number,
     height: number,
@@ -26,14 +26,12 @@ export function callLayout(
     mobile: boolean,
     columnFirst: number | null,
     fullscreen = false,
+    previous?: CallLayoutColumn,
 ): CallLayout {
     const stageWidth = Math.max(0, width);
     const stageHeight = Math.max(0, height);
     const tileCount = Math.max(0, Math.floor(count));
     const toggleSize = mobile ? MOBILE_TOGGLE_SIZE : DESKTOP_TOGGLE_SIZE;
-    const emptyResult = (first = 0, last = 0): CallLayout => ({
-        slots: [], toggle: null, first, last, side: null, column: null,
-    });
 
     if (fullscreen) {
         const focused = Number.isInteger(focusIndex) && focusIndex >= 0 && focusIndex < tileCount;
@@ -46,35 +44,9 @@ export function callLayout(
         return result;
     }
 
-    if (columnFirst !== null) {
-        const pageSize = Math.min(tileCount, Math.max(1, Math.floor((stageHeight + GAP) / (96 + GAP))));
-        const last = Math.max(0, tileCount - pageSize);
-        const first = Math.max(0, Math.min(last, Math.floor(columnFirst)));
-        if (tileCount === 0) return emptyResult(first, last);
+    if (tileCount === 0) return {slots: [], toggle: null, first: 0, last: 0, side: null, column: null};
 
-        const tileHeight = Math.max(0, Math.min(stageWidth * 9 / 16,
-            (stageHeight - Math.max(0, pageSize - 1) * GAP) / Math.max(1, pageSize)));
-        const tileWidth = tileHeight * 16 / 9;
-        const viewportX = (stageWidth - tileWidth) / 2;
-        const viewportHeight = pageSize * tileHeight + Math.max(0, pageSize - 1) * GAP;
-        const viewportY = (stageHeight - viewportHeight) / 2;
-        const trackOffset = first * (tileHeight + GAP);
-        const slots = Array.from({ length: tileCount }, (_, index) => {
-            const y = index * (tileHeight + GAP);
-            const visibleY = y - trackOffset;
-            return {
-                x: 0,
-                y,
-                width: tileWidth,
-                height: tileHeight,
-                hidden: visibleY >= viewportHeight || visibleY + tileHeight <= 0,
-            };
-        });
-        return { slots, toggle: null, first, last, side: null,
-            column: {x: viewportX, y: viewportY, width: tileWidth, height: viewportHeight, trackOffset} };
-    }
-
-    if (tileCount === 0) return emptyResult();
+    if (columnFirst !== null) return detachedLayout(stageWidth, stageHeight, tileCount, columnFirst, previous);
 
     const focused = Number.isInteger(focusIndex) && focusIndex >= 0 && focusIndex < tileCount
         ? focusIndex : -1;
@@ -165,6 +137,50 @@ export function callLayout(
     return { slots, toggle, first: 0, last: 0, side, column: null };
 }
 
+function detachedLayout(width: number, height: number, count: number, requestedFirst: number,
+                        previous?: CallLayoutColumn): CallLayout {
+    // Use a grid once the stage can fit four 256 x 144 tiles.
+    const grid = width >= 2 * 256 + GAP && height >= 2 * 144 + GAP;
+    const horizontal = !grid && width * 9 > height * 16;
+    const maxColumns = grid || horizontal ? Math.max(1, Math.floor((width + GAP) / (96 * 16 / 9 + GAP))) : 1;
+    const maxRows = horizontal ? 1 : Math.max(1, Math.floor((height + GAP) / (96 + GAP)));
+    const visible = Math.min(count, maxColumns * maxRows);
+    // Start at the fewest columns that fit. On overflow only the full grid fits.
+    let columns = Math.ceil(visible / maxRows);
+    let tileWidth = 0;
+    for (let c = columns; c <= Math.min(maxColumns, visible); ++c) {
+        const rows = Math.ceil(visible / c);
+        const candidate = Math.min((width + GAP) / c - GAP, ((height + GAP) / rows - GAP) * 16 / 9);
+        if (candidate > tileWidth) {
+            columns = c;
+            tileWidth = candidate;
+        }
+    }
+    const rows = Math.ceil(visible / columns);
+    const tileHeight = tileWidth * 9 / 16;
+    const stepX = tileWidth + GAP;
+    const stepY = tileHeight + GAP;
+    const viewportWidth = columns * stepX - GAP;
+    const viewportHeight = rows * stepY - GAP;
+    const last = horizontal ? count - columns : Math.ceil(count / columns) - rows;
+    const reset = previous && (previous.horizontal !== horizontal || (!horizontal && previous.columns !== columns));
+    const first = reset ? 0 : Math.max(0, Math.min(last, Math.floor(requestedFirst)));
+    const slots = Array.from({length: count}, (_, index) => {
+        const row = horizontal ? 0 : Math.floor(index / columns);
+        const inRow = Math.min(columns, count - row * columns);
+        const x = horizontal ? index : index % columns + (columns - inRow) / 2;
+        const position = horizontal ? index : row;
+        return {
+            x: x * stepX, y: row * stepY, width: tileWidth, height: tileHeight,
+            hidden: tileWidth === 0 || position < first || position >= first + (horizontal ? columns : rows),
+        };
+    });
+    return {slots, toggle: null, first, last, side: null,
+        column: {x: (width - viewportWidth) / 2, y: (height - viewportHeight) / 2,
+            width: viewportWidth, height: viewportHeight, trackOffset: first * (horizontal ? stepX : stepY),
+            horizontal, columns}};
+}
+
 function fitted(width: number, height: number): CallLayoutRect {
     const fittedWidth = Math.max(0, Math.min(width, height * 16 / 9));
     const fittedHeight = fittedWidth * 9 / 16;
@@ -176,12 +192,36 @@ function fitted(width: number, height: number): CallLayoutRect {
     };
 }
 
+// A touchpad sends many small pixel deltas for a single swipe.
+export function detachedWheel() {
+    let pending = 0, lastEvent = -Infinity, lastStep = -Infinity;
+    return (event: WheelEvent, horizontal: boolean) => {
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey) return 0;
+        const delta = horizontal && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (!delta) return 0;
+        event.preventDefault();
+        if (event.deltaMode !== 0) {
+            pending = 0;
+            return Math.sign(delta);
+        }
+        const now = event.timeStamp;
+        if (now - lastEvent > 160 || pending * delta < 0) pending = 0;
+        lastEvent = now;
+        if (now - lastStep < 100) return 0;
+        pending += delta;
+        if (Math.abs(pending) < 40) return 0;
+        pending = 0;
+        lastStep = now;
+        return Math.sign(delta);
+    };
+}
+
 // In the detached window all tiles move as one clipped track. Keep outgoing
 // video subscribed until the track settles, including a mid-scroll reversal.
 export function columnMotion(stage: HTMLElement, refresh: () => void) {
     const viewport = stage.querySelector<HTMLElement>(".call-column-viewport")!;
     const track = stage.querySelector<HTMLElement>(".call-column-track")!;
-    let target: number | undefined;
+    let target: CallLayoutColumn | undefined;
     let from = 0;
     let transition: Animation | undefined;
     function settled(animation: Animation) {
@@ -202,21 +242,33 @@ export function columnMotion(stage: HTMLElement, refresh: () => void) {
             left: column.x + "px", top: column.y + "px", width: column.width + "px", height: column.height + "px",
         });
         track.style.width = column.width + "px";
-        if (target === column.trackOffset) return;
+        const horizontal = column.horizontal;
+        const resized = target && (target.horizontal !== horizontal || target.columns !== column.columns ||
+            target.width !== column.width || target.height !== column.height || target.x !== column.x || target.y !== column.y);
+        if (!resized && target?.trackOffset === column.trackOffset) return;
         const view = stage.ownerDocument.defaultView!;
         const transform = view.getComputedStyle(track).transform;
-        from = transform === "none" ? 0 : -new view.DOMMatrixReadOnly(transform).m42;
-        target = column.trackOffset;
-        track.style.transform = "translateY(" + -target + "px)";
+        from = transform === "none" ? 0 : -new view.DOMMatrixReadOnly(transform)[horizontal ? "m41" : "m42"];
+        target = column;
+        track.style.transform = (horizontal ? "translateX(" : "translateY(") + -column.trackOffset + "px)";
         const motion = track.getAnimations().find(animation =>
             "transitionProperty" in animation && animation.transitionProperty === "transform");
+        if (resized) {
+            // Only page changes animate. Snap to the new slots when resizing, even mid-scroll.
+            transition = undefined;
+            motion?.cancel();
+            return;
+        }
         transition = motion;
         if (motion) motion.finished.then(() => settled(motion), () => settled(motion));
     }
     function hidden(slot: CallLayoutSlot, column: CallLayoutColumn | null) {
         if (!column || !transition) return slot.hidden;
-        return slot.y + slot.height <= Math.min(from, column.trackOffset) ||
-            slot.y >= Math.max(from, column.trackOffset) + column.height;
+        const start = column.horizontal ? slot.x : slot.y;
+        const size = column.horizontal ? slot.width : slot.height;
+        const length = column.horizontal ? column.width : column.height;
+        return start + size <= Math.min(from, column.trackOffset) ||
+            start >= Math.max(from, column.trackOffset) + length;
     }
-    return { position, hidden };
+    return { position, hidden, get current() { return target; } };
 }

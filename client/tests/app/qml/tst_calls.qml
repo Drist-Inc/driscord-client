@@ -4672,7 +4672,10 @@ UiTestCase {
             tryVerify(() => activeRows() === "0,1,2,3");
 
             Theme.uiScale = 1;
+            // The 150% minimum width can leave a 510 px window, which would switch to a row.
+            popOut.width = Theme.dp(480);
             popOut.height = shortHeight;
+            tryCompare(stage, "horizontalPage", false);
             tryCompare(stage, "columnPageSize", 2);
             stage.scrollColumn(6);
             tryVerify(() => activeRows() === "6,7");
@@ -4681,6 +4684,81 @@ UiTestCase {
             tryCompare(stage, "columnPageSize", 7);
             tryCompare(stage, "columnFirstRow", 1);
             tryVerify(() => activeRows() === "1,2,3,4,5,6,7");
+        } finally {
+            Theme.uiScale = previousScale;
+            if (popOut.visible)
+                popOut.close();
+            testCase.Window.window.showNormal();
+            panel.destroy();
+        }
+    }
+
+    function test_callPopOutReflowsRowGridAndColumn() {
+        if (!Platform.supportsSeparateWindows)
+            skip("Call pop-out requires native desktop windows");
+
+        connectedCall(Array.from({ length: 6 }, (_, index) => ({
+            key: "p" + index, label: "Participant " + index
+        })));
+        const panel = callPanel();
+        const stage = child(panel, "callStage");
+        const grid = child(stage, "tileGrid");
+        const popOut = child(panel, "callPopOutWindow");
+        const viewport = child(stage, "callPopOutColumnViewport");
+        const position = index => grid.itemAt(index).mapToItem(viewport, 0, 0);
+        const active = () => Array.from({ length: grid.count }, (_, i) => i)
+            .filter(i => grid.itemAt(i)?.active).join(",");
+        const previousScale = Theme.uiScale;
+        try {
+            Theme.uiScale = 1;
+            popOut.width = 1320;
+            popOut.height = 210;
+            mouseClick(child(panel, "callPopOutButton"));
+            tryCompare(popOut, "visible", true);
+            tryCompare(stage, "count", 7);
+            tryVerify(() => active() === "0,1,2,3,4,5,6");
+            verify(stage.horizontalPage);
+            for (let i = 1; i < grid.count; ++i) {
+                fuzzyCompare(position(i).y, 0, 1);
+                fuzzyCompare(position(i).x - position(i - 1).x, grid.itemAt(i).width + stage.gap, 1);
+            }
+
+            popOut.width = 808;
+            tryVerify(() => active() === "0,1,2,3");
+            const previous = child(popOut.contentItem, "callPopOutScrollUp");
+            const next = child(popOut.contentItem, "callPopOutScrollDown");
+            compare(previous.label, "Scroll left");
+            compare(next.label, "Scroll right");
+            verify(previous.x < next.x);
+            mouseClick(next);
+            tryVerify(() => active() === "1,2,3,4");
+            fuzzyCompare(position(1).x, 0, 1);
+
+            // Drag diagonally across the threshold for two 256 x 144 tiles per axis.
+            popOut.width = 536;
+            popOut.height = 312;
+            tryCompare(stage, "columnFirstRow", 0);
+            tryVerify(() => active() === "0,1,2,3");
+            compare(next.label, "Scroll down");
+            fuzzyCompare(position(1).x, 264, 1);
+            fuzzyCompare(position(2).y, 152, 1);
+            mouseWheel(grid.itemAt(0), 40, 80, 0, -120);
+            tryVerify(() => active() === "2,3,4,5");
+            mouseClick(next);
+            tryVerify(() => active() === "4,5,6");
+            fuzzyCompare(position(6).x, 132, 1);
+            fuzzyCompare(position(6).y, 152, 1);
+            verify(!next.enabled);
+
+            popOut.width = 808;
+            tryVerify(() => active() === "0,1,2,3,4,5,6");
+            tryCompare(stage, "columnFirstRow", 0);
+            verify(!next.visible);
+            popOut.width = 344;
+            popOut.height = 664;
+            tryVerify(() => active() === "0,1,2,3,4,5");
+            fuzzyCompare(position(0).x, position(5).x, 1);
+            verify(position(5).y > position(0).y);
         } finally {
             Theme.uiScale = previousScale;
             if (popOut.visible)

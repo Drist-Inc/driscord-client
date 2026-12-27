@@ -3342,12 +3342,22 @@
         <translation>Скрыть чат</translation>
     </message>
     <message>
-        <location filename="../qml/calls/ContentPanel.qml" line="820"/>
+        <location filename="../qml/calls/ContentPanel.qml" line="874"/>
+        <source>Scroll left</source>
+        <translation>Прокрутить влево</translation>
+    </message>
+    <message>
+        <location filename="../qml/calls/ContentPanel.qml" line="874"/>
+        <source>Scroll right</source>
+        <translation>Прокрутить вправо</translation>
+    </message>
+    <message>
+        <location filename="../qml/calls/ContentPanel.qml" line="875"/>
         <source>Scroll up</source>
         <translation>Прокрутить вверх</translation>
     </message>
     <message>
-        <location filename="../qml/calls/ContentPanel.qml" line="821"/>
+        <location filename="../qml/calls/ContentPanel.qml" line="875"/>
         <source>Scroll down</source>
         <translation>Прокрутить вниз</translation>
     </message>
