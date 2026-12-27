@@ -179,6 +179,8 @@ if(NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN)
         target_link_libraries(driscord_codec_probe PRIVATE
             mfplat mfuuid strmiids d3d11 dxgi ole32)
     elseif(APPLE)
+        # Strip local and debug symbols before the linker signs the arm64 executable.
+        target_link_options(driscord_codec_probe PRIVATE "$<$<CONFIG:Release>:LINKER:-S,-x>")
         target_link_libraries(driscord_codec_probe PRIVATE
             "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation"
             "-framework Metal")
