@@ -29,6 +29,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <algorithm>
 #include <limits>
@@ -110,6 +111,16 @@ namespace {
             }
             return h.respond(request);
         });
+    }
+
+    void verifyListenerRetryStopped(ActivitySession* activities) {
+        // The listener retry is the session's only direct timer. An unchanged POST count alone can pass too early.
+        QCoreApplication::processEvents();
+        QVERIFY(!activities->pending());
+        const auto timers = activities->findChildren<QTimer*>(Qt::FindDirectChildrenOnly);
+        QCOMPARE(timers.size(), 1);
+        QVERIFY(timers.first()->isSingleShot());
+        QVERIFY(!timers.first()->isActive());
     }
 
     handlers::ActivityUpdateFrame audioActivity(std::string id = "activity-one") {
@@ -1191,7 +1202,7 @@ private slots:
         QVERIFY(!activities->pending());
         QVERIFY(!activities->error().isEmpty());
         QCOMPARE(h.notices.text(), activities->error());
-        QTest::qWait(900);
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 3);
         QCOMPARE(failed.size(), 1);
     }
@@ -1266,7 +1277,7 @@ private slots:
         } else {
             QTRY_COMPARE(failed.size(), 1);
             QVERIFY(!activities->joined());
-            QTest::qWait(900);
+            verifyListenerRetryStopped(activities);
             QCOMPARE(posts, 3);
             QCOMPARE(failed.size(), 1);
         }
@@ -1308,7 +1319,9 @@ private slots:
             QTRY_VERIFY(!activities->pending());
         QCOMPARE(failed.size(), 0);
         activities->setVideoSurfaceRequested(false);
-        QTest::qWait(900);
+        if (mutedPending)
+            QTest::qWait(900); // Cover the delayed HTTP failure and a possible retry after cancellation.
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 1);
         QVERIFY(!activities->pending());
         QVERIFY(!activities->joined());
@@ -1405,7 +1418,7 @@ private slots:
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(posts, 2);
         QCOMPARE(h.notices.text(), activities->error());
-        QTest::qWait(900);
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 2);
         QCOMPARE(failed.size(), 1);
     }
@@ -1423,6 +1436,9 @@ private slots:
         QVERIFY(call);
         h.calls.simulateConnected(call->id());
         QTRY_COMPARE(posts, 1);
+        auto* retry = activities->findChild<QTimer*>(Qt::FindDirectChildrenOnly);
+        QVERIFY(retry);
+        QTRY_VERIFY(retry->isActive());
         QVERIFY(!activities->joined());
 
         activities->setAudioMuted(true);
@@ -1431,7 +1447,7 @@ private slots:
         QVERIFY(audio_settings_store::activityMuted(handlers::ServerId{1},
                                                     handlers::ChannelId{10},
                                                     QStringLiteral("board")));
-        QTest::qWait(900);
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 1);
         QVERIFY(!activities->joined());
     }
@@ -1449,6 +1465,9 @@ private slots:
         QVERIFY(call);
         h.calls.simulateConnected(call->id());
         QTRY_COMPARE(posts, 1);
+        auto* retry = activities->findChild<QTimer*>(Qt::FindDirectChildrenOnly);
+        QVERIFY(retry);
+        QTRY_VERIFY(retry->isActive());
         QVERIFY(!activities->joined());
 
         h.activityLaunch.activity_id = "activity-two";
@@ -1457,7 +1476,7 @@ private slots:
         QVERIFY(QTest::qWaitFor([&h] { return h.activitySocket.isOpen(); }));
         h.activitySocket.frame(snapshot().replace("activity-one", "activity-two").toStdString());
         QTRY_VERIFY(activities->connected());
-        QTest::qWait(900);
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 2);
         QCOMPARE(activities->activityId(), QStringLiteral("activity-two"));
     }
@@ -1491,7 +1510,7 @@ private slots:
                                       QString::fromLatin1(QByteArrayLiteral("board").toHex()) +
                                       QStringLiteral("/muted")));
         activities->browserFailed();
-        QTest::qWait(900);
+        verifyListenerRetryStopped(activities);
         QCOMPARE(posts, 3);
         QVERIFY(!activities->audioMuted());
     }

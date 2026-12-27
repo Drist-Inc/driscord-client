@@ -50,7 +50,7 @@ class BenchmarkMetrics(unittest.TestCase):
     def test_bench_defaults_apply_only_to_absent_fields(self):
         row = "BENCH|storage|load|wall_us=11.2"
         self.assertEqual(bench.parse_output("storage", row), [
-            dict(suite="storage", name="load", wall_us=11.2, p95_us=11.2, cpu_us=0, allocs=0, bytes=0),
+            dict(suite="storage", name="load", wall_us=11.2, p95_us=11.2, cpu_us=0, allocs=None, bytes=None),
         ])
         for field in ("p95_us=NaN", "cpu_us=broken", "bytes=inf", "allocs=", "min_us=-inf", "max_us"):
             with self.subTest(field=field):
@@ -58,17 +58,88 @@ class BenchmarkMetrics(unittest.TestCase):
 
     def test_startup_requires_finite_total_even_with_valid_stages(self):
         row = "STARTUP_BENCH|stage=frame_swapped|app_ctor_ms=4.5"
-        for suffix in ("", "|total_ms=invalid", "|total_ms=NaN", "|total_ms=inf"):
+        for suffix in ("", "|total_ms=invalid", "|total_ms=NaN", "|total_ms=inf", "|total_ms=-1", "|total_ms=1e308"):
             with self.subTest(suffix=suffix):
                 self.assertEqual(bench.parse_output("startup", row + suffix), [])
+
+    def test_bad_optional_startup_values_reject_the_whole_line(self):
+        row = "STARTUP_BENCH|stage=frame_swapped|total_ms=10"
+        for field in ("qml_load_ms=-0.1", "rss_kb=-1", "qml_load_ms=1e308", "rss_kb=1e308"):
+            with self.subTest(field=field):
+                self.assertEqual(bench.parse_output("startup", f"{row}|{field}"), [])
+
+    def test_negative_and_overflowing_measurements_are_skipped(self):
+        huge = "9" * 400
+        for value in ("-0.01", huge):
+            with self.subTest(value=value):
+                rows = bench.parse_output("test", f"""
+                    BENCH|a|x|wall_us={value}
+                    BENCH|a|x|wall_us=1|allocs={value}
+                    BENCH|a|x|wall_us=1|bytes={value}
+                    sample | wall=1 us | cpu=5 us | min=2 max=9 | allocs=0 | bytes={value}
+                    sample | rmed=1 us/f | fp50=1 fp95={value} us | budget=1%
+                    BENCH|a|valid|wall_us=0
+                """)
+                self.assertEqual([row["name"] for row in rows], ["valid"])
 
     def test_aggregate_runs(self):
         runs = [bench.parse_output("test", f"BENCH|a|x|wall_us={wall}\nBENCH|b|x|wall_us=0")
                 for wall in (30, 10, 20)]
         first, zero = bench.aggregate_runs(runs)
         self.assertEqual(first, dict(suite="a", name="x", runs=3, median_us=20, min_us=10, max_us=30,
-                                     spread_pct=100, p95_us=20, cpu_us=0, allocs=0, bytes=0, raw_wall_us=[10, 20, 30]))
+                                     spread_pct=100, p95_us=20, cpu_us=0, allocs=None, bytes=None, raw_wall_us=[10, 20, 30]))
         self.assertEqual(zero["spread_pct"], 0)
+
+    def test_partial_allocation_samples_stay_unknown_but_measured_zero_is_valid(self):
+        row = "BENCH|a|x|wall_us=1"
+        complete = bench.parse_output("a", row + "|allocs=0|bytes=0")
+        for field, missing in (("allocs", "bytes"), ("bytes", "allocs")):
+            with self.subTest(field=field):
+                partial = bench.parse_output("a", row + f"|{field}=0")
+                metric, = bench.aggregate_runs([complete, partial])
+                self.assertEqual(metric[field], 0)
+                self.assertIsNone(metric[missing])
+
+    def test_duplicate_rows_in_same_run_are_rejected(self):
+        row = "BENCH|a|x|wall_us=1|allocs=0|bytes=0"
+        duplicated = bench.parse_output("a", f"{row}\n{row}")
+        with self.assertRaisesRegex(ValueError, "duplicate metric a.x"):
+            bench.aggregate_runs([duplicated])
+
+    def test_compare_benchmarks_formats_null_allocs_as_na(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_file = root / "base.json"
+            curr_file = root / "curr.json"
+            base_file.write_text(
+                json.dumps({"hardware": {}, "metrics": [{"suite": "s", "name": "m", "median_us": 100.0, "allocs": 10.0}]}),
+                encoding="utf-8",
+            )
+            curr_file.write_text(
+                json.dumps({"hardware": {}, "metrics": [{"suite": "s", "name": "m", "median_us": 80.0, "allocs": None}]}),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parents[1] / "compare_benchmarks.py"), str(base_file), str(curr_file)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("10->N/A", proc.stdout)
+
+    def test_non_finite_aggregates_are_rejected(self):
+        row, = bench.parse_output("a", "BENCH|a|x|wall_us=1|allocs=0|bytes=0")
+        for field in ("wall_us", "p95_us", "cpu_us", "allocs", "bytes"):
+            sample = dict(row, **{field: 1e308})
+            expected = "median_us" if field == "wall_us" else field
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, expected):
+                bench.aggregate_runs([[sample], [sample]])
+        with self.assertRaisesRegex(ValueError, "spread_pct"):
+            bench.aggregate_runs([[row], [row], [dict(row, wall_us=1e308)]])
+        for value, field in ((float("-inf"), "min_us"), (float("inf"), "max_us")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                bench.aggregate_runs([[row], [row], [dict(row, wall_us=value)]])
 
 
 class BenchmarkRunner(unittest.TestCase):
@@ -89,7 +160,22 @@ class BenchmarkRunner(unittest.TestCase):
                 patch.object(subprocess, "check_output", return_value="revision"), \
                 patch.object(subprocess, "run", side_effect=run):
             status = bench.main()
-        return status, json.loads(report.read_text(encoding="utf-8"))
+        return status, json.loads(report.read_text(encoding="utf-8")) if report.exists() else None
+
+    def test_non_positive_runs_rejected_before_benchmarks(self):
+        for runs in ("0", "-1"):
+            with self.subTest(runs=runs), self.assertRaises(SystemExit) as exc:
+                self.run_suite(None, "--runs", runs)
+            self.assertEqual(exc.exception.code, 2)
+        self.assertFalse((self.root / "report.json").exists())
+
+    def test_invalid_aggregates_and_non_standard_json_are_never_written(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, f"BENCH|{Path(cmd[0]).name}|load|wall_us=1e308")
+
+        self.assertEqual(self.run_suite(run, "--runs", "2"), (1, None))
+        with patch.object(bench, "aggregate_runs", return_value=[{"median_us": float("nan")}]):
+            self.assertEqual(self.run_suite(run), (1, None))
 
     def test_timeouts_preserve_partial_output_and_other_results(self):
         def run(cmd, *, timeout, **kwargs):
@@ -105,15 +191,19 @@ class BenchmarkRunner(unittest.TestCase):
             "startup probe failed (rc=124): partial output\ntimed out after 30s",
         ])
         self.assertEqual(len(result["metrics"]), 5)
+        for metric in result["metrics"]:
+            self.assertIsNone(metric["allocs"])
+            self.assertIsNone(metric["bytes"])
 
     def test_missing_and_failed_binaries(self):
         missing = self.root / "benchmark_video_app"
         missing.unlink()
 
         def run(cmd, **kwargs):
-            if Path(cmd[0]).name == "benchmark_storage":
+            binary = Path(cmd[0]).name
+            if binary == "benchmark_storage":
                 return subprocess.CompletedProcess(cmd, 3, "bad input")
-            return subprocess.CompletedProcess(cmd, 0, "BENCH|video|capture|wall_us=12")
+            return subprocess.CompletedProcess(cmd, 0, f"BENCH|{binary}|capture|wall_us=12")
 
         status, result = self.run_suite(run, "--skip-startup")
         self.assertEqual(status, 1)

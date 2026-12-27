@@ -58,7 +58,10 @@ def main() -> int:
         elif pct >= args.threshold:
             tag = " SLOWER"
             regressions += 1
-        alloc_str = f"{bm['allocs']:.0f}->{cm['allocs']:.0f}"
+        def fmt_alloc(value: float | None) -> str:
+            return "N/A" if value is None else f"{value:.0f}"
+
+        alloc_str = f"{fmt_alloc(bm.get('allocs'))}->{fmt_alloc(cm.get('allocs'))}"
         label = f"{key[0]}.{key[1]}"
         print(f"{label:<58} | {fmt_time(bu):>11} | {fmt_time(cu):>11} | {pct:+8.1f}% | {alloc_str:>15}{tag}")
 

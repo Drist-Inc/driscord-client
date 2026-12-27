@@ -1,0 +1,9 @@
+{
+  "storage.encrypted_cache.read_50_hits_in_500": {"max_allocs": 3510, "max_bytes": 3932100},
+  "storage.encrypted_cache.write_25_in_500": {"max_allocs": 2048, "max_bytes": 1034124},
+  "client_data.roster.directory_members_refresh_1000": {"max_allocs": 31558, "max_bytes": 3674303},
+  "client_data.timeline.incremental_1msg_in_300": {"max_allocs": 410, "max_bytes": 151577},
+  "video_core.HybridRtp.decode_delta_ui 1080p60": {"max_allocs": 6.5, "max_bytes": 1082},
+  "video_core.HybridRtp.decode_delta_ui 1440p60": {"max_allocs": 6.5, "max_bytes": 1830},
+  "video_app.CameraEffects.e2e Blur NV12 720p": {"max_allocs": 7.8, "max_bytes": 728}
+}

@@ -183,33 +183,47 @@ private slots:
             QVERIFY2(times.first() < 48, "500ms request extended active 33ms watchdog bound");
             pump.stop();
         }
+    }
 
-        // 5. Watchdog wakeup before a future explicit deadline must preserve that explicit deadline.
-        {
-            int calls = 0;
-            QDeadlineTimer due;
-            bool watchdogBeforeDeadline = false;
-            QDeadlineTimer nextWake;
-            CefActivityPump pump([&] {
-                if (++calls == 2) {
-                    watchdogBeforeDeadline = !due.hasExpired();
-                    // Keep the next watchdog well beyond the pending request.
+    void watchdogPreservesFutureExplicitDeadline_data() {
+        QTest::addColumn<bool>("alreadyQuiescent");
+        QTest::newRow("active-to-quiescent") << false;
+        QTest::newRow("already-quiescent") << true;
+    }
+
+    void watchdogPreservesFutureExplicitDeadline() {
+        QFETCH(bool, alreadyQuiescent);
+        int calls = 0;
+        QDeadlineTimer watchdog;
+        QDeadlineTimer nextWake;
+        CefActivityPump pump([&] {
+            if (++calls == 2) {
+                watchdog = QDeadlineTimer::current(Qt::PreciseTimer);
+                if (!alreadyQuiescent)
                     pump.setQuiescent(true);
-                } else if (calls == 3) {
-                    nextWake = QDeadlineTimer::current(Qt::PreciseTimer);
-                }
-            });
-            pump.start();
-            QCoreApplication::processEvents();
-            QCOMPARE(calls, 1);
-            due = CefActivityPump::deadline(400);
-            pump.schedule(due);
-            QTRY_VERIFY(calls >= 3);
-            QVERIFY2(watchdogBeforeDeadline, "Active watchdog failed to precede the explicit request");
-            QVERIFY(nextWake >= due);
-            QVERIFY2(nextWake < due + 500, "Watchdog discarded the explicit request");
-            pump.stop();
-        }
+            } else if (calls == 3) {
+                nextWake = QDeadlineTimer::current(Qt::PreciseTimer);
+            }
+        });
+        const auto start = QDeadlineTimer::current(Qt::PreciseTimer);
+        pump.start();
+        QCoreApplication::processEvents();
+        QCOMPARE(calls, 1);
+        if (alreadyQuiescent)
+            pump.setQuiescent(true);
+
+        // The delay helper clamps at one second. Pass an absolute deadline between the two quiescent ticks.
+        const auto due = alreadyQuiescent
+                             ? QDeadlineTimer(CefActivityPump::kQuiescentFallbackMs + 400, Qt::PreciseTimer)
+                             : CefActivityPump::deadline(400);
+        pump.schedule(due);
+        QTRY_VERIFY(calls >= 3);
+        QVERIFY2(watchdog < due, "Watchdog failed to precede the explicit request");
+        if (alreadyQuiescent)
+            QVERIFY2(watchdog >= start + 900, "Quiescent pump still used the active watchdog");
+        QVERIFY(nextWake >= due);
+        QVERIFY2(nextWake < due + 500 && nextWake < watchdog + 900, "Watchdog discarded the explicit request");
+        pump.stop();
     }
 
     void linuxGpuBackend_data() {

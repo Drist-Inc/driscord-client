@@ -112,7 +112,7 @@ namespace {
 class TestAvatarImages : public QObject {
     Q_OBJECT
 private slots:
-    void originalImageResponsesRecoverAfterTemporaryServerFailure() {
+    void temporaryFailuresRecoverOrExhaustRetriesWithoutCachingErrors() {
         MemoryNetwork network;
         const auto original = png(Qt::red);
         network.bodies = {{}, {}, {}, {}, original};
@@ -132,7 +132,16 @@ private slots:
         QSignalSpy selfFinished(self.get(), &QQuickImageResponse::finished);
         QSignalSpy popupFinished(popup.get(), &QQuickImageResponse::finished);
         QSignalSpy settingsFinished(settings.get(), &QQuickImageResponse::finished);
-        QTRY_COMPARE_WITH_TIMEOUT(selfFinished.count(), 1, 10000);
+
+        // Overlap the two full backoff sequences with independent networks and caches.
+        MemoryNetwork failingNetwork;
+        failingNetwork.statuses.fill(503, 5);
+        failingNetwork.errors.fill(QNetworkReply::ServiceUnavailableError, 5);
+        AvatarImages failingImages(nullptr, &failingNetwork);
+        std::optional<QByteArray> failed;
+        failingImages.requestBytes(url, &failingImages, [&](QByteArray bytes) { failed = std::move(bytes); });
+
+        QTRY_VERIFY_WITH_TIMEOUT(selfFinished.count() == 1 && failed.has_value(), 10000);
         QTRY_COMPARE(popupFinished.count(), 1);
         QTRY_COMPARE(settingsFinished.count(), 1);
         QVERIFY2(self->errorString().isEmpty(), qPrintable(self->errorString()));
@@ -148,6 +157,16 @@ private slots:
         QTRY_COMPARE(memberFinished.count(), 1);
         QVERIFY(member->errorString().isEmpty());
         QCOMPARE(network.requests.size(), 5);
+
+        QVERIFY(failed->isEmpty());
+        QCOMPARE(failingNetwork.requests.size(), 5);
+        const auto blue = png(Qt::blue);
+        failingNetwork.bodies.append(blue);
+        std::optional<QByteArray> recovered;
+        failingImages.requestBytes(url, &failingImages, [&](QByteArray bytes) { recovered = std::move(bytes); });
+        QTRY_VERIFY(recovered.has_value());
+        QCOMPARE(*recovered, blue);
+        QCOMPARE(failingNetwork.requests.size(), 6);
     }
 
     void backgroundBudgetEvictsLargeEntriesAndRestoresWithoutResettingTheAccount() {
@@ -176,31 +195,6 @@ private slots:
         QTRY_COMPARE(received, 3);
         QCOMPARE(images.cachedBytes(), large.size());
         QCOMPARE(images.epoch(), epoch);
-    }
-
-    void temporaryFailuresAreBoundedAndDoNotCacheErrors() {
-        MemoryNetwork network;
-        network.statuses = {503, 503, 503, 503, 503};
-        network.errors = {QNetworkReply::ServiceUnavailableError,
-                          QNetworkReply::ServiceUnavailableError,
-                          QNetworkReply::ServiceUnavailableError,
-                          QNetworkReply::ServiceUnavailableError,
-                          QNetworkReply::ServiceUnavailableError};
-        AvatarImages images(nullptr, &network);
-        const auto url = QStringLiteral("https://example.test/avatar.png");
-        std::optional<QByteArray> failed;
-        images.requestBytes(url, this, [&](QByteArray bytes) { failed = std::move(bytes); });
-        QTRY_VERIFY_WITH_TIMEOUT(failed.has_value(), 10000);
-        QVERIFY(failed->isEmpty());
-        QCOMPARE(network.requests.size(), 5);
-
-        const auto original = png(Qt::blue);
-        network.bodies.append(original);
-        std::optional<QByteArray> recovered;
-        images.requestBytes(url, this, [&](QByteArray bytes) { recovered = std::move(bytes); });
-        QTRY_VERIFY(recovered.has_value());
-        QCOMPARE(*recovered, original);
-        QCOMPARE(network.requests.size(), 6);
     }
 
     void permanentAndCancelledFailuresFinishWithoutRetry_data() {

@@ -25,6 +25,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -132,7 +133,7 @@ def parse_kv(s: str) -> dict[str, Any]:
             value = float(v)
         except ValueError:
             return {}
-        if not math.isfinite(value):
+        if value < 0 or not math.isfinite(value):
             return {}
         out[k] = value
     return out
@@ -156,36 +157,25 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
                     "wall_us": kv["wall_us"],
                     "p95_us": kv.get("p95_us", kv["wall_us"]),
                     "cpu_us": kv.get("cpu_us", 0.0),
-                    "allocs": kv.get("allocs", 0.0),
-                    "bytes": kv.get("bytes", 0.0),
+                    "allocs": kv.get("allocs"),
+                    "bytes": kv.get("bytes"),
                 }
             )
             continue
-        m = PIPE_ROW_RE.match(line)
+        m = PIPE_ROW_RE.match(line) or AUDIO_ROW_RE.match(line)
         if m:
+            values = {k: float(v) for k, v in m.groupdict().items() if k != "name"}
+            if not all(map(math.isfinite, values.values())):
+                continue
             rows.append(
                 {
                     "suite": suite_hint,
                     "name": m.group("name").strip(),
-                    "wall_us": float(m.group("wall")),
-                    "p95_us": 0.0,
-                    "cpu_us": float(m.group("cpu")),
-                    "allocs": float(m.group("allocs")),
-                    "bytes": float(m.group("bytes")),
-                }
-            )
-            continue
-        m = AUDIO_ROW_RE.match(line)
-        if m:
-            rows.append(
-                {
-                    "suite": suite_hint,
-                    "name": m.group("name").strip(),
-                    "wall_us": float(m.group("wall")),
-                    "p95_us": float(m.group("p95")),
-                    "cpu_us": 0.0,
-                    "allocs": 0.0,
-                    "bytes": 0.0,
+                    "wall_us": values["wall"],
+                    "p95_us": values.get("p95", 0.0),
+                    "cpu_us": values.get("cpu", 0.0),
+                    "allocs": values.get("allocs", 0.0),
+                    "bytes": values.get("bytes", 0.0),
                 }
             )
             continue
@@ -194,19 +184,23 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
             kv = parse_kv(m.group(1))
             if kv.get("stage") != "frame_swapped" or "total_ms" not in kv:
                 continue
-            for field in ("prepare_graphics_ms", "app_ctor_ms", "qml_load_ms", "first_frame_ms", "total_ms"):
-                if field in kv:
-                    rows.append(
-                        {
-                            "suite": "startup",
-                            "name": field,
-                            "wall_us": float(kv[field]) * 1000.0,
-                            "p95_us": float(kv[field]) * 1000.0,
-                            "cpu_us": 0.0,
-                            "allocs": 0.0,
-                            "bytes": float(kv.get("rss_kb", 0.0)) * 1024.0 if field == "total_ms" else 0.0,
-                        }
-                    )
+            fields = ("prepare_graphics_ms", "app_ctor_ms", "qml_load_ms", "first_frame_ms", "total_ms")
+            timings = {field: kv[field] * 1000.0 for field in fields if field in kv}
+            rss = kv.get("rss_kb", 0.0) * 1024.0
+            if not math.isfinite(rss) or not all(map(math.isfinite, timings.values())):
+                continue
+            for field, micros in timings.items():
+                rows.append(
+                    {
+                        "suite": "startup",
+                        "name": field,
+                        "wall_us": micros,
+                        "p95_us": micros,
+                        "cpu_us": 0.0,
+                        "allocs": 0.0,
+                        "bytes": rss if field == "total_ms" else 0.0,
+                    }
+                )
             continue
     return rows
 
@@ -229,40 +223,50 @@ def run_cmd(cmd: list[str], env: dict[str, str], timeout_s: int = 180) -> tuple[
     return proc.returncode, proc.stdout
 
 
+def allocation_median(samples: list[dict[str, Any]], field: str, digits: int) -> float | None:
+    values = [sample.get(field) for sample in samples]
+    if None in values:
+        return None
+    return round(statistics.median(values), digits)
+
+
 def aggregate_runs(all_runs: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    order: list[tuple[str, str]] = []
+    run_counts = Counter()
     for run_rows in all_runs:
+        seen = set()
         for row in run_rows:
             key = (row["suite"], row["name"])
-            if key not in by_key:
-                by_key[key] = []
-                order.append(key)
-            by_key[key].append(row)
+            if key in seen:
+                raise ValueError(f"duplicate metric {key[0]}.{key[1]} within a single run")
+            by_key.setdefault(key, []).append(row)
+            seen.add(key)
+        run_counts.update(seen)
 
     summary: list[dict[str, Any]] = []
-    for key in order:
-        samples = by_key[key]
+    for key, samples in by_key.items():
         walls = sorted(s["wall_us"] for s in samples)
-        p95s = sorted(s["p95_us"] for s in samples)
-        cpus = sorted(s["cpu_us"] for s in samples)
-        allocs = sorted(s["allocs"] for s in samples)
-        nbytes = sorted(s["bytes"] for s in samples)
         med = statistics.median(walls)
         spread_pct = ((walls[-1] - walls[0]) / med * 100.0) if med > 0 else 0.0
+        aggregates = {
+            "median_us": round(med, 2),
+            "min_us": round(walls[0], 2),
+            "max_us": round(walls[-1], 2),
+            "spread_pct": round(spread_pct, 1),
+            "p95_us": round(statistics.median(s["p95_us"] for s in samples), 2),
+            "cpu_us": round(statistics.median(s["cpu_us"] for s in samples), 2),
+            "allocs": allocation_median(samples, "allocs", 2),
+            "bytes": allocation_median(samples, "bytes", 0),
+        }
+        for field, value in aggregates.items():
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{key[0]}.{key[1]} has non-finite {field}")
         summary.append(
             {
                 "suite": key[0],
                 "name": key[1],
-                "runs": len(samples),
-                "median_us": round(med, 2),
-                "min_us": round(walls[0], 2),
-                "max_us": round(walls[-1], 2),
-                "spread_pct": round(spread_pct, 1),
-                "p95_us": round(statistics.median(p95s), 2),
-                "cpu_us": round(statistics.median(cpus), 2),
-                "allocs": round(statistics.median(allocs), 2),
-                "bytes": round(statistics.median(nbytes), 0),
+                "runs": run_counts[key],
+                **aggregates,
                 "raw_wall_us": [round(w, 2) for w in walls],
             }
         )
@@ -281,6 +285,8 @@ def main() -> int:
     parser.add_argument("--label", type=str, default="", help="Optional hardware label")
     parser.add_argument("--out", type=Path, required=True, help="Output JSON path")
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be at least 1")
 
     def resolve_bin(name: str, default_rel: str) -> Path:
         if args.bin_dir is not None:
@@ -366,11 +372,16 @@ def main() -> int:
         "runs": args.runs,
         "pre_run_cpu_busy_pct": cpu_samples,
         "errors": errors,
-        "metrics": aggregate_runs(all_runs),
     }
 
+    try:
+        report["metrics"] = aggregate_runs(all_runs)
+        output = json.dumps(report, indent=2, allow_nan=False)
+    except ValueError as exc:
+        print(f"Invalid benchmark report: {exc}", file=sys.stderr)
+        return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    args.out.write_text(output + "\n", encoding="utf-8")
     print(f"Wrote {len(report['metrics'])} metrics to {args.out}", file=sys.stderr)
     return 0 if not errors else 1
 
