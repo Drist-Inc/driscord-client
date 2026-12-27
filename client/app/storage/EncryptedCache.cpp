@@ -8,6 +8,7 @@
 #include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QPointer>
 #include <QSaveFile>
 #include <QThread>
@@ -17,6 +18,10 @@
 #include <atomic>
 #include <optional>
 #include <utility>
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
 
 namespace {
     using namespace driscord::aead;
@@ -71,7 +76,29 @@ namespace {
         return prefix + digest(identityBytes(name, kind, identity)) + QStringLiteral(".cache");
     }
 
-    void trim(const QString& directory, qint64 quota, EncryptedCache::Kind kind, const QString& catalogue) {
+    void touchModifiedTime(const QString& path) {
+#if defined(Q_OS_UNIX)
+        const auto encoded = QFile::encodeName(path);
+        ::utimensat(AT_FDCWD, encoded.constData(), nullptr, 0);
+#else
+        QFile used(path);
+        if (used.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+            used.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+#endif
+    }
+
+    struct DirTrack {
+        bool dirReady = false;
+        bool scanned = false;
+        qint64 totalBytes = 0;
+        QHash<QString, qint64> fileSizes;
+    };
+
+    void trim(const QString& directory,
+              qint64 quota,
+              EncryptedCache::Kind kind,
+              const QString& catalogue,
+              DirTrack* track = nullptr) {
         QFileInfoList files;
         constexpr auto serverLimit = static_cast<qsizetype>(driscord::client_config::kCachedServerDocuments);
         constexpr auto chatLimit = static_cast<qsizetype>(driscord::message_config::kCachedConversations);
@@ -80,6 +107,10 @@ namespace {
         qsizetype servers = 0;
         qsizetype chats = 0;
         bool oversized = false;
+        if (track) {
+            track->fileSizes.clear();
+            track->totalBytes = 0;
+        }
         for (const auto& entry : QDirListing(directory, QDirListing::IteratorFlag::FilesOnly)) {
             const auto name = entry.fileName();
             if (!name.endsWith(QStringLiteral(".cache"), Qt::CaseInsensitive))
@@ -88,13 +119,20 @@ namespace {
             const auto size = file.size();
             total += size;
             oversized |= size > maxFileSize;
+            if (track)
+                track->fileSizes.insert(name, size);
             if (kind == EncryptedCache::Kind::Metadata) {
                 servers += name.startsWith(QStringLiteral("server-"));
                 chats += name.startsWith(QStringLiteral("chat-"));
             }
         }
-        if (!oversized && total <= quota && servers <= serverLimit && chats <= chatLimit)
+        if (!oversized && total <= quota && servers <= serverLimit && chats <= chatLimit) {
+            if (track) {
+                track->totalBytes = total;
+                track->scanned = true;
+            }
             return;
+        }
 
         // Preserve QDir::Time | QDir::Reversed, including the tie-break for equal timestamps.
         std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
@@ -113,6 +151,8 @@ namespace {
                     total -= file.size();
                     servers -= server;
                     chats -= chat;
+                    if (track)
+                        track->fileSizes.remove(file.fileName());
                 }
             }
         }
@@ -121,8 +161,15 @@ namespace {
                 break;
             if (file.fileName() == catalogue || !QFileInfo::exists(file.absoluteFilePath()))
                 continue;
-            if (QFile::remove(file.absoluteFilePath()))
+            if (QFile::remove(file.absoluteFilePath())) {
                 total -= file.size();
+                if (track)
+                    track->fileSizes.remove(file.fileName());
+            }
+        }
+        if (track) {
+            track->totalBytes = total;
+            track->scanned = true;
         }
     }
 
@@ -144,6 +191,8 @@ struct EncryptedCache::State {
     qint64 metadataQuota;
     qint64 avatarQuota;
     std::atomic<quint64> generation{0};
+    // Accessed exclusively on m_worker's thread.
+    QHash<QString, DirTrack> dirTracks;
 };
 
 EncryptedCache::EncryptedCache(QString root, QObject* parent, qint64 metadataQuota, qint64 avatarQuota)
@@ -230,17 +279,18 @@ void EncryptedCache::read(Kind kind, QString identity, QObject* receiver, ReadCa
                 const auto aad = identityBytes(name, kind, identity);
                 const auto directory = state->root + QLatin1Char('/') + digest(name.toUtf8()) + kindDirectory(kind);
                 const auto quota = kind == Kind::Metadata ? state->metadataQuota : state->avatarQuota;
-                const auto path = directory + QLatin1Char('/') + blobFilename(name, kind, identity);
+                const auto fileName = blobFilename(name, kind, identity);
+                const auto path = directory + QLatin1Char('/') + fileName;
                 QFile file(path);
                 if (QFileInfo(path).isSymLink()) {
                     result.status = Status::Rejected;
                 } else if (file.open(QIODevice::ReadOnly)) {
                     const auto limit = blobLimit(kind) + kHeaderBytes + kNonceBytes + kTagBytes;
-                    if (file.size() > limit || file.size() > quota ||
-                        file.size() < kHeaderBytes + kNonceBytes + kTagBytes) {
+                    const auto fileSize = file.size();
+                    if (fileSize > limit || fileSize > quota || fileSize < kHeaderBytes + kNonceBytes + kTagBytes) {
                         result.status = Status::Rejected;
                     } else {
-                        const auto envelope = file.read(limit + 1);
+                        const auto envelope = file.read(fileSize + 1);
                         const auto plain =
                             envelope.size() <= limit
                                 ? driscord::aead::open(key, aad, envelope, QByteArrayView(kHeader, kHeaderBytes))
@@ -253,15 +303,17 @@ void EncryptedCache::read(Kind kind, QString identity, QObject* receiver, ReadCa
                         }
                     }
                     file.close();
-                    if (result.status == Status::Hit && serial == state->generation.load()) {
-                        QFile used(path);
-                        if (used.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
-                            used.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+                    if (result.status == Status::Hit && serial == state->generation.load())
+                        touchModifiedTime(path);
+                    if (result.status == Status::Rejected && serial == state->generation.load()) {
+                        if (QFile::remove(path)) {
+                            if (auto it = state->dirTracks.find(directory); it != state->dirTracks.end()) {
+                                if (const auto prev = it->fileSizes.take(fileName))
+                                    it->totalBytes = std::max<qint64>(0, it->totalBytes - prev);
+                            }
+                        }
                     }
-                    if (result.status == Status::Rejected && serial == state->generation.load())
-                        QFile::remove(path);
                 }
-                trim(directory, quota, kind, blobFilename(name, Kind::Metadata, QStringLiteral("catalogue")));
             }
             if (serial != state->generation.load())
                 result = {Status::Stale, {}};
@@ -308,16 +360,23 @@ void EncryptedCache::write(Kind kind, QString identity, QByteArray bytes, QObjec
                 if (serial != state->generation.load())
                     return Status::Stale;
                 const auto directory = state->root + QLatin1Char('/') + digest(name.toUtf8()) + kindDirectory(kind);
-                if (!QDir().mkpath(directory))
-                    return Status::IoError;
-                QFile::setPermissions(QFileInfo(directory).absolutePath(),
-                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-                QFile::setPermissions(directory,
-                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-                QSaveFile file(directory + QLatin1Char('/') + blobFilename(name, kind, identity));
+                auto& track = state->dirTracks[directory];
+                if (!track.dirReady) {
+                    if (!QDir().mkpath(directory))
+                        return Status::IoError;
+                    QFile::setPermissions(QFileInfo(directory).absolutePath(),
+                                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+                    QFile::setPermissions(directory,
+                                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+                    track.dirReady = true;
+                }
+                const auto fileName = blobFilename(name, kind, identity);
+                QSaveFile file(directory + QLatin1Char('/') + fileName);
                 file.setDirectWriteFallback(false);
-                if (!file.open(QIODevice::WriteOnly))
+                if (!file.open(QIODevice::WriteOnly)) {
+                    track.dirReady = false;
                     return Status::IoError;
+                }
                 file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
                 if (file.write(envelope) != envelope.size())
                     return Status::IoError;
@@ -327,7 +386,24 @@ void EncryptedCache::write(Kind kind, QString identity, QByteArray bytes, QObjec
                 }
                 if (!file.commit())
                     return Status::IoError;
-                trim(directory, quota, kind, blobFilename(name, Kind::Metadata, QStringLiteral("catalogue")));
+                const qint64 writtenSize = envelope.size();
+                if (kind == Kind::Avatar && track.scanned) {
+                    const qint64 prevSize = track.fileSizes.value(fileName, 0);
+                    track.fileSizes.insert(fileName, writtenSize);
+                    track.totalBytes = std::max<qint64>(0, track.totalBytes - prevSize) + writtenSize;
+                    if (track.totalBytes > quota)
+                        trim(directory,
+                             quota,
+                             kind,
+                             blobFilename(name, Kind::Metadata, QStringLiteral("catalogue")),
+                             &track);
+                } else {
+                    trim(directory,
+                         quota,
+                         kind,
+                         blobFilename(name, Kind::Metadata, QStringLiteral("catalogue")),
+                         &track);
+                }
                 return Status::Stored;
             };
             const auto result = store();
@@ -362,11 +438,18 @@ void EncryptedCache::remove(Kind kind, QString identity, QObject* receiver, Comp
             } else if (!available) {
                 result = Status::Disabled;
             } else {
-                const auto path = state->root + QLatin1Char('/') + digest(name.toUtf8()) + kindDirectory(kind) +
-                                  QLatin1Char('/') + blobFilename(name, kind, identity);
+                const auto directory = state->root + QLatin1Char('/') + digest(name.toUtf8()) + kindDirectory(kind);
+                const auto fileName = blobFilename(name, kind, identity);
+                const auto path = directory + QLatin1Char('/') + fileName;
                 const auto info = QFileInfo(path);
                 result =
                     (!info.exists() && !info.isSymLink()) || QFile::remove(path) ? Status::Removed : Status::IoError;
+                if (result == Status::Removed) {
+                    if (auto it = state->dirTracks.find(directory); it != state->dirTracks.end()) {
+                        if (const auto prev = it->fileSizes.take(fileName))
+                            it->totalBytes = std::max<qint64>(0, it->totalBytes - prev);
+                    }
+                }
             }
             Completion guarded = [state, serial, done = std::move(done)](Status result) mutable {
                 if (done)
@@ -386,6 +469,12 @@ void EncryptedCache::erase(QString accountNamespace, QObject* receiver, Completi
         m_worker,
         [state, name = std::move(accountNamespace), target, done = std::move(done)]() mutable {
             const auto directory = state->root + QLatin1Char('/') + digest(name.toUtf8());
+            for (auto it = state->dirTracks.begin(); it != state->dirTracks.end();) {
+                if (it.key().startsWith(directory))
+                    it = state->dirTracks.erase(it);
+                else
+                    ++it;
+            }
             const auto removed =
                 !name.isEmpty() && (!QFileInfo::exists(directory) || QDir(directory).removeRecursively());
             deliver(target, std::move(done), removed ? Status::Removed : Status::IoError);
