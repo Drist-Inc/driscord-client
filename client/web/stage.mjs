@@ -51,8 +51,8 @@ function backdropTheme() {
     const width = extract(glowBlob, /\bwidth:\s*(\d+)/);
     const height = extract(glowBlob, /\bheight:\s*(\d+)/);
     if (width !== height) throw new Error("Expected circular desktop GlowBlob geometry");
-    const properties = ["--glow-size:" + width + "px",
-        "--glow-blur:" + extract(glowBlob, /\bblurMax:\s*(\d+)/) + "px"];
+    const glowScale = extract(glowBlob, /\bwidth:\s*root\.width\s*\*\s*([\d.]+)/);
+    const properties = ["--glow-size:" + Number(width) * Number(glowScale) + "px"];
     properties.push(...glowProperties("call", call, ["cqw", "cqh"]), ...glowProperties("auth", login, ["vw", "vh"]));
     const easing = extract(theme, /\beaseAmbient:\s*Easing\.(\w+)/);
     if (easing !== "InOutSine") throw new Error("Unsupported desktop ambient easing " + easing);

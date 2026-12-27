@@ -123,12 +123,12 @@ article time { margin-left: 10px; }
 #call-backdrop { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; isolation: isolate; container-type: size; }
 :is(#call-backdrop,#auth)::before, :is(#call-backdrop,#auth)::after {
     content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none;
-    width: calc(var(--glow-size) + var(--glow-blur) * 2); height: calc(var(--glow-size) + var(--glow-blur) * 2);
+    width: var(--glow-size); height: var(--glow-size);
     background: radial-gradient(circle closest-side,
         var(--glow-color) 0%,
-        color-mix(in srgb, var(--glow-color) 85%, transparent) 25%,
-        color-mix(in srgb, var(--glow-color) 55%, transparent) 50%,
-        color-mix(in srgb, var(--glow-color) 20%, transparent) 75%,
+        color-mix(in srgb, var(--glow-color) 90%, transparent) 25%,
+        color-mix(in srgb, var(--glow-color) 44%, transparent) 55%,
+        color-mix(in srgb, var(--glow-color) 7%, transparent) 80%,
         transparent 100%);
     opacity: var(--glow-opacity);
     transform: translate(calc(var(--glow-from-x) - 50%),calc(var(--glow-from-y) - 50%)) scale(var(--glow-scale));

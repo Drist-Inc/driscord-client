@@ -2707,6 +2707,8 @@ test("call backdrop uses pre-feathered radial glow without live blur and pauses 
     const mediaCss = readFileSync(new URL("./media-settings.css", import.meta.url), "utf8");
     const glowBlock = appCss.match(/:is\(#call-backdrop,#auth\)::before,\s*:is\(#call-backdrop,#auth\)::after\s*\{([^}]+)\}/)?.[1];
     assert.ok(glowBlock, "expected shared backdrop glow rule");
+    assert.match(glowBlock, /width:\s*var\(--glow-size\)/);
+    assert.match(file("app.css").toString(), /--glow-size:288px/);
     assert.match(glowBlock, /radial-gradient\(/);
     assert.doesNotMatch(glowBlock, /filter\s*:|blur\(/);
     assert.match(appCss, /#call-backdrop\.stream-focused::before[\s\S]*?animation-play-state:\s*paused/);
