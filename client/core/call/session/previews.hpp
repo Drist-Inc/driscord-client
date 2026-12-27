@@ -24,6 +24,8 @@ namespace driscord::call {
         struct Callbacks {
             FrameCb on_frame;
             PreviewDecoder decode_preview;
+            PreviewEncoder encode_snapshot;
+            std::function<void(std::string)> send_snapshot;
             std::function<void(std::string, bool)> on_activity_preview_demand;
         };
 
@@ -94,6 +96,7 @@ namespace driscord::call {
         void submit_activity_preview(std::string activity, std::string jpeg);
 
         void prepare_preview(const media::BgraVideoFrameView& frame);
+        void request_snapshot();
 
         [[nodiscard]] const std::set<std::string>& activity_sources() const noexcept;
         [[nodiscard]] std::set<std::string> desired_remote_previews() const;
@@ -120,6 +123,7 @@ namespace driscord::call {
 
         struct Capture {
             std::atomic<bool> busy{false};
+            std::atomic<bool> snapshot_requested{false};
         };
 
         void update_publishers(const std::string& own_sid, const handlers::LiveKitToken& access, bool sharing_active);

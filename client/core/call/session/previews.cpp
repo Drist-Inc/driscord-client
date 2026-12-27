@@ -73,6 +73,7 @@ namespace driscord::call {
     void SessionPreviews::commit_migration(bool next_preview_demand,
                                            const std::set<std::string>& next_activity_demand) {
         const auto generation = ++generation_;
+        reset_capture();
         publishers_.clear();
         viewers_.clear();
         for (auto& [identity, alive] : lifetimes_) {
@@ -426,6 +427,11 @@ namespace driscord::call {
             });
     }
 
+    void SessionPreviews::request_snapshot() {
+        if (const auto capture = std::atomic_load(&capture_); capture && remote_demand_ && callbacks_.encode_snapshot)
+            capture->snapshot_requested = true;
+    }
+
     void SessionPreviews::prepare_preview(const media::BgraVideoFrameView& frame) {
         const auto capture = std::atomic_load(&capture_);
         if (!capture || !frame.keep_alive || capture->busy.exchange(true))
@@ -434,18 +440,25 @@ namespace driscord::call {
                 if (std::atomic_load(&capture_) != capture)
                     return;
                 auto thumbnail = media::detail::stream_thumbnail(frame);
-                inbox_->post([this, capture, thumbnail = std::move(thumbnail)] {
-                    capture->busy = false;
-                    if (!thumbnail || !in_room_ || std::atomic_load(&capture_) != capture)
-                        return;
-                    if (previewing(own_identity_))
-                        notify(callbacks_.on_frame,
-                               media::Kind::Screen,
-                               "preview:" + participant_key_from_identity(own_identity_),
-                               *thumbnail);
-                    if (primary_active_ && remote_demand_)
-                        submit_frame("", *thumbnail);
-                });
+                std::string snapshot;
+                if (thumbnail && capture->snapshot_requested.exchange(false))
+                    snapshot = callbacks_.encode_snapshot(*thumbnail);
+                inbox_->post(
+                    [this, capture, thumbnail = std::move(thumbnail), snapshot = std::move(snapshot)]() mutable {
+                        capture->busy = false;
+                        if (!thumbnail || !in_room_ || std::atomic_load(&capture_) != capture)
+                            return;
+                        if (previewing(own_identity_))
+                            notify(callbacks_.on_frame,
+                                   media::Kind::Screen,
+                                   "preview:" + participant_key_from_identity(own_identity_),
+                                   *thumbnail);
+                        if (primary_active_ && remote_demand_) {
+                            if (!snapshot.empty())
+                                notify(callbacks_.send_snapshot, std::move(snapshot));
+                            submit_frame("", *thumbnail);
+                        }
+                    });
             }))
             capture->busy = false;
     }

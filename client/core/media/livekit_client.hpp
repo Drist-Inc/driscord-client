@@ -73,6 +73,7 @@ namespace driscord::media {
             std::function<void(livekit::TrackSource)> on_publish_failed;
             std::function<void(const std::string& message)> on_error;
             std::function<void(bool enabled)> on_preview_demand;
+            std::function<void()> on_preview_snapshot_requested;
             std::function<
                 void(const std::string& identity, const std::string& participant_sid, const std::string& jpeg)>
                 on_preview_frame;
@@ -119,6 +120,7 @@ namespace driscord::media {
         virtual void set_camera_disabled(std::string identity, bool disabled) = 0;
         virtual void preview(std::string identity, bool enabled) = 0;
         virtual void submit_preview(std::string jpeg) = 0;
+        virtual void submit_preview_snapshot(std::string) {}
         virtual void activity_preview(std::string identity, std::string activity, bool enabled) = 0;
         virtual void set_activity_preview_sources(std::set<std::string> activities) = 0;
         virtual void submit_activity_preview(std::string activity, std::string jpeg) = 0;
@@ -163,6 +165,7 @@ namespace driscord::media {
         void set_camera_disabled(std::string identity, bool disabled) override;
         void preview(std::string identity, bool enabled) override;
         void submit_preview(std::string jpeg) override;
+        void submit_preview_snapshot(std::string jpeg) override;
         void activity_preview(std::string identity, std::string activity, bool enabled) override;
         void set_activity_preview_sources(std::set<std::string> activities) override;
         void submit_activity_preview(std::string activity, std::string jpeg) override;

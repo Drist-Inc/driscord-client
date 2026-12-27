@@ -158,6 +158,7 @@ namespace driscord::call {
             std::set<std::string> disabled_cameras;
             std::set<std::string> previewed;
             bool preview_demand = false;
+            bool preview_snapshot_requested = false;
             std::set<std::string> activity_preview_demand;
         };
         std::optional<Migration> migration;
@@ -251,6 +252,12 @@ namespace driscord::call {
                    {
                        .on_frame = callbacks.media.on_frame,
                        .decode_preview = callbacks.media.decode_preview,
+                       .encode_snapshot = callbacks.media.encode_snapshot,
+                       .send_snapshot =
+                           [this](std::string jpeg) {
+                               if (client)
+                                   client->submit_preview_snapshot(std::move(jpeg));
+                           },
                        .on_activity_preview_demand = callbacks.media.on_activity_preview_demand,
                    })
         , adaptive([this](livekit::UpdateTrackSettings settings) {
@@ -546,10 +553,21 @@ namespace driscord::call {
             .on_preview_demand =
                 [this, inbox = inbox, expected](bool enabled) {
                     inbox->post([this, expected, enabled] {
-                        if (migration && migration->attempt == expected)
+                        if (migration && migration->attempt == expected) {
                             migration->preview_demand = enabled;
-                        else if (active_attempt == expected && state != State::Closed)
+                            if (!enabled)
+                                migration->preview_snapshot_requested = false;
+                        } else if (active_attempt == expected && state != State::Closed)
                             preview_demand(enabled);
+                    });
+                },
+            .on_preview_snapshot_requested =
+                [this, inbox = inbox, expected] {
+                    inbox->post([this, expected] {
+                        if (migration && migration->attempt == expected)
+                            migration->preview_snapshot_requested = migration->preview_demand;
+                        else if (active_attempt == expected && state != State::Closed)
+                            previews.request_snapshot();
                     });
                 },
             .on_preview_frame = post_active(&Impl::decode_preview),
@@ -889,6 +907,8 @@ namespace driscord::call {
         joined(join_resp, true);
         if (!still_active())
             return;
+        if (next.preview_snapshot_requested)
+            previews.request_snapshot();
         if (!migration)
             present_standby_screens(expected);
         if (!still_active())

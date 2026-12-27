@@ -78,6 +78,7 @@ namespace driscord::media {
 
             struct Callbacks {
                 std::function<void(bool)> on_preview_demand;
+                std::function<void()> on_preview_snapshot_requested;
                 std::function<void(const std::string&, const std::string&, const std::string&)> on_preview_frame;
                 std::function<void(const std::string&, bool)> on_activity_preview_demand;
                 std::function<void(const std::string&, const std::string&, const std::string&, const std::string&)>
@@ -120,6 +121,11 @@ namespace driscord::media {
                                 std::string_view participant_sid,
                                 const LiveKitTracks& tracks,
                                 Clock::time_point now);
+            void submit_preview_snapshot(std::string jpeg,
+                                         bool joined,
+                                         std::string_view participant_sid,
+                                         const LiveKitTracks& tracks,
+                                         Clock::time_point now);
             void submit_activity_preview(const std::string& activity,
                                          std::string jpeg,
                                          bool joined,
@@ -140,10 +146,18 @@ namespace driscord::media {
             void close();
 
         private:
+            enum class Snapshot
+            {
+                None,
+                Requested,
+                Retry
+            };
+
             struct Viewer {
                 Clock::time_point lease;
                 std::string participant_sid;
                 std::vector<uint64_t> pending_frames;
+                Snapshot snapshot = Snapshot::None;
             };
 
             struct Source {
@@ -164,6 +178,7 @@ namespace driscord::media {
                 uint64_t ticks = 0;
             };
 
+            [[nodiscard]] webrtc::DataChannelInterface* reliable_channel() const;
             bool send_data(std::string_view topic,
                            std::string payload,
                            const std::set<std::string>& destinations,
@@ -190,7 +205,8 @@ namespace driscord::media {
                                bool joined,
                                std::string_view participant_sid,
                                const LiveKitTracks& tracks,
-                               Clock::time_point now);
+                               Clock::time_point now,
+                               bool snapshot_only = false);
             void log_summary() const;
 
             LiveKitClient::Mode mode_;
@@ -572,6 +588,7 @@ namespace driscord::media {
         void activity_preview(std::string identity, std::string activity, bool enabled);
         void preview_tick();
         void submit_preview(std::string jpeg);
+        void submit_preview_snapshot(std::string jpeg);
         void set_activity_preview_sources(std::set<std::string> activities);
         void submit_activity_preview(std::string activity, std::string jpeg);
         void set_playback(Playback playback);

@@ -17,28 +17,35 @@ namespace preview_images {
             return size.width() > 0 && size.height() > 0 && size.width() <= kRemotePreviewMaxWidth &&
                    size.height() <= kRemotePreviewMaxHeight;
         }
+        std::string encodeJpeg(const driscord::media::BgraVideoFrameView& frame, QSize bounds, int quality) {
+            if (!frame.data || frame.width <= 0 || frame.height <= 0 ||
+                frame.width > std::numeric_limits<int>::max() / 4 || frame.stride < frame.width * 4)
+                return {};
+
+            const QImage source(frame.data, frame.width, frame.height, frame.stride, QImage::Format_RGB32);
+            if (source.isNull())
+                return {};
+            const QImage image = source.width() <= bounds.width() && source.height() <= bounds.height()
+                                     ? source
+                                     : source.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            if (image.isNull() || !buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", quality) ||
+                static_cast<size_t>(bytes.size()) > kRemotePreviewJpegMaxBytes)
+                return {};
+            return {bytes.constData(), static_cast<size_t>(bytes.size())};
+        }
     } // namespace
 
     std::string encode(const driscord::media::BgraVideoFrameView& frame) {
-        if (!frame.data || frame.width <= 0 || frame.height <= 0 || frame.width > std::numeric_limits<int>::max() / 4 ||
-            frame.stride < frame.width * 4)
-            return {};
+        return encodeJpeg(frame,
+                          {kRemotePreviewMaxWidth, kRemotePreviewMaxHeight},
+                          driscord::media::kRemotePreviewJpegQuality);
+    }
 
-        const QImage source(frame.data, frame.width, frame.height, frame.stride, QImage::Format_RGB32);
-        if (source.isNull())
-            return {};
-        QImage image = validSize(source.size()) ? source
-                                                : source.scaled(kRemotePreviewMaxWidth,
-                                                                kRemotePreviewMaxHeight,
-                                                                Qt::KeepAspectRatio,
-                                                                Qt::SmoothTransformation);
-        QByteArray bytes;
-        QBuffer buffer(&bytes);
-        if (image.isNull() || !buffer.open(QIODevice::WriteOnly) ||
-            !image.save(&buffer, "JPEG", driscord::media::kRemotePreviewJpegQuality) ||
-            static_cast<size_t>(bytes.size()) > kRemotePreviewJpegMaxBytes)
-            return {};
-        return {bytes.constData(), static_cast<size_t>(bytes.size())};
+    std::string encodeSnapshot(const driscord::media::BgraVideoFrameView& frame) {
+        // Fit the hover card and keep the reliable data channel free for control messages.
+        return encodeJpeg(frame, {384, 216}, 75);
     }
 
     std::optional<driscord::media::BgraVideoFrameView> decode(std::string_view jpeg) {

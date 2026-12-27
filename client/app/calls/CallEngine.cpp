@@ -145,6 +145,7 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
                         .on_own_voice_changed = toFace(this, m_audio, &AudioEngine::onOwnVoiceChanged),
                     },
                 .decode_preview = preview_images::decode,
+                .encode_snapshot = preview_images::encodeSnapshot,
             },
         });
 

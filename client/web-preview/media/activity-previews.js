@@ -1,23 +1,12 @@
 import { loadSdk, liveKitSignalUrl } from "./sdk.js";
+import { acknowledgePreview, discardPreviewFrame, previewImageTopic, receivePreviewChunk } from "./preview-images.js";
 import { createPreviewRoom, previewRequestTopic, previewLeaseRenewMs, previewStopTimeoutMs } from "./preview-room.js";
 
 export function createActivityPreviews(session) {
-    const previewImageTopic = "driscord.preview.image.v2";
-    const previewAckTopic = "driscord.preview.ack.v2";
-    const previewChunkHeaderBytes = 16;
-    const previewChunkBytes = 12 * 1024;
-    const previewJpegMaxBytes = 512 * 1024;
-    const previewAssemblyTimeoutMs = 500;
     const previewIdleTimeoutMs = 10000;
     const previewConnectTimeoutMs = 8000;
     const activityPreviewMaxReceivers = 4;
     const activityPreviewReceivers = new Map();
-
-    function discardActivityFrame(preview) {
-        clearTimeout(preview.assemblyTimer);
-        preview.assemblyTimer = null;
-        preview.assembly = null;
-    }
 
     function activityPreviewCurrent(preview) {
         const selected = preview.control;
@@ -39,12 +28,7 @@ export function createActivityPreviews(session) {
         if (!activityPreviewCurrent(preview) || preview.ackPromise ||
             preview.finishedFrameId <= preview.acknowledgedFrameId) return;
         const frameId = preview.finishedFrameId;
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, frameId, false);
-        preview.ackPromise = Promise.resolve(preview.control.localParticipant.publishData(bytes, {
-            topic: `${previewAckTopic}:${preview.activity}`, reliable: true,
-            destinationIdentities: [preview.identity],
-        })).then(() => {
+        preview.ackPromise = Promise.resolve(acknowledgePreview(preview)).then(() => {
             if (activityPreviewCurrent(preview)) preview.acknowledgedFrameId = frameId;
         }).catch(() => {}).finally(() => {
             preview.ackPromise = null;
@@ -60,55 +44,10 @@ export function createActivityPreviews(session) {
     }
 
     function receiveActivityPreviewChunk(preview, payload) {
-        if (!activityPreviewCurrent(preview) || !payload || !Number.isSafeInteger(payload.byteLength) ||
-            payload.byteLength <= previewChunkHeaderBytes || payload.byteLength > previewChunkHeaderBytes + previewChunkBytes)
-            return;
-        const bytes = new Uint8Array(payload);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const frameId = view.getBigUint64(0, false);
-        const total = view.getUint32(8, false);
-        const offset = view.getUint32(12, false);
-        const payloadSize = bytes.byteLength - previewChunkHeaderBytes;
-        if (!frameId || !total || total > previewJpegMaxBytes || offset >= total || payloadSize > total - offset)
-            return;
-
-        if (preview.assembly && Date.now() - preview.assembly.startedAt >= previewAssemblyTimeoutMs)
-            discardActivityFrame(preview);
-        if (payloadSize === total - offset && frameId > preview.finishedFrameId) {
-            preview.finishedFrameId = frameId;
-            sendActivityPreviewAck(preview);
-        }
-        if (frameId < preview.newestFrameId) return;
-        if (frameId > preview.newestFrameId) {
-            discardActivityFrame(preview);
-            preview.newestFrameId = frameId;
-            if (offset !== 0) return;
-            preview.assembly = { frameId, total, received: 0, startedAt: Date.now(), bytes: new Uint8Array(total) };
-            const assembly = preview.assembly;
-            preview.assemblyTimer = setTimeout(() => {
-                if (preview.assembly === assembly) discardActivityFrame(preview);
-            }, previewAssemblyTimeoutMs);
-        } else if (!preview.assembly) {
-            return;
-        }
-
-        const assembly = preview.assembly;
-        if (assembly.frameId !== frameId || assembly.total !== total || offset > assembly.received) {
-            discardActivityFrame(preview);
-            return;
-        }
-        if (offset < assembly.received) return;
-        assembly.bytes.set(bytes.subarray(previewChunkHeaderBytes), offset);
-        assembly.received += payloadSize;
-        if (assembly.received !== assembly.total) return;
-
-        const jpeg = assembly.bytes;
-        discardActivityFrame(preview);
-        if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8 ||
-            jpeg[jpeg.length - 2] !== 0xff || jpeg[jpeg.length - 1] !== 0xd9)
-            return;
+        const jpeg = receivePreviewChunk(preview, payload, sendActivityPreviewAck);
+        if (!jpeg) return;
         touchActivityPreview(preview);
-        try { preview.onJpeg(new Blob([jpeg], { type: "image/jpeg" })); }
+        try { preview.onJpeg(jpeg); }
         catch { /* The consumer owns its callback. */ }
     }
 
@@ -118,7 +57,7 @@ export function createActivityPreviews(session) {
         clearInterval(preview.renewal);
         clearTimeout(preview.connectTimer);
         clearTimeout(preview.idleTimer);
-        discardActivityFrame(preview);
+        discardPreviewFrame(preview);
         if (preview.onData) {
             preview.control.off(preview.dataEvent, preview.onData);
             preview.control.off(preview.disconnectedEvent, preview.onDisconnected);

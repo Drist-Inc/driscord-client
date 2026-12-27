@@ -116,6 +116,7 @@ namespace driscord::call {
         std::atomic<bool> codec_busy{false};
         std::shared_ptr<std::atomic<bool>> lifetime;
         std::optional<media::VideoFrameView> last_frame;
+        bool video_started = false;
         utils::DelayedWorker::Clock::time_point started_at{};
 
         Impl(media::WebRtcRuntime& runtime,
@@ -143,6 +144,7 @@ namespace driscord::call {
                              const std::string& activity,
                              const std::string& jpeg);
         void video_frame(media::VideoFrameView frame);
+        void present(media::VideoFrameView frame);
         void video_closed(std::optional<int>);
     };
 
@@ -192,6 +194,7 @@ namespace driscord::call {
             client.reset();
         }
         last_frame.reset();
+        video_started = false;
         if (remove_frame && target && state != State::Ended && callbacks.on_frame_removed)
             callbacks.on_frame_removed(media::Kind::Screen, sink_key());
     }
@@ -346,6 +349,17 @@ namespace driscord::call {
     void DetachedPreview::Impl::video_frame(media::VideoFrameView frame) {
         if ((state != State::Live && state != State::Parked) || !target)
             return;
+        video_started = true;
+        present(std::move(frame));
+    }
+
+    void DetachedPreview::Impl::present(media::VideoFrameView frame) {
+        if (!last_frame) {
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::milliseconds>(utils::DelayedWorker::Clock::now() - started_at);
+            LOG_INFO() << "[preview] event=first_frame request=" << request
+                       << " source=" << (video_started ? "video" : "jpeg") << " elapsed_ms=" << elapsed.count();
+        }
         last_frame = std::move(frame);
         if (state == State::Live && callbacks.on_frame)
             callbacks.on_frame(media::Kind::Screen, sink_key(), *last_frame);
@@ -381,6 +395,8 @@ namespace driscord::call {
     void DetachedPreview::Impl::decode(const std::string& source_identity,
                                        const std::string& participant_sid,
                                        const std::string& jpeg) {
+        if (video_started)
+            return;
         if (state != State::Live || !target || !callbacks.decode_preview || source_identity != identity() ||
             participant_sid != target->peer.value) {
             if (++decode_rejections == 1)
@@ -416,17 +432,10 @@ namespace driscord::call {
                                << " bytes=" << jpeg_bytes << " jpeg_header=" << jpeg_header
                                << " decoded=" << decoded.has_value()
                                << " valid=" << (decoded && media::detail::preview_frame_valid(*decoded));
-                if (!alive->load() || (state != State::Live && state != State::Parked) || !decoded ||
+                if (video_started || !alive->load() || (state != State::Live && state != State::Parked) || !decoded ||
                     !media::detail::preview_frame_valid(*decoded))
                     return;
-                if (!last_frame)
-                    LOG_INFO() << "[preview] event=first_frame request=" << request << " elapsed_ms="
-                               << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                      utils::DelayedWorker::Clock::now() - started_at)
-                                      .count();
-                last_frame = std::move(*decoded);
-                if (state == State::Live && callbacks.on_frame)
-                    callbacks.on_frame(media::Kind::Screen, sink_key(), *last_frame);
+                present(std::move(*decoded));
             });
         });
     }

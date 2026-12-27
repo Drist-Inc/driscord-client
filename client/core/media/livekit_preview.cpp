@@ -103,6 +103,14 @@ namespace driscord::media {
             for (const auto& [key, source] : sources_) request_preview(key, true, true, tracks);
         }
 
+        webrtc::DataChannelInterface* PreviewTransport::reliable_channel() const {
+            const auto found = std::ranges::find_if(local_channels_, [](const auto& observer) {
+                return observer->channel().label() == kReliableLabel &&
+                       observer->channel().state() == webrtc::DataChannelInterface::kOpen;
+            });
+            return found == local_channels_.end() ? nullptr : &(*found)->channel();
+        }
+
         bool PreviewTransport::send_data(std::string_view topic,
                                          std::string payload,
                                          const std::set<std::string>& destinations,
@@ -110,11 +118,8 @@ namespace driscord::media {
                                          bool drop_if_pending) {
             if (!joined || destinations.empty())
                 return false;
-            const auto found = std::ranges::find_if(local_channels_, [](const auto& observer) {
-                return observer->channel().label() == kReliableLabel &&
-                       observer->channel().state() == webrtc::DataChannelInterface::kOpen;
-            });
-            if (found == local_channels_.end() || (drop_if_pending && (*found)->channel().buffered_amount() != 0))
+            auto* channel = reliable_channel();
+            if (!channel || (drop_if_pending && channel->buffered_amount() != 0))
                 return false;
             livekit::DataPacket packet;
             packet.set_kind(livekit::DataPacket::RELIABLE);
@@ -125,7 +130,7 @@ namespace driscord::media {
             std::string bytes;
             if (packet.ByteSizeLong() > livekit_config::kDataPacketMaxBytes || !packet.SerializeToString(&bytes))
                 return false;
-            return (*found)->channel().Send(webrtc::DataBuffer(webrtc::CopyOnWriteBuffer(bytes), true));
+            return channel->Send(webrtc::DataBuffer(webrtc::CopyOnWriteBuffer(bytes), true));
         }
 
         void PreviewTransport::set_preview(Key key, bool enabled, bool joined, const LiveKitTracks& tracks) {
@@ -212,21 +217,30 @@ namespace driscord::media {
                                                 const LiveKitTracks& tracks,
                                                 bool can_send_screen,
                                                 Clock::time_point now) {
-            if (!admitted(key, participant_sid, tracks) ||
+            if (packet.participant_sid().empty() || !admitted(key, participant_sid, tracks) ||
                 (!is_preview_identity(key.identity) && !tracks.active(key.identity, packet.participant_sid())))
                 return;
+            bool request_snapshot = false;
             if (packet.payload().front() == '\0') {
-                viewers_.erase(key);
+                const auto viewer = viewers_.find(key);
+                if (viewer != viewers_.end() && viewer->second.participant_sid == packet.participant_sid())
+                    viewers_.erase(viewer);
             } else if (packet.payload().front() == '\1' &&
                        (key.activity.empty() ? can_send_screen : activity_sources_.contains(key.activity))) {
                 auto& viewer = viewers_[key];
-                if (viewer.participant_sid != packet.participant_sid()) {
+                if (viewer.participant_sid != packet.participant_sid() || viewer.lease <= now) {
                     viewer.participant_sid = packet.participant_sid();
                     viewer.pending_frames.clear();
+                    if (key.activity.empty() && is_preview_identity(key.identity)) {
+                        request_snapshot = joined;
+                        viewer.snapshot = joined ? Snapshot::Requested : Snapshot::Retry;
+                    }
                 }
                 viewer.lease = now + livekit_config::kPreviewLease;
             }
             update_demand(joined, participant_sid, tracks, now);
+            if (request_snapshot && demand_)
+                notify(callbacks_.on_preview_snapshot_requested);
         }
 
         void PreviewTransport::handle_acknowledged(const Key& key, const livekit::UserPacket& packet) {
@@ -311,6 +325,10 @@ namespace driscord::media {
                 joined && std::ranges::any_of(viewers_, [](const auto& entry) { return entry.first.activity.empty(); });
             if (enabled != demand_) {
                 demand_ = enabled;
+                if (!enabled)
+                    for (auto& [key, viewer] : viewers_)
+                        if (viewer.snapshot == Snapshot::Requested)
+                            viewer.snapshot = Snapshot::Retry;
                 notify(callbacks_.on_preview_demand, enabled);
             }
             std::set<std::string> activities_enabled;
@@ -332,6 +350,18 @@ namespace driscord::media {
                                     const LiveKitTracks& tracks,
                                     Clock::time_point now) {
             update_demand(joined, participant_sid, tracks, now);
+            // A busy reliable channel must not consume the viewer's one snapshot.
+            // Ask for a fresh frame once it drains rather than keeping old pixels.
+            if (demand_ && std::ranges::any_of(viewers_, [](const auto& entry) {
+                    return entry.second.snapshot == Snapshot::Retry;
+                })) {
+                if (const auto* channel = reliable_channel(); channel && channel->buffered_amount() == 0) {
+                    for (auto& [key, viewer] : viewers_)
+                        if (viewer.snapshot == Snapshot::Retry)
+                            viewer.snapshot = Snapshot::Requested;
+                    notify(callbacks_.on_preview_snapshot_requested);
+                }
+            }
             if (mode_ == LiveKitClient::Mode::PreviewOnly && ++counters_.ticks <= 5)
                 log_summary();
             if (joined)
@@ -367,6 +397,14 @@ namespace driscord::media {
                                               const LiveKitTracks& tracks,
                                               Clock::time_point now) {
             submit_source({}, std::move(jpeg), joined, participant_sid, tracks, now);
+        }
+
+        void PreviewTransport::submit_preview_snapshot(std::string jpeg,
+                                                       bool joined,
+                                                       std::string_view participant_sid,
+                                                       const LiveKitTracks& tracks,
+                                                       Clock::time_point now) {
+            submit_source({}, std::move(jpeg), joined, participant_sid, tracks, now, true);
         }
 
         void PreviewTransport::submit_activity_preview(const std::string& activity,
@@ -411,14 +449,16 @@ namespace driscord::media {
                                              bool joined,
                                              std::string_view participant_sid,
                                              const LiveKitTracks& tracks,
-                                             Clock::time_point now) {
+                                             Clock::time_point now,
+                                             bool snapshot_only) {
             update_demand(joined, participant_sid, tracks, now);
             if (activity.empty() ? !demand_
                                  : !activity_demand_.contains(activity) || !activity_sources_.contains(activity))
                 return;
             std::set<std::string> recipients;
             for (const auto& [key, viewer] : viewers_)
-                if (key.activity == activity && viewer.pending_frames.size() < kPreviewMaxInFlightFrames)
+                if (key.activity == activity && viewer.pending_frames.size() < kPreviewMaxInFlightFrames &&
+                    (!snapshot_only || viewer.snapshot != Snapshot::None))
                     recipients.insert(key.identity);
             if (recipients.empty())
                 return;
@@ -430,9 +470,17 @@ namespace driscord::media {
                                chunks[index],
                                recipients,
                                joined,
-                               index == 0))
+                               index == 0)) {
+                    if (snapshot_only)
+                        for (const auto& identity : recipients)
+                            viewers_.at({identity, activity}).snapshot = Snapshot::Retry;
                     return;
-            for (const auto& identity : recipients) viewers_[{identity, activity}].pending_frames.push_back(frame_id_);
+                }
+            for (const auto& identity : recipients) {
+                auto& viewer = viewers_.at({identity, activity});
+                viewer.pending_frames.push_back(frame_id_);
+                viewer.snapshot = Snapshot::None;
+            }
         }
 
         void PreviewTransport::log_summary() const {
@@ -511,6 +559,14 @@ namespace driscord::media {
                                          participant_sid,
                                          tracks,
                                          Clock::now());
+    }
+
+    void LiveKitClient::Impl::submit_preview_snapshot(std::string jpeg) {
+        preview_transport.submit_preview_snapshot(std::move(jpeg),
+                                                  state == State::Joined,
+                                                  participant_sid,
+                                                  tracks,
+                                                  Clock::now());
     }
 
     void LiveKitClient::Impl::set_activity_preview_sources(std::set<std::string> activities) {

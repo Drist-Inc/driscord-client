@@ -28,6 +28,10 @@ namespace driscord::media::detail {
             }
             sharing.notify_changed(SharingState::State::Live);
         }
+
+        static void preview(ScreenSharing& sharing, const BgraVideoFrameView& frame) {
+            sharing.callbacks_.on_preview(PreviewMode::Remote, frame);
+        }
     };
 } // namespace driscord::media::detail
 
@@ -253,6 +257,7 @@ namespace {
                 state->record(identity + (on ? ":preview" : ":unpreview"));
         }
         void submit_preview(std::string) override {}
+        void submit_preview_snapshot(std::string jpeg) override { state->record("snapshot:" + jpeg); }
         void activity_preview(std::string identity, std::string activity, bool enabled) override {
             if (!state->is_closed())
                 state->record(identity + ":activity:" + activity + (enabled ? ":preview" : ":unpreview"));
@@ -585,29 +590,39 @@ namespace {
         std::mutex ports_mutex;
         std::vector<std::shared_ptr<PortState>> ports;
         std::atomic<unsigned> frames{0};
+        std::atomic<unsigned> snapshots{0};
         call::DetachedPreview* preview_ptr = nullptr;
-        call::DetachedPreview preview(media.runtime(),
-                                      {.on_token_needed =
-                                           [&](uint64_t request, auto) {
-                                               preview_ptr->provide_token(
-                                                   request,
-                                                   handlers::LiveKitToken{.url = "ws://preview", .token = "token"});
-                                           },
-                                       .on_frame =
-                                           [&](auto, const auto& key, const media::VideoFrameView& frame) {
-                                               EXPECT_EQ(key, "preview:PA_source");
-                                               EXPECT_TRUE(std::holds_alternative<media::BgraVideoFrameView>(frame));
-                                               ++frames;
-                                           }},
-                                      [&](auto&, auto callbacks) {
-                                          auto state = std::make_shared<PortState>();
-                                          state->callbacks = std::move(callbacks);
-                                          {
-                                              std::scoped_lock lock(ports_mutex);
-                                              ports.push_back(state);
-                                          }
-                                          return std::make_unique<Port>(state);
-                                      });
+        call::DetachedPreview preview(
+            media.runtime(),
+            {.on_token_needed =
+                 [&](uint64_t request, auto) {
+                     preview_ptr->provide_token(request,
+                                                handlers::LiveKitToken{.url = "ws://preview", .token = "token"});
+                 },
+             .on_frame =
+                 [&](auto, const auto& key, const media::VideoFrameView& frame) {
+                     EXPECT_EQ(key, "preview:PA_source");
+                     EXPECT_TRUE(std::holds_alternative<media::BgraVideoFrameView>(frame));
+                     ++frames;
+                 },
+             .decode_preview = [&](std::string_view) -> std::optional<media::BgraVideoFrameView> {
+                 ++snapshots;
+                 auto bgra = std::make_shared<std::vector<uint8_t>>(4, 7);
+                 return media::BgraVideoFrameView{.data = bgra->data(),
+                                                  .stride = 4,
+                                                  .width = 1,
+                                                  .height = 1,
+                                                  .keep_alive = bgra};
+             }},
+            [&](auto&, auto callbacks) {
+                auto state = std::make_shared<PortState>();
+                state->callbacks = std::move(callbacks);
+                {
+                    std::scoped_lock lock(ports_mutex);
+                    ports.push_back(state);
+                }
+                return std::make_unique<Port>(state);
+            });
         preview_ptr = &preview;
         const auto port_at = [&](size_t index) {
             std::scoped_lock lock(ports_mutex);
@@ -627,6 +642,8 @@ namespace {
         ASSERT_TRUE(test_util::wait_until([&] { return bool(port_at(1)); }, 3s));
         auto video = port_at(1);
         EXPECT_TRUE(video->saw("ws://preview/preview-video"));
+        control->callbacks.on_preview_frame("42", "PA_source", "snapshot");
+        ASSERT_TRUE(test_util::wait_until([&] { return frames == 1; }, 3s));
         auto pixels = std::make_shared<std::vector<uint8_t>>(16 * 9 * 4, 7);
         media::BgraVideoFrameView frame{.data = pixels->data(),
                                         .stride = 16 * 4,
@@ -636,11 +653,13 @@ namespace {
         video->callbacks.on_video(stream_track("TR_camera", "PA_other", "43", livekit::CAMERA), frame);
         video->callbacks.on_video(stream_track("TR_screen", "PA_other", "42", livekit::SCREEN_SHARE), frame);
         video->callbacks.on_video(stream_track("TR_camera", "PA_video", "42", livekit::CAMERA), frame);
-        ASSERT_TRUE(test_util::wait_until([&] { return frames == 1; }, 3s));
+        ASSERT_TRUE(test_util::wait_until([&] { return frames == 2; }, 3s));
+        control->callbacks.on_preview_frame("42", "PA_source", "late");
         preview.stop();
         ASSERT_TRUE(test_util::wait_until([&] { return video->saw("disconnect"); }, 3s));
         video->callbacks.on_video(stream_track("TR_camera", "PA_video", "42", livekit::CAMERA), frame);
-        EXPECT_EQ(frames, 1U);
+        EXPECT_EQ(snapshots, 1U);
+        EXPECT_EQ(frames, 2U);
     }
 
     TEST(DetachedPreview, ActivityNeedsNoScreenAndKeepsItsSourceAndCachedFrameSeparate) {
@@ -1148,6 +1167,71 @@ namespace {
             session.disconnect();
         });
         EXPECT_EQ(second->count("42:unvideo"), 1U);
+    }
+
+    TEST(CallSession, ScreenSnapshotUsesThePrimaryConnectionBeforePreviewVideoJoins) {
+        std::vector<std::shared_ptr<PortState>> ports;
+        std::atomic<unsigned> encoded{0};
+        call::Session::Callbacks callbacks;
+        callbacks.media.encode_snapshot = [&](const auto& frame) {
+            ++encoded;
+            return std::to_string(frame.data[0]);
+        };
+        utils::DelayedWorker worker;
+        call::Session session(worker, std::move(callbacks), discard_audio, [&](auto&, auto media_callbacks) {
+            auto port = std::make_shared<PortState>();
+            port->callbacks = std::move(media_callbacks);
+            ports.push_back(port);
+            return std::make_unique<Port>(port);
+        });
+        on(worker, [&] { (void) session.connect({.url = "ws://main", .token = "token"}, {}); });
+        const auto primary = ports.front();
+        livekit::JoinResponse join;
+        join.mutable_participant()->set_identity("42");
+        join.mutable_participant()->set_sid("PA_source");
+        primary->complete_join(join);
+        using Sharing = media::detail::ScreenSharingTestAccess;
+        Sharing::start(session.media().sharing());
+        primary->callbacks.on_preview_demand(true);
+        primary->callbacks.on_preview_snapshot_requested();
+        primary->callbacks.on_preview_snapshot_requested();
+        const auto publish = [&](uint8_t pixel) {
+            on(worker, [&] {
+                auto pixels = std::make_shared<std::vector<uint8_t>>(16 * 9 * 4, pixel);
+                Sharing::preview(
+                    session.media().sharing(),
+                    {.data = pixels->data(), .stride = 16 * 4, .width = 16, .height = 9, .keep_alive = pixels});
+            });
+        };
+        publish(1);
+        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("snapshot:1"); }, 3s));
+        ASSERT_EQ(on(worker, [&] { return ports.size(); }), 2U);
+        EXPECT_FALSE(ports.back()->saw("snapshot:1"));
+        primary->callbacks.on_preview_snapshot_requested();
+        publish(2);
+        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("snapshot:2"); }, 3s));
+        primary->callbacks.on_preview_demand(false);
+        primary->callbacks.on_preview_snapshot_requested();
+        publish(3);
+        EXPECT_EQ(encoded, 2U);
+        EXPECT_FALSE(primary->saw("snapshot:3"));
+
+        const auto standby = on(worker, [&] {
+            (void) session.migrate({.url = "ws://standby", .token = "next"}, {});
+            return ports.back();
+        });
+        join.mutable_participant()->set_sid("PA_next");
+        standby->callbacks.on_joined(join);
+        standby->callbacks.on_preview_demand(true);
+        standby->callbacks.on_preview_snapshot_requested();
+        publish(4);
+        standby->negotiate_sources({livekit::MICROPHONE, livekit::SCREEN_SHARE});
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("playback-unmuted"); }, 3s));
+        publish(5);
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("snapshot:5"); }, 3s));
+        EXPECT_EQ(encoded, 3U);
+        EXPECT_FALSE(primary->saw("snapshot:5"));
+        on(worker, [&] { session.disconnect(); });
     }
 
     TEST(CallSession, ActivityPreviewSourceDemandBoundsAndReconnectRejectStaleWork) {

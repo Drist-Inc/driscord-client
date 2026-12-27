@@ -111,7 +111,8 @@ type BrowserMedia = {
     setLocalScreenPreviewFps(fps: number): void;
     setScreenPreview(id: string, enabled: boolean): void;
     screenPreviewElement(id: string, handle?: string): HTMLVideoElement | null;
-    startDetachedScreenPreview(handle:string, access:{identity:string; peer:string; token:string}): Promise<void>;
+    startDetachedScreenPreview(handle:string, access:{identity:string; peer:string; token:string},
+        onImage?: (image: ImageBitmap | null) => void): Promise<void>;
     stopDetachedScreenPreview(handle:string): void;
 };
 
@@ -193,24 +194,39 @@ export function renderStreamPreview(id: string, canvas: HTMLCanvasElement, statu
         else if (requested) media.setScreenPreview(id, false);
         requested = false;
     }
+    function paint(source: CanvasImageSource, width: number, height: number) {
+        const ratio = Math.min(canvas.width / width, canvas.height / height);
+        const w = width * ratio, h = height * ratio;
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(source, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        canvas.hidden = false;
+        status.hidden = true;
+    }
+    function unavailable() {
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.hidden = true;
+        status.hidden = false;
+        status.textContent = "Превью недоступно";
+        stop();
+    }
     function draw() {
         if (!canvas.isConnected || document.hidden) return stop();
         const video = media.screenPreviewElement(id,detached?.request);
         if (video?.videoWidth && video.videoHeight && video.readyState >= 2) {
-            const ratio = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
-            const w = video.videoWidth * ratio, h = video.videoHeight * ratio;
-            context.clearRect(0, 0, canvas.width, canvas.height);
-            context.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-            canvas.hidden = false;
-            status.hidden = true;
+            paint(video, video.videoWidth, video.videoHeight);
             if (previewSettings.singleFrame) return stop();
         } else if (performance.now() > deadline) {
-            status.textContent = "Превью недоступно";
-            return stop();
+            return unavailable();
         } else if (!requested) {
             requested = true;
             if (detached) void media.startDetachedScreenPreview(detached.request, {
                 identity:id, peer:detached.peer, token:detached.token,
+            }, image => {
+                if (!requested || !canvas.isConnected || document.hidden) return;
+                if (!image) return unavailable();
+                if (!canvas.hidden) return;
+                paint(image, image.width, image.height);
+                if (previewSettings.singleFrame) stop();
             });
             else media.setScreenPreview(id, true);
         }

@@ -210,6 +210,7 @@ namespace driscord::media {
         , preview_transport(mode,
                             {
                                 .on_preview_demand = callbacks.on_preview_demand,
+                                .on_preview_snapshot_requested = callbacks.on_preview_snapshot_requested,
                                 .on_preview_frame = callbacks.on_preview_frame,
                                 .on_activity_preview_demand = callbacks.on_activity_preview_demand,
                                 .on_activity_preview_frame = callbacks.on_activity_preview_frame,
@@ -1524,6 +1525,11 @@ namespace driscord::media {
         impl_->post(&Impl::preview, std::move(identity), enabled);
     }
     void LiveKitClient::submit_preview(std::string jpeg) { impl_->post(&Impl::submit_preview, std::move(jpeg)); }
+    void LiveKitClient::submit_preview_snapshot(std::string jpeg) {
+        if (jpeg.empty() || jpeg.size() > kRemotePreviewJpegMaxBytes)
+            return;
+        impl_->post(&Impl::submit_preview_snapshot, std::move(jpeg));
+    }
     void LiveKitClient::activity_preview(std::string identity, std::string activity, bool enabled) {
         impl_->post(&Impl::activity_preview, std::move(identity), std::move(activity), enabled);
     }

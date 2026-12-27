@@ -807,6 +807,95 @@ namespace {
         EXPECT_FALSE(viewer_runtime.sessions_open());
     }
 
+    TEST(LiveKitIntegration, DetachedScreenSnapshotsReachOnlyWaitingDataOnlyViewers) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server v1.13.8";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+        WebRtcRuntime source_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime viewer_runtime(test_util::livekit_runtime_config());
+        Heard source, regular, first, second;
+        std::atomic<bool> demand{false};
+        std::atomic<unsigned> requests{0};
+        auto callbacks = source.callbacks();
+        callbacks.on_preview_demand = [&](bool enabled) { demand = enabled; };
+        callbacks.on_preview_snapshot_requested = [&] { ++requests; };
+        LiveKitClient publisher(source_runtime, std::make_shared<TestSignalingSocket>(), std::move(callbacks));
+        publisher.connect(server.url(), server.token("42"));
+        ASSERT_TRUE(test_util::wait_until([&] { return source.counts().joins; })) << source.errors();
+        ScreenCapture capture(source_runtime, {});
+        publisher.publish_screen(capture, VideoCodec::Av1);
+        test_util::PacedFeed frames(50ms, [&](size_t i) {
+            const auto frame = test_util::make_bgra_frame(320, 180, 70, i);
+            (void) capture.submit_bgra_frame(frame, 320, 180, 320 * 4, (i + 1) * 50'000);
+        });
+        ASSERT_TRUE(test_util::wait_until([&] { return !source.sid(livekit::SCREEN_SHARE).empty(); }))
+            << source.errors() << server.log();
+        std::string source_sid;
+        {
+            std::scoped_lock lock(source.mutex);
+            source_sid = source.joins.front().participant().sid();
+        }
+        const auto viewer = [&](Heard& heard, const std::string& token) {
+            auto client = std::make_unique<LiveKitClient>(viewer_runtime,
+                                                          std::make_shared<TestSignalingSocket>(),
+                                                          heard.callbacks(),
+                                                          LiveKitClient::Mode::PreviewOnly);
+            client->connect(server.url(), token);
+            if (test_util::wait_until([&] { return heard.counts().joins; }))
+                client->preview("42", true);
+            return client;
+        };
+        const auto detached = [&](Heard& heard, char nonce) {
+            const auto identity = "preview:" + source_sid + ":" + std::string(32, nonce);
+            return viewer(
+                heard,
+                test_util::livekit_token(server.credentials(), "p2b", identity, test_util::LiveKitRole::Preview, 60s));
+        };
+        auto member = viewer(regular, server.token("member"));
+        ASSERT_TRUE(test_util::wait_until([&] { return demand.load(); })) << regular.errors() << server.log();
+        EXPECT_EQ(requests.load(), 0U);
+        auto one = detached(first, 'a');
+        ASSERT_TRUE(test_util::wait_until([&] { return requests.load() == 1; })) << first.errors() << server.log();
+        const std::string snapshot(kRemotePreviewChunkBytes + 1, 'a');
+        publisher.submit_preview_snapshot(snapshot);
+        publisher.submit_preview_snapshot("duplicate");
+        ASSERT_TRUE(test_util::wait_until([&] { return first.counts().previews; })) << first.errors();
+        const auto started = std::chrono::steady_clock::now();
+        auto two = detached(second, 'b');
+        ASSERT_TRUE(test_util::wait_until([&] { return requests.load() == 2; })) << second.errors() << server.log();
+        const auto pixels = test_util::make_bgra_frame(384, 216, 70, 1);
+        const auto jpeg =
+            test_util::encode_test_jpeg({.data = pixels.data(), .stride = 384 * 4, .width = 384, .height = 216});
+        publisher.submit_preview_snapshot(jpeg);
+        ASSERT_TRUE(test_util::wait_until([&] { return second.counts().previews; })) << second.errors();
+        {
+            std::scoped_lock lock(second.mutex);
+            ASSERT_TRUE(decode_preview_jpeg(second.previews.front().jpeg));
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        RecordProperty("preview_first_frame_ms",
+                       std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
+        EXPECT_LT(elapsed, 3s);
+
+        // A normal preview is an ordered barrier on the same reliable data channel.
+        publisher.submit_preview("stream");
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return regular.counts().previews >= 1 && first.counts().previews >= 2 && second.counts().previews >= 2;
+        })) << server.log();
+        std::scoped_lock lock(regular.mutex, first.mutex, second.mutex);
+        ASSERT_EQ(regular.previews.size(), 1U);
+        EXPECT_EQ(regular.previews.front().jpeg, "stream");
+        ASSERT_EQ(first.previews.size(), 2U);
+        EXPECT_EQ(first.previews.front().jpeg, snapshot);
+        EXPECT_EQ(first.previews.front().participant_sid, source_sid);
+        EXPECT_EQ(first.previews.back().jpeg, "stream");
+        ASSERT_EQ(second.previews.size(), 2U);
+        EXPECT_EQ(second.previews.front().jpeg, jpeg);
+        EXPECT_EQ(second.previews.back().jpeg, "stream");
+    }
+
     TEST(LiveKitIntegration, ScreenWatchPresenceTracksEachViewer) {
         const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
         if (binary.empty())

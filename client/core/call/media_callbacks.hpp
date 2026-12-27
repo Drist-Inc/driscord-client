@@ -28,6 +28,7 @@ namespace driscord::call {
     using FrameRemovedCb = std::function<void(driscord::media::Kind, const std::string&)>;
     using RenderTap = std::function<void(std::span<const int16_t>, int, size_t)>;
     using PreviewDecoder = std::function<std::optional<media::BgraVideoFrameView>(std::string_view)>;
+    using PreviewEncoder = std::function<std::string(const media::BgraVideoFrameView&)>;
 
     struct MediaCallbacks {
         FrameCb on_frame;
@@ -36,6 +37,7 @@ namespace driscord::call {
         media::CameraCapture::Callbacks camera;
         media::AudioControls::Callbacks audio;
         PreviewDecoder decode_preview;
+        PreviewEncoder encode_snapshot;
         std::function<void(const std::string&, bool)> on_activity_preview_demand;
     };
 } // namespace driscord::call

@@ -111,6 +111,21 @@ class TestPreviewImages : public QObject {
     Q_OBJECT
 
 private slots:
+    void snapshotFitsHoverCardWithoutUpscaling() {
+        const auto desktop = busyDesktop();
+        const auto decoded = preview_images::decode(preview_images::encodeSnapshot(view(desktop)));
+        QVERIFY(decoded.has_value());
+        QCOMPARE(decoded->width, 384);
+        QCOMPARE(decoded->height, 216);
+        QImage small(80, 120, QImage::Format_RGB32);
+        small.fill(Qt::blue);
+        const auto portrait = preview_images::decode(preview_images::encodeSnapshot(view(small)));
+        QVERIFY(portrait.has_value());
+        QCOMPARE(portrait->width, 80);
+        QCOMPARE(portrait->height, 120);
+        QVERIFY(preview_images::encodeSnapshot({}).empty());
+    }
+
     void reducesSourceAndKeepsOwnedPixels() {
         QImage source(1920, 1080, QImage::Format_RGB32);
         source.fill(Qt::red);

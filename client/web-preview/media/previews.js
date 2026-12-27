@@ -1,6 +1,7 @@
 import { loadSdk, liveKitSignalUrl } from "./sdk.js";
 import { participantKey } from "./video-targets.js";
 import { createActivityPreviews } from "./activity-previews.js";
+import { acknowledgePreview, discardPreviewFrame, previewChunks, previewImageTopic, receivePreviewChunk } from "./preview-images.js";
 import { createPreviewRoom, previewRequestTopic, previewLeaseRenewMs, previewStopTimeoutMs } from "./preview-room.js";
 
 export function createPreviews(session, targets) {
@@ -8,6 +9,7 @@ export function createPreviews(session, targets) {
     const roomPreviewAccess = new WeakMap();
     const detachedScreenPreviews = new Map();
     let screenPreviewPublisher = null;
+    let nextImageId = 0n;
 
     function detachPreviewVideo(preview) {
         if (!preview.element) return;
@@ -58,6 +60,12 @@ export function createPreviews(session, targets) {
             targets.videoHost.append(element);
             preview.track = track;
             preview.element = element;
+            if (preview.onImage) element.addEventListener("loadeddata", () => {
+                if (preview.element === element) {
+                    preview.onImage = null;
+                    discardPreviewFrame(preview);
+                }
+            }, { once: true });
             track.attach(element);
             targets.videoOutput?.(preview.sinkId, element, false, true);
         });
@@ -148,14 +156,25 @@ export function createPreviews(session, targets) {
         if (!targets.videoHost.isConnected) document.body.append(targets.videoHost);
         targets.videoHost.append(input);
         input.srcObject = new MediaStream([source]);
-        const timer = setInterval(() => {
+        function draw() {
             if (input.readyState < 2 || !input.videoWidth || !input.videoHeight) return;
             fit(input.videoWidth, input.videoHeight);
             painter.drawImage(input, 0, 0, canvas.width, canvas.height);
-        }, Math.ceil(1000 / fps));
+        }
+        const timer = setInterval(draw, Math.ceil(1000 / fps));
         return {
             track,
-            ready: input.play(),
+            ready: input.play().then(draw),
+            async snapshot() {
+                if (!input.srcObject || input.readyState < 2 || !input.videoWidth || !input.videoHeight) return;
+                const image = document.createElement("canvas");
+                const scale = Math.min(1, 384 / input.videoWidth, 216 / input.videoHeight);
+                image.width = Math.max(1, Math.floor(input.videoWidth * scale));
+                image.height = Math.max(1, Math.floor(input.videoHeight * scale));
+                image.getContext("2d", { alpha: false }).drawImage(input, 0, 0, image.width, image.height);
+                const blob = await new Promise(resolve => image.toBlob(resolve, "image/jpeg", 0.75));
+                if (blob?.type === "image/jpeg") return new Uint8Array(await blob.arrayBuffer());
+            },
             stop() {
                 clearInterval(timer);
                 track.stop();
@@ -173,12 +192,11 @@ export function createPreviews(session, targets) {
         try {
             const video = publisher.video = createPreviewRoom(sdk);
             video.on(sdk.RoomEvent.Disconnected, stop);
-            await video.connect(liveKitSignalUrl("/preview-source/screen"), previewToken(), {
-                autoSubscribe: false, maxRetries: 0,
-            });
-            if (!current()) return;
             const capture = publisher.capture = captureScreenThumbnail(publisher.source, limits);
-            await capture.ready;
+            // The first JPEG can travel over the existing room while the VP8 publisher joins.
+            await Promise.all([capture.ready, video.connect(liveKitSignalUrl("/preview-source/screen"), previewToken(), {
+                autoSubscribe: false, maxRetries: 0,
+            })]);
             if (!current()) return;
             await video.localParticipant.publishTrack(capture.track, {
                 source: sdk.Track.Source.Camera, videoCodec: "vp8", backupCodec: false, simulcast: false,
@@ -188,48 +206,82 @@ export function createPreviews(session, targets) {
     }
 
     function bindScreenPreviewPublisher(selected, sdk, previewToken, limits) {
+        function screenSource() {
+            const track = selected.localParticipant.getTrackPublication(sdk.Track.Source.ScreenShare)?.videoTrack;
+            if (track?.mediaStreamTrack.readyState === "live" && !track.isMuted) return track.mediaStreamTrack;
+        }
+
+        async function sendFirstImage(publisher, identity, viewer) {
+            const current = () => publisher === screenPreviewPublisher && session.room === selected &&
+                selected.state === "connected" && publisher.source === screenSource() &&
+                publisher.viewers.get(identity) === viewer && viewer.expiry > performance.now();
+            await publisher.capture.ready;
+            if (!current()) return;
+            const jpeg = await publisher.capture.snapshot();
+            if (!jpeg) return;
+            for (const chunk of previewChunks(jpeg, ++nextImageId)) {
+                if (!current()) return;
+                await selected.localParticipant.publishData(chunk, {
+                    topic: previewImageTopic, reliable: true, destinationIdentities: [identity],
+                });
+            }
+        }
+
         function updateDemand(publisher) {
             clearTimeout(publisher.expiry);
             const now = performance.now();
-            for (const [identity, expiry] of publisher.viewers)
-                if (expiry <= now) publisher.viewers.delete(identity);
+            let expiry = Infinity;
+            for (const [identity, viewer] of publisher.viewers) {
+                if (viewer.expiry <= now) publisher.viewers.delete(identity);
+                else expiry = Math.min(expiry, viewer.expiry);
+            }
             if (publisher.viewers.size === 0) {
                 stopScreenPreviewPublisher(selected);
                 return;
             }
-            const expiry = Math.min(...publisher.viewers.values());
             publisher.expiry = setTimeout(() => {
                 if (screenPreviewPublisher === publisher) updateDemand(publisher);
             }, Math.ceil(expiry - now));
         }
         selected.on(sdk.RoomEvent.ParticipantDisconnected, participant => {
             const publisher = screenPreviewPublisher;
-            if (publisher?.selected === selected && publisher.viewers.delete(participant.identity))
+            if (publisher?.selected === selected && publisher.viewers.get(participant.identity)?.sid === participant.sid &&
+                publisher.viewers.delete(participant.identity))
                 updateDemand(publisher);
         });
         selected.on(sdk.RoomEvent.DataReceived, (payload, participant, _kind, topic, _encryption, identity) => {
             if (selected !== session.room || selected.state !== "connected" || topic !== previewRequestTopic ||
                 payload.length !== 1 || (payload[0] !== 0 && payload[0] !== 1) || !identity) return;
             // Hidden participants are absent from Room.remoteParticipants. LiveKit supplies their identity on the packet.
-            if (identity.startsWith("preview:")) {
+            const detached = identity.startsWith("preview:");
+            if (detached) {
                 const prefix = `preview:${selected.localParticipant.sid}:`;
                 if (!identity.startsWith(prefix) || !/^[0-9a-f]{32}$/.test(identity.slice(prefix.length))) return;
+                if (participant && selected.remoteParticipants.get(identity) !== participant) return;
             } else if (!participant || selected.remoteParticipants.get(identity) !== participant) return;
             let publisher = screenPreviewPublisher;
             if (payload[0] === 0) {
                 if (publisher?.selected === selected && publisher.viewers.delete(identity)) updateDemand(publisher);
                 return;
             }
-            const source = selected.localParticipant.getTrackPublication(sdk.Track.Source.ScreenShare)?.videoTrack;
-            if (source?.mediaStreamTrack.readyState !== "live" || source.isMuted) return;
-            if (!publisher || publisher.selected !== selected) {
-                publisher = {
-                    selected, source: source.mediaStreamTrack, viewers: new Map(),
-                };
+            const source = screenSource();
+            if (!source) return;
+            if (!publisher || publisher.selected !== selected || publisher.source !== source) {
+                if (publisher) stopScreenPreviewPublisher(publisher.selected);
+                publisher = { selected, source, viewers: new Map() };
                 screenPreviewPublisher = publisher;
                 void publishScreenPreview(publisher, sdk, previewToken, limits);
+                if (publisher !== screenPreviewPublisher) return;
             }
-            publisher.viewers.set(identity, performance.now() + limits.leaseMs);
+            const now = performance.now();
+            const previous = publisher.viewers.get(identity);
+            if (previous && previous.expiry > now && previous.sid === participant?.sid) {
+                previous.expiry = now + limits.leaseMs;
+            } else {
+                const viewer = { sid: participant?.sid, expiry: now + limits.leaseMs };
+                publisher.viewers.set(identity, viewer);
+                if (detached) void sendFirstImage(publisher, identity, viewer).catch(() => {});
+            }
             updateDemand(publisher);
         });
     }
@@ -248,16 +300,48 @@ export function createPreviews(session, targets) {
     function stopDetachedScreenPreview(handle, preview = detachedScreenPreviews.get(handle)) {
         if (!preview || detachedScreenPreviews.get(handle) !== preview) return;
         detachedScreenPreviews.delete(handle);
+        discardPreviewFrame(preview);
+        preview.onImage = null;
         closePreviewVideo(preview);
         void disposePreviewControl(preview).catch(() => {});
     }
 
-    async function startDetachedScreenPreview(handle, { identity, peer, token }) {
+    function receiveFirstImage(preview, sdk, publisher, screen, current) {
+        const { control, identity, peer } = preview;
+        const waiting = () => current() && preview.onImage && control.state === "connected" &&
+            control.remoteParticipants.get(identity) === publisher && publisher.sid === peer &&
+            publisher.getTrackPublication(sdk.Track.Source.ScreenShare) === screen &&
+            !(preview.element?.readyState >= 2);
+        control.on(sdk.RoomEvent.DataReceived, (payload, sender, kind, topic, _encryption, senderIdentity) => {
+            if (topic !== previewImageTopic || kind !== (sdk.DataPacket_Kind?.RELIABLE ?? 0) ||
+                sender !== publisher || sender.identity !== identity || (senderIdentity && senderIdentity !== identity) ||
+                preview.imageReceived || !waiting()) return;
+            const jpeg = receivePreviewChunk(preview, payload, value => {
+                void acknowledgePreview(value).catch(() => {});
+            });
+            if (!jpeg) return;
+            preview.imageReceived = true;
+            void createImageBitmap(jpeg).then(image => {
+                try {
+                    if (waiting() && image.width <= 960 && image.height <= 540) {
+                        preview.onImage(image);
+                        preview.onImage = null;
+                    }
+                } finally { image.close(); }
+            }).catch(() => {});
+        });
+    }
+
+    async function startDetachedScreenPreview(handle, { identity, peer, token }, onImage) {
         stopDetachedScreenPreview(handle);
-        const preview = { identity, sinkId: `preview:${peer}` };
+        const preview = { identity, peer, sinkId: `preview:${peer}`, onImage, newestFrameId: 0n, finishedFrameId: 0n };
         detachedScreenPreviews.set(handle, preview);
         const current = () => detachedScreenPreviews.get(handle) === preview;
-        const stop = () => stopDetachedScreenPreview(handle, preview);
+        const stop = () => {
+            if (!current()) return;
+            stopDetachedScreenPreview(handle, preview);
+            onImage?.(null);
+        };
         try {
             const sdk = await loadSdk();
             if (!current()) return;
@@ -275,10 +359,13 @@ export function createPreviews(session, targets) {
             await control.connect(liveKitSignalUrl(), token, { autoSubscribe: false, maxRetries: 0 });
             if (!current()) return;
             const publisher = control.remoteParticipants.get(identity);
-            if (!targetPeer(publisher) || !publisher.getTrackPublication(ScreenShare)) {
+            const screen = publisher?.getTrackPublication(ScreenShare);
+            if (!targetPeer(publisher) || !screen) {
                 stop();
                 return;
             }
+            if (onImage && typeof createImageBitmap === "function")
+                receiveFirstImage(preview, sdk, publisher, screen, current);
             renewPreviewRequests(preview, current, stop);
             await connectPreviewVideo(preview, sdk, token, "/preview-video", current, stop);
         } catch { stop(); }

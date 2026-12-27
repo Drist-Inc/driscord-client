@@ -11,6 +11,7 @@
 #include "media/audio/devices/sysaudio_adm.hpp"
 #include "media/audio/playback/notification_mixer.hpp"
 #include "media/audio/playback/sinks.hpp"
+#include "media/livekit_client_internal.hpp"
 #include "media/livekit_tracks.hpp"
 #include "media/peer_connection.hpp"
 #include "media/runtime_internal.hpp"
@@ -339,6 +340,63 @@ namespace {
         EXPECT_TRUE(tracks.all().empty());
         EXPECT_FALSE(tracks.active(identity));
         EXPECT_FALSE(tracks.streaming(identity));
+    }
+
+    TEST(PreviewTransport, RequestsOneSnapshotPerDetachedScreenViewerLeaseAfterDemand) {
+        std::vector<std::string> events;
+        detail::PreviewTransport transport(
+            LiveKitClient::Mode::Call,
+            {.on_preview_demand = [&](bool on) { events.emplace_back(on ? "on" : "off"); },
+             .on_preview_snapshot_requested = [&] { events.emplace_back("snapshot"); }});
+        detail::LiveKitTracks tracks;
+        tracks.update(participant(), "PA_pub");
+        auto now = detail::PreviewTransport::Clock::now();
+        const auto request = [&](const std::string& identity,
+                                 const std::string& sid,
+                                 bool can_send = true,
+                                 const std::string& activity = {}) {
+            livekit::DataPacket packet;
+            packet.set_participant_identity(identity);
+            auto* user = packet.mutable_user();
+            user->set_participant_sid(sid);
+            user->set_topic("driscord.preview.request.v2" + activity);
+            user->set_payload("\1");
+            transport.receive_data(packet.SerializeAsString(), true, "PA_pub", tracks, can_send, now);
+        };
+        const std::string first = "preview:PA_pub:0123456789abcdef0123456789abcdef";
+        const std::string second = "preview:PA_pub:0123456789abcdef0123456789abcdee";
+        request("preview:PA_other:0123456789abcdef0123456789abcdef", "PA_wrong");
+        request(first, "");
+        request(first, "PA_one", false);
+        transport.set_activity_sources({"game"}, true, "PA_pub", tracks, now);
+        request(first + ":game", "PA_game", true, ":game");
+        EXPECT_TRUE(events.empty());
+        request(first, "PA_one");
+        request(first, "PA_one");
+        request("alice", "PA_alice");
+        request(second, "PA_two");
+        EXPECT_EQ(events, (std::vector<std::string>{"on", "snapshot", "snapshot"}));
+        events.clear();
+
+        // The channel is not open yet. Neither a tick nor a lease renewal should spin up the encoder again.
+        transport.submit_preview_snapshot("frame", true, "PA_pub", tracks, now);
+        now += 1s;
+        transport.tick(true, "PA_pub", tracks, now);
+        request(first, "PA_one");
+        EXPECT_TRUE(events.empty());
+        request(first, "PA_replaced");
+        transport.participant_disconnected(first, "PA_one");
+        request(first, "PA_replaced");
+        EXPECT_EQ(events, (std::vector<std::string>{"snapshot"}));
+        events.clear();
+
+        // A renewal arriving at expiry can precede the usual cleanup tick.
+        now += livekit_config::kPreviewLease;
+        request(first, "PA_replaced");
+        EXPECT_EQ(events, (std::vector<std::string>{"snapshot"}));
+        transport.stop_screen_share(true, "PA_pub", tracks, now);
+        transport.submit_preview_snapshot("late", true, "PA_pub", tracks, now);
+        EXPECT_EQ(events, (std::vector<std::string>{"snapshot", "off"}));
     }
 
     TEST(LiveKitTracks, SnapshotsVersionsMuteDisconnectAndPackedMsid) {
