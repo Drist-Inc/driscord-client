@@ -59,6 +59,14 @@ test("a new detached viewer gets one directed JPEG before the VP8 publisher join
     bytes.set([0xff, 0xd8]);
     bytes.set([0xff, 0xd9], bytes.length - 2);
     const encodes = [];
+    async function finishEncode(encode) {
+        // A native Blob read can outlive setImmediate. Wait for the same read as the publisher.
+        const blob = new Blob([bytes], { type: "image/jpeg" });
+        const buffer = blob.arrayBuffer();
+        encode.done({ type: blob.type, arrayBuffer: () => buffer });
+        await buffer;
+        await flush();
+    }
     const { previews, session, sdk, rooms, packets, tracks } = setup(t, {
         document: { createElement: () => ({
             style: {}, readyState: 2, videoWidth: 1920, videoHeight: 1080, async play() {}, remove() {},
@@ -88,8 +96,7 @@ test("a new detached viewer gets one directed JPEG before the VP8 publisher join
     await flush();
     assert.equal(encodes.length, 1);
     assert.deepEqual(encodes[0].size, [384, 216, "image/jpeg", 0.75]);
-    encodes[0].done(new Blob([bytes], { type: "image/jpeg" }));
-    await flush();
+    await finishEncode(encodes[0]);
     assert.equal(packets.length, 2);
     for (const packet of packets) {
         assert.deepEqual(packet.destinationIdentities, [viewer]);
@@ -107,8 +114,7 @@ test("a new detached viewer gets one directed JPEG before the VP8 publisher join
     assert.equal(tracks[0].videoCodec, "vp8");
     assert.equal(encodes.length, 2);
     send(other, 0);
-    encodes[1].done(new Blob([bytes], { type: "image/jpeg" }));
-    await flush();
+    await finishEncode(encodes[1]);
     assert.equal(packets.length, 2);
 });
 
