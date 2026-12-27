@@ -1695,6 +1695,7 @@ private slots:
         channels.front().permissionsKnown = true;
         messages->setChannels(handlers::ServerId{1}, channels);
         QCOMPARE(messages->composer(), Messages::Composer::ReadOnly);
+        QVERIFY(messages->canFetchAttachments());
         channels.front().canSend = true;
         messages->setChannels(handlers::ServerId{1}, channels);
         QCOMPARE(messages->composer(), Messages::Composer::Ready);
@@ -1710,6 +1711,7 @@ private slots:
         const auto beforeDenied = composer.size();
         QTRY_COMPARE(messages->composer(), Messages::Composer::ReadOnly);
         QVERIFY(messages->core().denied());
+        QVERIFY(!messages->canFetchAttachments());
         QVERIFY(composer.size() > beforeDenied);
 
         h.http.setHandler([&h](const HttpRequest& request) { return h.chat(request); });
@@ -1717,6 +1719,7 @@ private slots:
         const auto beforeRecovery = composer.size();
         QTRY_COMPARE(messages->composer(), Messages::Composer::Ready);
         QVERIFY(!messages->core().denied());
+        QVERIFY(messages->canFetchAttachments());
         QVERIFY(composer.size() > beforeRecovery);
     }
 
@@ -1787,6 +1790,27 @@ private slots:
         QCOMPARE(ids.size(), 1);
         QCOMPARE(ids[0].toInteger(), 500);
         QTRY_COMPARE(uploads->count(), 0);
+    }
+
+    void restoredAttachmentsWaitForHistoryConfirmation() {
+        Chat h;
+        auto pictured = message(1, 7, "look", stamp(0, 9, 0));
+        pictured.attachments = {attachment(31, handlers::AttachmentKind::Image, "photo.jpg", 6)};
+        h.page(kHistory, {pictured}, false);
+        QVERIFY(h.openChat());
+        Messages restored(&h.api, &h.notices, h.session->users(), handlers::UserId{42});
+        restored.core().pause();
+        restored.core().open_channel(handlers::ServerId{1}, handlers::ChannelId{kGeneral});
+        const handlers::MessageLocation location{.server_id = handlers::ServerId{1},
+                                                 .channel_id = handlers::ChannelId{kGeneral}};
+        QVERIFY(restored.core().restore(location, {.messages = {pictured}, .has_more = false}));
+        QVERIFY(!restored.canFetchAttachments());
+        QVERIFY(!attachmentOf(restored.messages(), 1, 31).isEmpty());
+        restored.core().resume();
+        QVERIFY(!restored.canFetchAttachments());
+        QSignalSpy changes(&restored, &Messages::conversationChanged);
+        QTRY_VERIFY(restored.canFetchAttachments());
+        QVERIFY(!changes.isEmpty());
     }
 
     void attachmentsAreFetchedIntoTheCacheAndSaved() {

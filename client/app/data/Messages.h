@@ -87,6 +87,7 @@ class Messages : public QObject {
     Q_PROPERTY(QString peerServerTagServerName READ peerServerTagServerName NOTIFY placeChanged)
     Q_PROPERTY(History history READ history NOTIFY conversationChanged)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY conversationChanged)
+    Q_PROPERTY(bool canFetchAttachments READ canFetchAttachments NOTIFY conversationChanged)
     Q_PROPERTY(Sending sending READ sending NOTIFY composerChanged)
     Q_PROPERTY(Composer composer READ composer NOTIFY composerChanged)
     Q_PROPERTY(Composing composing READ composing NOTIFY composerChanged)
@@ -242,6 +243,7 @@ public:
     QString peerServerTagServerName() const;
     History history() const;
     bool hasMore() const;
+    bool canFetchAttachments() const;
     Sending sending() const;
     Composer composer() const;
     Composing composing() const;

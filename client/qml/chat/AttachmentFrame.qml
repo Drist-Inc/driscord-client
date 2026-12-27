@@ -14,6 +14,7 @@ Item {
     property bool active: true
     property bool inView: true
     readonly property bool windowVisible: Window.window === null || (Window.window.visible && Window.window.visibility !== Window.Minimized)
+    readonly property bool previewVisible: root.visible && root.inView && root.windowVisible
     property bool mobile: Platform.isMobile
     property bool available: true
     property real maxWidth: 400
@@ -40,7 +41,7 @@ Item {
     readonly property bool heavy: root.gif && root.attachment.bytes > root.messages.autoGifBytes
     readonly property bool loaded: root.attachment.source !== ""
     readonly property bool autoPlay: root.messages.autoPlayMedia && !Theme.reducedMotion
-    readonly property bool automaticWanted: root.available && root.windowVisible && root.active && root.autoPlay && root.gif && !root.heavy
+    readonly property bool automaticWanted: root.available && root.previewVisible && root.active && root.autoPlay && root.gif && !root.heavy
     readonly property bool playbackRequested: root.manuallyRequested || (root.autoPlay && !root.heavy)
 
     signal opened
@@ -67,11 +68,8 @@ Item {
         root.cancelAutomatic();
     }
     onAvailableChanged: root.sync()
-    onInViewChanged: root.sync()
-    onWindowVisibleChanged: {
-        root.sync();
-        root.syncMedia();
-    }
+    onPreviewVisibleChanged: root.sync()
+    onWindowVisibleChanged: root.syncMedia()
     onAttachmentChanged: {
         root.sync();
         root.syncMedia();
@@ -94,7 +92,7 @@ Item {
             objectName: "attachmentPreview"
             anchors.fill: parent
             visible: !root.moving
-            source: root.inView && root.windowVisible && !root.moving ? root.attachment.preview : ""
+            source: root.previewVisible && !root.moving ? root.attachment.preview : ""
             sourceSize: Qt.size(400 * Screen.devicePixelRatio, 300 * Screen.devicePixelRatio)
             cache: false
             fillMode: Image.PreserveAspectFit
@@ -220,6 +218,9 @@ Item {
         if (!root.initialized)
             return;
         const id = root.attachment.id;
+        // Retry a missing preview on the next visit, never on a progress update.
+        if (!root.previewVisible || !root.available || root.displayedId !== id)
+            root.previewRequested = -1;
         if (root.displayedId !== id) {
             root.cancelAutomatic();
             root.displayedId = id;
@@ -229,7 +230,7 @@ Item {
             root.cancelAutomatic();
             return;
         }
-        if (root.inView && root.windowVisible && root.attachment.preview === "" && root.attachment.progress < 0 && root.previewRequested !== id) {
+        if (root.previewVisible && root.attachment.preview === "" && root.attachment.progress < 0 && root.previewRequested !== id) {
             root.previewRequested = id;
             root.messages.fetch(id, true);
         }

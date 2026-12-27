@@ -2962,6 +2962,41 @@ UiTestCase {
         compare(calls("fetch").length, 0);
     }
 
+    function test_restoredImageRequestsPreviewOncePerVisibleVisit() {
+        messages.canFetchAttachments = false;
+        const show = fields => messages.fillMessages([message(1, {attachments: [
+            attachment(41, "image", Object.assign({width: 1200, height: 400}, fields))
+        ]})]);
+        show({});
+        const view = chat();
+        const row = rowAt(view, 0);
+        const image = child(row, "imageAttachment");
+        verify(!image.enabled);
+        compare(calls("fetch"), []);
+
+        messages.canFetchAttachments = true;
+        tryCompare(image, "enabled", true);
+        compare(calls("fetch"), [[41, true]]);
+        // A failed preview leaves its URL empty. Unrelated row updates must not poll.
+        show({progress: 0.5});
+        show({});
+        compare(calls("fetch"), [[41, true]]);
+        row.viewTop = row.height + 1;
+        tryCompare(image, "inView", false);
+        compare(calls("fetch"), [[41, true]]);
+        row.viewTop = 0;
+        tryCompare(image, "inView", true);
+        compare(calls("fetch"), [[41, true], [41, true]]);
+
+        const preview = uiTestHarness.makeImage(64, 36, "green").toString();
+        show({preview: preview});
+        tryCompare(child(image, "attachmentPreview"), "status", Image.Ready);
+        row.viewTop = row.height + 1;
+        row.viewTop = 0;
+        compare(calls("fetch").length, 2);
+        view.destroy();
+    }
+
     function test_anImageOpensInTheLightboxWhichFetchesTheOriginal() {
         const preview = uiTestHarness.makeImage(64, 36, "green").toString();
         const original = uiTestHarness.makeImage(640, 360, "blue").toString();
@@ -3864,6 +3899,22 @@ UiTestCase {
         video.leaveFullscreen();
         tryCompare(wide, "fullscreenVisible", false);
         activate();
+    }
+
+    function test_audioCoverRetriesOnlyWhenTheCardReturns() {
+        const card = make("AudioAttachment", {
+            player: make("AttachmentPlayer"),
+            inView: false,
+            attachment: attachment(91, "audio", {width: 300, height: 300})
+        }, testCase.Window.contentItem);
+        compare(calls("fetch"), []);
+        card.inView = true;
+        card.attachment = Object.assign({}, card.attachment, {title: "Updated"});
+        compare(calls("fetch"), [[91, true]]);
+        card.inView = false;
+        card.inView = true;
+        compare(calls("fetch"), [[91, true], [91, true]]);
+        card.destroy();
     }
 
     function test_anAudioCardShowsItsTagsAndFetchesOnlyItsCover() {

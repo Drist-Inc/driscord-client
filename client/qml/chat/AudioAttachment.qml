@@ -17,6 +17,7 @@ Rectangle {
 
     property real maxWidth: 400
     property bool available: true
+    property bool inView: true
     property real previewRequested: -1
     property bool initialized: false
 
@@ -27,6 +28,8 @@ Rectangle {
     readonly property bool expanded: root.current || root.downloading
     // The server made a cover only when it reports its size.
     readonly property bool covered: root.attachment.width > 0
+    readonly property bool coverWanted: root.available && root.visible && root.inView && root.covered
+        && (Window.window === null || (Window.window.visible && Window.window.visibility !== Window.Minimized))
     readonly property bool playing: root.loaded && root.player.playing
 
     objectName: "audioAttachment"
@@ -45,7 +48,7 @@ Rectangle {
         root.fetchCover();
         root.start();
     }
-    onAvailableChanged: root.fetchCover()
+    onCoverWantedChanged: root.fetchCover()
     onAttachmentChanged: root.fetchCover()
     onLoadedChanged: root.start()
 
@@ -207,7 +210,11 @@ Rectangle {
     }
 
     function fetchCover() {
-        if (root.initialized && root.available && root.covered && root.attachment.preview === "" && root.previewRequested !== root.attachment.id) {
+        if (!root.initialized || !root.coverWanted) {
+            root.previewRequested = -1;
+            return;
+        }
+        if (root.attachment.preview === "" && root.previewRequested !== root.attachment.id) {
             root.previewRequested = root.attachment.id;
             root.messages.fetch(root.attachment.id, true);
         }

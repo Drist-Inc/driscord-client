@@ -914,6 +914,7 @@ Item {
                             required property int index
 
                             readonly property var attachment: root.attachments[slot.index] ?? root.blank
+                            readonly property bool available: !root.pending && root.messages.canFetchAttachments
                             readonly property real offset: block.y + body.y + files.y + slot.y
                             readonly property bool inView: slot.offset + slot.height > root.viewTop && slot.offset < root.viewBottom
 
@@ -951,7 +952,7 @@ Item {
                                     inView: !root.pooled && slot.inView
                                     retainPaused: !root.mobile && !root.pooled
                                     attachment: slot.attachment
-                                    available: !root.pending
+                                    available: slot.available
                                     active: slot.inView && root.mediaActive
                                     mobile: root.mobile
                                     maxWidth: files.width
@@ -965,7 +966,7 @@ Item {
                                     inView: !root.pooled && slot.inView
                                     retainPaused: root.mobile ? root.windowActive && root.listMoving : !root.pooled
                                     attachment: slot.attachment
-                                    available: !root.pending
+                                    available: slot.available
                                     active: slot.inView && root.mediaActive
                                     mobile: root.mobile
                                     maxWidth: files.width
@@ -979,7 +980,7 @@ Item {
                                     mobile: root.mobile
                                     player: root.player
                                     attachment: slot.attachment
-                                    available: !root.pending
+                                    available: slot.available
                                     inView: !root.pooled && slot.inView
                                     windowActive: root.mediaActive
                                     maxWidth: files.width
@@ -991,7 +992,8 @@ Item {
                                     messages: root.messages
                                     player: root.player
                                     attachment: slot.attachment
-                                    available: !root.pending
+                                    available: slot.available
+                                    inView: !root.pooled && slot.inView
                                     maxWidth: files.width
                                 }
                             }
@@ -1000,6 +1002,7 @@ Item {
                                 FileAttachment {
                                     messages: root.messages
                                     attachment: slot.attachment
+                                    enabled: slot.available
                                     maxWidth: files.width
                                 }
                             }

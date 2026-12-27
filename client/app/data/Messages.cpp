@@ -1133,6 +1133,8 @@ Messages::History Messages::history() const {
 
 bool Messages::hasMore() const { return m_core.has_more(); }
 
+bool Messages::canFetchAttachments() const { return m_core.live() && !m_core.restored(); }
+
 Messages::Sending Messages::sending() const {
     switch (m_core.sending()) {
         case Core::Sending::Idle:

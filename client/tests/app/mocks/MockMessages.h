@@ -73,6 +73,8 @@ class MockMessages final : public QObject {
                    placeChanged)
     Q_PROPERTY(History history READ history WRITE setHistory NOTIFY conversationChanged)
     Q_PROPERTY(bool hasMore READ hasMore WRITE setHasMore NOTIFY conversationChanged)
+    Q_PROPERTY(
+        bool canFetchAttachments READ canFetchAttachments WRITE setCanFetchAttachments NOTIFY conversationChanged)
     Q_PROPERTY(Sending sending READ sending WRITE setSending NOTIFY composerChanged)
     Q_PROPERTY(Composer composer READ composer WRITE setComposer NOTIFY composerChanged)
     Q_PROPERTY(Composing composing READ composing WRITE setComposing NOTIFY composerChanged)
@@ -213,6 +215,7 @@ public:
     MOCK_PROPERTY(QString, peerServerTagServerName, setPeerServerTagServerName, placeChanged, {})
     MOCK_PROPERTY(History, history, setHistory, conversationChanged, History::Idle)
     MOCK_PROPERTY(bool, hasMore, setHasMore, conversationChanged, false)
+    MOCK_PROPERTY(bool, canFetchAttachments, setCanFetchAttachments, conversationChanged, true)
     MOCK_PROPERTY(Sending, sending, setSending, composerChanged, Sending::Idle)
     MOCK_PROPERTY(Composer, composer, setComposer, composerChanged, Composer::Ready)
     MOCK_PROPERTY(Composing, composing, setComposing, composerChanged, Composing::New)
@@ -807,6 +810,7 @@ public:
         peerServerTagServerName_.clear();
         history_ = History::Idle;
         hasMore_ = false;
+        canFetchAttachments_ = true;
         sending_ = Sending::Idle;
         composer_ = Composer::Ready;
         composing_ = Composing::New;
