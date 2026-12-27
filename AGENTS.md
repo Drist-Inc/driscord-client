@@ -8,6 +8,7 @@ Driscord client is a cross-platform `C++23`, `Qt 6 / QML`, Google WebRTC, and Li
 - Never use the middle dot (U+00B7) or the em dash (U+2014) in any text, including replies, UI strings, translations, documentation, and examples. Rephrase the sentence or use a comma, parentheses, or a line break.
 - After editing C++ sources or headers, run `./scripts/clang-format.sh -i <files>` (clang-format 22.1.8). Before handing off changes, run `./scripts/format.sh --check` and `git diff --check`.
 - Keep documentation concise and up to date when architecture, wire contracts, or runtime invariants change.
+- **README vs docs**: keep `README.md` focused on users and newcomers (product overview, features, supported platforms, capabilities/FPS, quick start, and links to `docs/`). Put deep technical specifications, configuration internals, toolchain tables, and test runbooks in `docs/`, not in `README.md`.
 
 ## Build & test
 
