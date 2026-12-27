@@ -1,0 +1,1914 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-12-27T04:28:53.493193+00:00",
+  "git_rev": "unknown",
+  "hardware": {
+    "hostname": "ryzen9-7900x-zen4",
+    "os": "Linux 7.3.8-zen1",
+    "arch": "x86_64",
+    "cpu_model": "AMD Ryzen 9 7900X 12-Core Processor",
+    "logical_cpus": 24,
+    "ram_gb": 61.9,
+    "gpu": "NVIDIA Corporation AD103 [GeForce RTX 4070 Ti SUPER] (rev a1); Advanced Micro Devices, Inc. [AMD/ATI] Raphael [Radeon 610M] (rev c2)",
+    "label": "ryzen9-7900x-zen4"
+  },
+  "runs": 3,
+  "pre_run_cpu_busy_pct": [
+    1.2,
+    0.2,
+    0.1
+  ],
+  "errors": [],
+  "metrics": [
+    {
+      "suite": "client_data",
+      "name": "json_decode.server_1000_members",
+      "runs": 3,
+      "median_us": 438.71,
+      "min_us": 433.7,
+      "max_us": 481.03,
+      "spread_pct": 10.8,
+      "p95_us": 444.61,
+      "cpu_us": 437.38,
+      "allocs": 5017.0,
+      "bytes": 3351725.0,
+      "raw_wall_us": [
+        433.7,
+        438.71,
+        481.03
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "json_decode.history_200_messages",
+      "runs": 3,
+      "median_us": 91.1,
+      "min_us": 90.28,
+      "max_us": 101.17,
+      "spread_pct": 12.0,
+      "p95_us": 94.24,
+      "cpu_us": 90.84,
+      "allocs": 611.0,
+      "bytes": 800173.0,
+      "raw_wall_us": [
+        90.28,
+        91.1,
+        101.17
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "chat.to_html_plain_500msgs",
+      "runs": 3,
+      "median_us": 469.42,
+      "min_us": 469.29,
+      "max_us": 519.85,
+      "spread_pct": 10.8,
+      "p95_us": 474.97,
+      "cpu_us": 468.55,
+      "allocs": 500.0,
+      "bytes": 81890.0,
+      "raw_wall_us": [
+        469.29,
+        469.42,
+        519.85
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "chat.to_html_mentions_emoji_500msgs",
+      "runs": 3,
+      "median_us": 1113.89,
+      "min_us": 1110.66,
+      "max_us": 1236.15,
+      "spread_pct": 11.3,
+      "p95_us": 1119.48,
+      "cpu_us": 1111.06,
+      "allocs": 3401.0,
+      "bytes": 479686.0,
+      "raw_wall_us": [
+        1110.66,
+        1113.89,
+        1236.15
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "roster.directory_members_refresh_1000",
+      "runs": 3,
+      "median_us": 2111.44,
+      "min_us": 2081.77,
+      "max_us": 2182.67,
+      "spread_pct": 4.8,
+      "p95_us": 3594.74,
+      "cpu_us": 2104.78,
+      "allocs": 24272.04,
+      "bytes": 2822570.0,
+      "raw_wall_us": [
+        2081.77,
+        2111.44,
+        2182.67
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "feed.chat_feed_refresh_100",
+      "runs": 3,
+      "median_us": 221.35,
+      "min_us": 216.89,
+      "max_us": 226.02,
+      "spread_pct": 4.1,
+      "p95_us": 235.77,
+      "cpu_us": 220.81,
+      "allocs": 3662.52,
+      "bytes": 336881.0,
+      "raw_wall_us": [
+        216.89,
+        221.35,
+        226.02
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "timeline.cold_300msgs_60att",
+      "runs": 3,
+      "median_us": 3976.76,
+      "min_us": 3961.98,
+      "max_us": 3988.46,
+      "spread_pct": 0.7,
+      "p95_us": 4081.38,
+      "cpu_us": 3963.1,
+      "allocs": 47841.0,
+      "bytes": 4843742.0,
+      "raw_wall_us": [
+        3961.98,
+        3976.76,
+        3988.46
+      ]
+    },
+    {
+      "suite": "client_data",
+      "name": "timeline.incremental_1msg_in_300",
+      "runs": 3,
+      "median_us": 294.0,
+      "min_us": 292.68,
+      "max_us": 302.64,
+      "spread_pct": 3.4,
+      "p95_us": 354.78,
+      "cpu_us": 292.74,
+      "allocs": 315.14,
+      "bytes": 116598.0,
+      "raw_wall_us": [
+        292.68,
+        294.0,
+        302.64
+      ]
+    },
+    {
+      "suite": "storage",
+      "name": "encrypted_cache.read_50_hits_in_500",
+      "runs": 3,
+      "median_us": 985.51,
+      "min_us": 980.74,
+      "max_us": 1314.07,
+      "spread_pct": 33.8,
+      "p95_us": 1141.1,
+      "cpu_us": 1122.83,
+      "allocs": 2700.13,
+      "bytes": 3024692.0,
+      "raw_wall_us": [
+        980.74,
+        985.51,
+        1314.07
+      ]
+    },
+    {
+      "suite": "storage",
+      "name": "encrypted_cache.read_50_misses_in_500",
+      "runs": 3,
+      "median_us": 720.48,
+      "min_us": 710.99,
+      "max_us": 993.0,
+      "spread_pct": 39.1,
+      "p95_us": 879.6,
+      "cpu_us": 850.03,
+      "allocs": 2600.13,
+      "bytes": 491899.0,
+      "raw_wall_us": [
+        710.99,
+        720.48,
+        993.0
+      ]
+    },
+    {
+      "suite": "storage",
+      "name": "encrypted_cache.write_25_in_500",
+      "runs": 3,
+      "median_us": 1143.24,
+      "min_us": 1139.82,
+      "max_us": 1169.6,
+      "spread_pct": 2.6,
+      "p95_us": 1282.12,
+      "cpu_us": 1217.94,
+      "allocs": 1575.0,
+      "bytes": 795480.0,
+      "raw_wall_us": [
+        1139.82,
+        1143.24,
+        1169.6
+      ]
+    },
+    {
+      "suite": "storage",
+      "name": "attachment_cache.trim_under_quota_500",
+      "runs": 3,
+      "median_us": 0.91,
+      "min_us": 0.9,
+      "max_us": 1.6,
+      "spread_pct": 76.9,
+      "p95_us": 1.01,
+      "cpu_us": 0.96,
+      "allocs": 0.76,
+      "bytes": 746.0,
+      "raw_wall_us": [
+        0.9,
+        0.91,
+        1.6
+      ]
+    },
+    {
+      "suite": "spaces",
+      "name": "spaces.scene_construct",
+      "runs": 3,
+      "median_us": 25.88,
+      "min_us": 25.73,
+      "max_us": 27.52,
+      "spread_pct": 6.9,
+      "p95_us": 32.92,
+      "cpu_us": 26.07,
+      "allocs": 556.0,
+      "bytes": 100704.0,
+      "raw_wall_us": [
+        25.73,
+        25.88,
+        27.52
+      ]
+    },
+    {
+      "suite": "spaces",
+      "name": "spaces.cutaway_avatar_step_12occ",
+      "runs": 3,
+      "median_us": 12.09,
+      "min_us": 12.06,
+      "max_us": 12.12,
+      "spread_pct": 0.5,
+      "p95_us": 13.23,
+      "cpu_us": 12.14,
+      "allocs": 352.0,
+      "bytes": 21976.0,
+      "raw_wall_us": [
+        12.06,
+        12.09,
+        12.12
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "DesktopVideoSource.submit_bgra 1080p60 (no preview)",
+      "runs": 3,
+      "median_us": 249.38,
+      "min_us": 230.12,
+      "max_us": 252.93,
+      "spread_pct": 9.1,
+      "p95_us": 257.27,
+      "cpu_us": 248.09,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        230.12,
+        249.38,
+        252.93
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "DesktopVideoSource.submit_bgra 1080p60 (preview 720p30)",
+      "runs": 3,
+      "median_us": 503.67,
+      "min_us": 490.95,
+      "max_us": 506.7,
+      "spread_pct": 3.1,
+      "p95_us": 507.67,
+      "cpu_us": 501.53,
+      "allocs": 0.5,
+      "bytes": 3872.0,
+      "raw_wall_us": [
+        490.95,
+        503.67,
+        506.7
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "dcapture_bridge.clone_cpu_frame 1080p60",
+      "runs": 3,
+      "median_us": 167.86,
+      "min_us": 167.67,
+      "max_us": 171.04,
+      "spread_pct": 2.0,
+      "p95_us": 172.36,
+      "cpu_us": 166.74,
+      "allocs": 1.0,
+      "bytes": 8294447.0,
+      "raw_wall_us": [
+        167.67,
+        167.86,
+        171.04
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "capture_preview.copy_bgra same-size 1080p60",
+      "runs": 3,
+      "median_us": 174.22,
+      "min_us": 173.0,
+      "max_us": 184.35,
+      "spread_pct": 6.5,
+      "p95_us": 178.96,
+      "cpu_us": 173.08,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        173.0,
+        174.22,
+        184.35
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "DesktopVideoSource.submit_bgra 1440p60 (no preview)",
+      "runs": 3,
+      "median_us": 662.77,
+      "min_us": 661.7,
+      "max_us": 684.42,
+      "spread_pct": 3.4,
+      "p95_us": 673.56,
+      "cpu_us": 660.23,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        661.7,
+        662.77,
+        684.42
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "DesktopVideoSource.submit_bgra 1440p60 (preview 720p30)",
+      "runs": 3,
+      "median_us": 974.75,
+      "min_us": 966.2,
+      "max_us": 999.82,
+      "spread_pct": 3.4,
+      "p95_us": 981.48,
+      "cpu_us": 970.77,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        966.2,
+        974.75,
+        999.82
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "dcapture_bridge.clone_cpu_frame 1440p60",
+      "runs": 3,
+      "median_us": 451.68,
+      "min_us": 444.7,
+      "max_us": 452.7,
+      "spread_pct": 1.8,
+      "p95_us": 455.8,
+      "cpu_us": 448.74,
+      "allocs": 1.0,
+      "bytes": 14745647.0,
+      "raw_wall_us": [
+        444.7,
+        451.68,
+        452.7
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "capture_preview.copy_bgra same-size 1440p60",
+      "runs": 3,
+      "median_us": 453.82,
+      "min_us": 446.92,
+      "max_us": 461.24,
+      "spread_pct": 3.2,
+      "p95_us": 465.44,
+      "cpu_us": 451.49,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        446.92,
+        453.82,
+        461.24
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "CameraVideoSource.submit I420 1080p->720p adapt",
+      "runs": 3,
+      "median_us": 181.85,
+      "min_us": 180.94,
+      "max_us": 194.75,
+      "spread_pct": 7.6,
+      "p95_us": 182.56,
+      "cpu_us": 181.32,
+      "allocs": 3.0,
+      "bytes": 4029.0,
+      "raw_wall_us": [
+        180.94,
+        181.85,
+        194.75
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "CameraVideoSource.submit YV12 1080p->720p adapt",
+      "runs": 3,
+      "median_us": 182.17,
+      "min_us": 181.34,
+      "max_us": 189.96,
+      "spread_pct": 4.7,
+      "p95_us": 182.8,
+      "cpu_us": 181.62,
+      "allocs": 3.0,
+      "bytes": 4029.0,
+      "raw_wall_us": [
+        181.34,
+        182.17,
+        189.96
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "CameraVideoSource.submit NV12 1080p->720p adapt",
+      "runs": 3,
+      "median_us": 166.16,
+      "min_us": 165.78,
+      "max_us": 174.26,
+      "spread_pct": 5.1,
+      "p95_us": 169.57,
+      "cpu_us": 165.65,
+      "allocs": 2.0,
+      "bytes": 3966.0,
+      "raw_wall_us": [
+        165.78,
+        166.16,
+        174.26
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "CameraVideoSource.submit RGBA 1080p->720p adapt",
+      "runs": 3,
+      "median_us": 324.89,
+      "min_us": 323.5,
+      "max_us": 325.2,
+      "spread_pct": 0.5,
+      "p95_us": 325.85,
+      "cpu_us": 323.8,
+      "allocs": 3.0,
+      "bytes": 4029.0,
+      "raw_wall_us": [
+        323.5,
+        324.89,
+        325.2
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge sync  I420 1080p60",
+      "runs": 3,
+      "median_us": 19.15,
+      "min_us": 13.59,
+      "max_us": 19.19,
+      "spread_pct": 29.2,
+      "p95_us": 19.43,
+      "cpu_us": 19.07,
+      "allocs": 7.0,
+      "bytes": 65968.0,
+      "raw_wall_us": [
+        13.59,
+        19.15,
+        19.19
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge sync  NV12 1080p60",
+      "runs": 3,
+      "median_us": 19.01,
+      "min_us": 16.8,
+      "max_us": 19.22,
+      "spread_pct": 12.7,
+      "p95_us": 20.14,
+      "cpu_us": 18.96,
+      "allocs": 7.0,
+      "bytes": 65968.0,
+      "raw_wall_us": [
+        16.8,
+        19.01,
+        19.22
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge async I420 1080p60",
+      "runs": 3,
+      "median_us": 14.58,
+      "min_us": 11.44,
+      "max_us": 15.13,
+      "spread_pct": 25.3,
+      "p95_us": 15.3,
+      "cpu_us": 14.53,
+      "allocs": 7.25,
+      "bytes": 66080.0,
+      "raw_wall_us": [
+        11.44,
+        14.58,
+        15.13
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge async NV12 1080p60",
+      "runs": 3,
+      "median_us": 15.14,
+      "min_us": 11.47,
+      "max_us": 15.16,
+      "spread_pct": 24.4,
+      "p95_us": 15.19,
+      "cpu_us": 15.04,
+      "allocs": 7.25,
+      "bytes": 66080.0,
+      "raw_wall_us": [
+        11.47,
+        15.14,
+        15.16
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge sync  I420 1440p60",
+      "runs": 3,
+      "median_us": 13.55,
+      "min_us": 13.51,
+      "max_us": 18.85,
+      "spread_pct": 39.4,
+      "p95_us": 18.92,
+      "cpu_us": 13.48,
+      "allocs": 7.0,
+      "bytes": 65968.0,
+      "raw_wall_us": [
+        13.51,
+        13.55,
+        18.85
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge sync  NV12 1440p60",
+      "runs": 3,
+      "median_us": 19.11,
+      "min_us": 18.78,
+      "max_us": 19.36,
+      "spread_pct": 3.0,
+      "p95_us": 20.93,
+      "cpu_us": 19.07,
+      "allocs": 7.0,
+      "bytes": 65968.0,
+      "raw_wall_us": [
+        18.78,
+        19.11,
+        19.36
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge async I420 1440p60",
+      "runs": 3,
+      "median_us": 14.31,
+      "min_us": 12.58,
+      "max_us": 15.23,
+      "spread_pct": 18.5,
+      "p95_us": 15.23,
+      "cpu_us": 14.29,
+      "allocs": 7.25,
+      "bytes": 66080.0,
+      "raw_wall_us": [
+        12.58,
+        14.31,
+        15.23
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HardwareEncoder+Bridge async NV12 1440p60",
+      "runs": 3,
+      "median_us": 15.17,
+      "min_us": 11.24,
+      "max_us": 15.31,
+      "spread_pct": 26.8,
+      "p95_us": 15.74,
+      "cpu_us": 15.09,
+      "allocs": 7.25,
+      "bytes": 66080.0,
+      "raw_wall_us": [
+        11.24,
+        15.17,
+        15.31
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HybridRtp.encode_delta_ui 1080p60",
+      "runs": 3,
+      "median_us": 481.58,
+      "min_us": 481.26,
+      "max_us": 488.69,
+      "spread_pct": 1.5,
+      "p95_us": 488.62,
+      "cpu_us": 479.73,
+      "allocs": 5.6,
+      "bytes": 999.0,
+      "raw_wall_us": [
+        481.26,
+        481.58,
+        488.69
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HybridRtp.decode_delta_ui 1080p60",
+      "runs": 3,
+      "median_us": 664.22,
+      "min_us": 662.34,
+      "max_us": 691.54,
+      "spread_pct": 4.4,
+      "p95_us": 1071.16,
+      "cpu_us": 661.01,
+      "allocs": 5.0,
+      "bytes": 832.0,
+      "raw_wall_us": [
+        662.34,
+        664.22,
+        691.54
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HybridRtp.encode_delta_ui 1440p60",
+      "runs": 3,
+      "median_us": 1170.85,
+      "min_us": 1168.83,
+      "max_us": 1177.72,
+      "spread_pct": 0.8,
+      "p95_us": 1183.25,
+      "cpu_us": 1165.89,
+      "allocs": 5.6,
+      "bytes": 1767.0,
+      "raw_wall_us": [
+        1168.83,
+        1170.85,
+        1177.72
+      ]
+    },
+    {
+      "suite": "video_core",
+      "name": "HybridRtp.decode_delta_ui 1440p60",
+      "runs": 3,
+      "median_us": 2121.04,
+      "min_us": 1968.56,
+      "max_us": 2170.18,
+      "spread_pct": 9.5,
+      "p95_us": 3187.36,
+      "cpu_us": 2112.32,
+      "allocs": 5.0,
+      "bytes": 1408.0,
+      "raw_wall_us": [
+        1968.56,
+        2121.04,
+        2170.18
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur NV12 720p",
+      "runs": 3,
+      "median_us": 3614.8,
+      "min_us": 3603.66,
+      "max_us": 3634.3,
+      "spread_pct": 0.8,
+      "p95_us": 3674.3,
+      "cpu_us": 3603.59,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3603.66,
+        3614.8,
+        3634.3
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur YUYV 720p",
+      "runs": 3,
+      "median_us": 3642.22,
+      "min_us": 3637.93,
+      "max_us": 3650.27,
+      "spread_pct": 0.3,
+      "p95_us": 3702.03,
+      "cpu_us": 3630.04,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3637.93,
+        3642.22,
+        3650.27
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur I420 720p",
+      "runs": 3,
+      "median_us": 3615.42,
+      "min_us": 3613.72,
+      "max_us": 3639.41,
+      "spread_pct": 0.7,
+      "p95_us": 3647.67,
+      "cpu_us": 3604.11,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3613.72,
+        3615.42,
+        3639.41
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur BGRA 720p",
+      "runs": 3,
+      "median_us": 3660.3,
+      "min_us": 3641.66,
+      "max_us": 3705.87,
+      "spread_pct": 1.8,
+      "p95_us": 3693.45,
+      "cpu_us": 3646.69,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3641.66,
+        3660.3,
+        3705.87
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur RGBA 720p",
+      "runs": 3,
+      "median_us": 3719.49,
+      "min_us": 3616.86,
+      "max_us": 3775.48,
+      "spread_pct": 4.3,
+      "p95_us": 3837.63,
+      "cpu_us": 3708.19,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3616.86,
+        3719.49,
+        3775.48
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.gpuPreview Blur NV12 720p",
+      "runs": 3,
+      "median_us": 3314.25,
+      "min_us": 3310.98,
+      "max_us": 3343.05,
+      "spread_pct": 1.0,
+      "p95_us": 3357.5,
+      "cpu_us": 3303.56,
+      "allocs": 5.0,
+      "bytes": 528.0,
+      "raw_wall_us": [
+        3310.98,
+        3314.25,
+        3343.05
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Image(2Ksq) NV12 720p",
+      "runs": 3,
+      "median_us": 2921.76,
+      "min_us": 2920.35,
+      "max_us": 2922.76,
+      "spread_pct": 0.1,
+      "p95_us": 2945.5,
+      "cpu_us": 2911.28,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        2920.35,
+        2921.76,
+        2922.76
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.gpuPreview Image(2Ksq) NV12 720p",
+      "runs": 3,
+      "median_us": 2733.33,
+      "min_us": 2712.55,
+      "max_us": 2748.22,
+      "spread_pct": 1.3,
+      "p95_us": 2788.98,
+      "cpu_us": 2724.35,
+      "allocs": 5.0,
+      "bytes": 528.0,
+      "raw_wall_us": [
+        2712.55,
+        2733.33,
+        2748.22
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur NV12 1080p",
+      "runs": 3,
+      "median_us": 4667.74,
+      "min_us": 4584.32,
+      "max_us": 4704.13,
+      "spread_pct": 2.6,
+      "p95_us": 4836.92,
+      "cpu_us": 4651.98,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        4584.32,
+        4667.74,
+        4704.13
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur YUYV 1080p",
+      "runs": 3,
+      "median_us": 4756.14,
+      "min_us": 4672.36,
+      "max_us": 4766.89,
+      "spread_pct": 2.0,
+      "p95_us": 4771.71,
+      "cpu_us": 4740.54,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        4672.36,
+        4756.14,
+        4766.89
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur I420 1080p",
+      "runs": 3,
+      "median_us": 4682.91,
+      "min_us": 4582.26,
+      "max_us": 4697.69,
+      "spread_pct": 2.5,
+      "p95_us": 4709.39,
+      "cpu_us": 4668.44,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        4582.26,
+        4682.91,
+        4697.69
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur BGRA 1080p",
+      "runs": 3,
+      "median_us": 4785.16,
+      "min_us": 4697.15,
+      "max_us": 4818.96,
+      "spread_pct": 2.5,
+      "p95_us": 4861.51,
+      "cpu_us": 4770.08,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        4697.15,
+        4785.16,
+        4818.96
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Blur RGBA 1080p",
+      "runs": 3,
+      "median_us": 4914.11,
+      "min_us": 4622.52,
+      "max_us": 4940.06,
+      "spread_pct": 6.5,
+      "p95_us": 4959.88,
+      "cpu_us": 4896.08,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        4622.52,
+        4914.11,
+        4940.06
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.gpuPreview Blur NV12 1080p",
+      "runs": 3,
+      "median_us": 3644.87,
+      "min_us": 3636.09,
+      "max_us": 3707.0,
+      "spread_pct": 1.9,
+      "p95_us": 3752.27,
+      "cpu_us": 3633.69,
+      "allocs": 5.0,
+      "bytes": 528.0,
+      "raw_wall_us": [
+        3636.09,
+        3644.87,
+        3707.0
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.e2e Image(2Ksq) NV12 1080p",
+      "runs": 3,
+      "median_us": 3974.49,
+      "min_us": 3917.76,
+      "max_us": 4076.45,
+      "spread_pct": 4.0,
+      "p95_us": 4034.77,
+      "cpu_us": 3960.95,
+      "allocs": 6.0,
+      "bytes": 560.0,
+      "raw_wall_us": [
+        3917.76,
+        3974.49,
+        4076.45
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "CameraEffects.gpuPreview Image(2Ksq) NV12 1080p",
+      "runs": 3,
+      "median_us": 2924.27,
+      "min_us": 2921.72,
+      "max_us": 2940.7,
+      "spread_pct": 0.6,
+      "p95_us": 3031.7,
+      "cpu_us": 2915.28,
+      "allocs": 5.0,
+      "bytes": 528.0,
+      "raw_wall_us": [
+        2921.72,
+        2924.27,
+        2940.7
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "VideoSinks.wrap NV12 unowned(copy) 1080p",
+      "runs": 3,
+      "median_us": 42.98,
+      "min_us": 42.91,
+      "max_us": 43.12,
+      "spread_pct": 0.5,
+      "p95_us": 50.02,
+      "cpu_us": 42.94,
+      "allocs": 4.0,
+      "bytes": 3110815.0,
+      "raw_wall_us": [
+        42.91,
+        42.98,
+        43.12
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "VideoSinks.wrap BGRA unowned(copy) 1080p",
+      "runs": 3,
+      "median_us": 122.59,
+      "min_us": 121.65,
+      "max_us": 125.7,
+      "spread_pct": 3.3,
+      "p95_us": 124.38,
+      "cpu_us": 122.2,
+      "allocs": 4.0,
+      "bytes": 8294775.0,
+      "raw_wall_us": [
+        121.65,
+        122.59,
+        125.7
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "FusedVideoOutput.swRender NV12 1080p",
+      "runs": 3,
+      "median_us": 114.09,
+      "min_us": 114.03,
+      "max_us": 118.05,
+      "spread_pct": 3.5,
+      "p95_us": 117.23,
+      "cpu_us": 113.66,
+      "allocs": 38.0,
+      "bytes": 604206.0,
+      "raw_wall_us": [
+        114.03,
+        114.09,
+        118.05
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "FusedVideoOutput.swRender I420 1080p",
+      "runs": 3,
+      "median_us": 81.67,
+      "min_us": 81.42,
+      "max_us": 83.91,
+      "spread_pct": 3.0,
+      "p95_us": 83.41,
+      "cpu_us": 81.46,
+      "allocs": 39.0,
+      "bytes": 604269.0,
+      "raw_wall_us": [
+        81.42,
+        81.67,
+        83.91
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "VideoSinks.wrap NV12 unowned(copy) 1440p",
+      "runs": 3,
+      "median_us": 78.67,
+      "min_us": 76.63,
+      "max_us": 79.18,
+      "spread_pct": 3.2,
+      "p95_us": 78.74,
+      "cpu_us": 78.39,
+      "allocs": 4.0,
+      "bytes": 5530015.0,
+      "raw_wall_us": [
+        76.63,
+        78.67,
+        79.18
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "VideoSinks.wrap BGRA unowned(copy) 1440p",
+      "runs": 3,
+      "median_us": 306.13,
+      "min_us": 296.63,
+      "max_us": 315.97,
+      "spread_pct": 6.3,
+      "p95_us": 317.24,
+      "cpu_us": 304.07,
+      "allocs": 4.0,
+      "bytes": 14745975.0,
+      "raw_wall_us": [
+        296.63,
+        306.13,
+        315.97
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "FusedVideoOutput.swRender NV12 1440p",
+      "runs": 3,
+      "median_us": 157.79,
+      "min_us": 155.24,
+      "max_us": 158.14,
+      "spread_pct": 1.8,
+      "p95_us": 163.69,
+      "cpu_us": 157.41,
+      "allocs": 38.0,
+      "bytes": 606766.0,
+      "raw_wall_us": [
+        155.24,
+        157.79,
+        158.14
+      ]
+    },
+    {
+      "suite": "video_app",
+      "name": "FusedVideoOutput.swRender I420 1440p",
+      "runs": 3,
+      "median_us": 119.22,
+      "min_us": 118.27,
+      "max_us": 119.57,
+      "spread_pct": 1.1,
+      "p95_us": 120.84,
+      "cpu_us": 119.05,
+      "allocs": 39.0,
+      "bytes": 606829.0,
+      "raw_wall_us": [
+        118.27,
+        119.22,
+        119.57
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_active_speech_loopback",
+      "runs": 3,
+      "median_us": 35.69,
+      "min_us": 35.4,
+      "max_us": 35.74,
+      "spread_pct": 1.0,
+      "p95_us": 42.35,
+      "cpu_us": 35.69,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        35.4,
+        35.69,
+        35.74
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_muted_mic_loopback",
+      "runs": 3,
+      "median_us": 33.95,
+      "min_us": 33.6,
+      "max_us": 34.06,
+      "spread_pct": 1.4,
+      "p95_us": 39.37,
+      "cpu_us": 33.95,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        33.6,
+        33.95,
+        34.06
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_muted_full_apm_rnnoise_agc",
+      "runs": 3,
+      "median_us": 34.93,
+      "min_us": 34.77,
+      "max_us": 35.11,
+      "spread_pct": 1.0,
+      "p95_us": 40.28,
+      "cpu_us": 34.93,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        34.77,
+        34.93,
+        35.11
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_active_full_apm_rnnoise_agc",
+      "runs": 3,
+      "median_us": 120.76,
+      "min_us": 120.43,
+      "max_us": 121.12,
+      "spread_pct": 0.6,
+      "p95_us": 157.92,
+      "cpu_us": 120.76,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        120.43,
+        120.76,
+        121.12
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_silent_native_render_speech",
+      "runs": 3,
+      "median_us": 27.8,
+      "min_us": 27.69,
+      "max_us": 28.05,
+      "spread_pct": 1.3,
+      "p95_us": 30.8,
+      "cpu_us": 27.8,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        27.69,
+        27.8,
+        28.05
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_native_render_during_loopback",
+      "runs": 3,
+      "median_us": 1.78,
+      "min_us": 1.76,
+      "max_us": 1.78,
+      "spread_pct": 1.1,
+      "p95_us": 1.8,
+      "cpu_us": 1.78,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        1.76,
+        1.78,
+        1.78
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_direct_analyze_render_loopback",
+      "runs": 3,
+      "median_us": 0.04,
+      "min_us": 0.04,
+      "max_us": 0.04,
+      "spread_pct": 0.0,
+      "p95_us": 0.06,
+      "cpu_us": 0.04,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.04,
+        0.04,
+        0.04
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "echo_disabled_speech",
+      "runs": 3,
+      "median_us": 7.46,
+      "min_us": 7.46,
+      "max_us": 7.47,
+      "spread_pct": 0.1,
+      "p95_us": 7.51,
+      "cpu_us": 7.46,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        7.46,
+        7.46,
+        7.47
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_rnnoise_autovad_noisy_speech",
+      "runs": 3,
+      "median_us": 65.58,
+      "min_us": 65.53,
+      "max_us": 65.98,
+      "spread_pct": 0.7,
+      "p95_us": 69.65,
+      "cpu_us": 65.58,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        65.53,
+        65.58,
+        65.98
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_rnnoise_autovad_room_noise",
+      "runs": 3,
+      "median_us": 69.42,
+      "min_us": 69.2,
+      "max_us": 69.48,
+      "spread_pct": 0.4,
+      "p95_us": 73.43,
+      "cpu_us": 69.42,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        69.2,
+        69.42,
+        69.48
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_rnnoise_autovad_digital_zero",
+      "runs": 3,
+      "median_us": 0.18,
+      "min_us": 0.18,
+      "max_us": 0.19,
+      "spread_pct": 5.6,
+      "p95_us": 0.2,
+      "cpu_us": 0.18,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.18,
+        0.18,
+        0.19
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_rnnoise_thresh_noisy_speech",
+      "runs": 3,
+      "median_us": 65.08,
+      "min_us": 64.87,
+      "max_us": 65.23,
+      "spread_pct": 0.6,
+      "p95_us": 68.67,
+      "cpu_us": 65.08,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        64.87,
+        65.08,
+        65.23
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_rnnoise_thresh_digital_zero",
+      "runs": 3,
+      "median_us": 0.18,
+      "min_us": 0.18,
+      "max_us": 0.19,
+      "spread_pct": 5.6,
+      "p95_us": 0.2,
+      "cpu_us": 0.18,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.18,
+        0.18,
+        0.19
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_off_autovad_room_noise",
+      "runs": 3,
+      "median_us": 3.62,
+      "min_us": 3.61,
+      "max_us": 3.68,
+      "spread_pct": 1.9,
+      "p95_us": 3.7,
+      "cpu_us": 3.62,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        3.61,
+        3.62,
+        3.68
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_off_autovad_digital_zero",
+      "runs": 3,
+      "median_us": 0.19,
+      "min_us": 0.19,
+      "max_us": 0.19,
+      "spread_pct": 0.0,
+      "p95_us": 0.2,
+      "cpu_us": 0.19,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.19,
+        0.19,
+        0.19
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "mic_off_thresh_digital_zero",
+      "runs": 3,
+      "median_us": 0.19,
+      "min_us": 0.18,
+      "max_us": 0.19,
+      "spread_pct": 5.3,
+      "p95_us": 0.2,
+      "cpu_us": 0.19,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.18,
+        0.19,
+        0.19
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c10_loss0_speech",
+      "runs": 3,
+      "median_us": 161.53,
+      "min_us": 161.52,
+      "max_us": 161.64,
+      "spread_pct": 0.1,
+      "p95_us": 174.88,
+      "cpu_us": 161.53,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        161.52,
+        161.53,
+        161.64
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c9_loss0_speech",
+      "runs": 3,
+      "median_us": 161.79,
+      "min_us": 161.45,
+      "max_us": 161.91,
+      "spread_pct": 0.3,
+      "p95_us": 174.97,
+      "cpu_us": 161.79,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        161.45,
+        161.79,
+        161.91
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c9_loss0_speech",
+      "runs": 3,
+      "median_us": 110.26,
+      "min_us": 110.07,
+      "max_us": 110.57,
+      "spread_pct": 0.5,
+      "p95_us": 115.64,
+      "cpu_us": 110.26,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        110.07,
+        110.26,
+        110.57
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c6_loss0_speech",
+      "runs": 3,
+      "median_us": 133.03,
+      "min_us": 133.0,
+      "max_us": 133.32,
+      "spread_pct": 0.2,
+      "p95_us": 145.19,
+      "cpu_us": 133.03,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        133.0,
+        133.03,
+        133.32
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c6_loss0_speech",
+      "runs": 3,
+      "median_us": 87.14,
+      "min_us": 87.12,
+      "max_us": 87.15,
+      "spread_pct": 0.0,
+      "p95_us": 91.94,
+      "cpu_us": 87.14,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        87.12,
+        87.14,
+        87.15
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c5_loss0_speech",
+      "runs": 3,
+      "median_us": 136.38,
+      "min_us": 136.18,
+      "max_us": 136.58,
+      "spread_pct": 0.3,
+      "p95_us": 147.63,
+      "cpu_us": 136.38,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        136.18,
+        136.38,
+        136.58
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c5_loss0_speech",
+      "runs": 3,
+      "median_us": 87.8,
+      "min_us": 87.51,
+      "max_us": 89.72,
+      "spread_pct": 2.5,
+      "p95_us": 92.67,
+      "cpu_us": 87.8,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        87.51,
+        87.8,
+        89.72
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c9_loss5_speech",
+      "runs": 3,
+      "median_us": 161.62,
+      "min_us": 161.35,
+      "max_us": 161.88,
+      "spread_pct": 0.3,
+      "p95_us": 174.72,
+      "cpu_us": 161.62,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        161.35,
+        161.62,
+        161.88
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c9_loss5_speech",
+      "runs": 3,
+      "median_us": 140.97,
+      "min_us": 140.94,
+      "max_us": 141.12,
+      "spread_pct": 0.1,
+      "p95_us": 153.04,
+      "cpu_us": 140.97,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        140.94,
+        140.97,
+        141.12
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c9_loss10_speech",
+      "runs": 3,
+      "median_us": 160.69,
+      "min_us": 160.38,
+      "max_us": 160.74,
+      "spread_pct": 0.2,
+      "p95_us": 174.18,
+      "cpu_us": 160.69,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        160.38,
+        160.69,
+        160.74
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c9_loss10_speech",
+      "runs": 3,
+      "median_us": 140.91,
+      "min_us": 140.82,
+      "max_us": 141.13,
+      "spread_pct": 0.2,
+      "p95_us": 153.94,
+      "cpu_us": 140.91,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        140.82,
+        140.91,
+        141.13
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c6_loss10_speech",
+      "runs": 3,
+      "median_us": 131.59,
+      "min_us": 131.52,
+      "max_us": 131.78,
+      "spread_pct": 0.2,
+      "p95_us": 144.16,
+      "cpu_us": 131.59,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        131.52,
+        131.59,
+        131.78
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c5_loss10_speech",
+      "runs": 3,
+      "median_us": 134.8,
+      "min_us": 134.74,
+      "max_us": 135.78,
+      "spread_pct": 0.8,
+      "p95_us": 146.18,
+      "cpu_us": 134.8,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        134.74,
+        134.8,
+        135.78
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred1_c9_loss0_silence_dtx",
+      "runs": 3,
+      "median_us": 103.59,
+      "min_us": 103.57,
+      "max_us": 103.74,
+      "spread_pct": 0.2,
+      "p95_us": 107.04,
+      "cpu_us": 103.59,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        103.57,
+        103.59,
+        103.74
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_64k_dred0_c9_loss0_silence_dtx",
+      "runs": 3,
+      "median_us": 14.96,
+      "min_us": 14.92,
+      "max_us": 14.97,
+      "spread_pct": 0.3,
+      "p95_us": 15.01,
+      "cpu_us": 14.96,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        14.92,
+        14.96,
+        14.97
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_128k_dred1_c9_loss0_speech",
+      "runs": 3,
+      "median_us": 167.1,
+      "min_us": 166.35,
+      "max_us": 167.11,
+      "spread_pct": 0.5,
+      "p95_us": 179.11,
+      "cpu_us": 167.1,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        166.35,
+        167.1,
+        167.11
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_128k_dred0_c9_loss0_speech",
+      "runs": 3,
+      "median_us": 53.15,
+      "min_us": 53.11,
+      "max_us": 53.25,
+      "spread_pct": 0.3,
+      "p95_us": 55.61,
+      "cpu_us": 53.15,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        53.11,
+        53.15,
+        53.25
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "opus_128k_dred1_c6_loss0_speech",
+      "runs": 3,
+      "median_us": 141.0,
+      "min_us": 140.82,
+      "max_us": 141.04,
+      "spread_pct": 0.2,
+      "p95_us": 153.17,
+      "cpu_us": 141.0,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        140.82,
+        141.0,
+        141.04
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "sysaudio_playout_cb_active_noop_transport",
+      "runs": 3,
+      "median_us": 0.01,
+      "min_us": 0.01,
+      "max_us": 0.01,
+      "spread_pct": 0.0,
+      "p95_us": 0.03,
+      "cpu_us": 0.01,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.01,
+        0.01,
+        0.01
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "sysaudio_playout_cb_active_zero_fill",
+      "runs": 3,
+      "median_us": 0.02,
+      "min_us": 0.02,
+      "max_us": 0.02,
+      "spread_pct": 0.0,
+      "p95_us": 0.04,
+      "cpu_us": 0.02,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.02,
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "sysaudio_playout_cb_null_transport",
+      "runs": 3,
+      "median_us": 0.02,
+      "min_us": 0.02,
+      "max_us": 0.02,
+      "spread_pct": 0.0,
+      "p95_us": 0.04,
+      "cpu_us": 0.02,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.02,
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "suite": "audio_dsp",
+      "name": "sysaudio_capture_cb_active_noop_transport",
+      "runs": 3,
+      "median_us": 0.01,
+      "min_us": 0.01,
+      "max_us": 0.01,
+      "spread_pct": 0.0,
+      "p95_us": 0.03,
+      "cpu_us": 0.01,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        0.01,
+        0.01,
+        0.01
+      ]
+    },
+    {
+      "suite": "startup",
+      "name": "prepare_graphics_ms",
+      "runs": 3,
+      "median_us": 50.0,
+      "min_us": 40.0,
+      "max_us": 50.0,
+      "spread_pct": 20.0,
+      "p95_us": 50.0,
+      "cpu_us": 0.0,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        40.0,
+        50.0,
+        50.0
+      ]
+    },
+    {
+      "suite": "startup",
+      "name": "app_ctor_ms",
+      "runs": 3,
+      "median_us": 356470.0,
+      "min_us": 354950.0,
+      "max_us": 361510.0,
+      "spread_pct": 1.8,
+      "p95_us": 356470.0,
+      "cpu_us": 0.0,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        354950.0,
+        356470.0,
+        361510.0
+      ]
+    },
+    {
+      "suite": "startup",
+      "name": "qml_load_ms",
+      "runs": 3,
+      "median_us": 140780.0,
+      "min_us": 140110.0,
+      "max_us": 142720.0,
+      "spread_pct": 1.9,
+      "p95_us": 140780.0,
+      "cpu_us": 0.0,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        140110.0,
+        140780.0,
+        142720.0
+      ]
+    },
+    {
+      "suite": "startup",
+      "name": "first_frame_ms",
+      "runs": 3,
+      "median_us": 3180.0,
+      "min_us": 2980.0,
+      "max_us": 3220.0,
+      "spread_pct": 7.5,
+      "p95_us": 3180.0,
+      "cpu_us": 0.0,
+      "allocs": 0.0,
+      "bytes": 0.0,
+      "raw_wall_us": [
+        2980.0,
+        3180.0,
+        3220.0
+      ]
+    },
+    {
+      "suite": "startup",
+      "name": "total_ms",
+      "runs": 3,
+      "median_us": 533150.0,
+      "min_us": 519790.0,
+      "max_us": 536200.0,
+      "spread_pct": 3.1,
+      "p95_us": 533150.0,
+      "cpu_us": 0.0,
+      "allocs": 0.0,
+      "bytes": 249774080.0,
+      "raw_wall_us": [
+        519790.0,
+        533150.0,
+        536200.0
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 #include "media/video/codecs/hardware_encoder.hpp"
 #include "media/video/codecs/hardware_encoding.hpp"
 #include "media/video/codecs/hwvideo_bridge.hpp"
+#include "media/video/codecs/hybrid_rtp.hpp"
 #include "media/video/screen/capture_preview.hpp"
 #include "media/video/screen/dcapture_bridge.hpp"
 #include "media/video/screen/video_source.hpp"
@@ -577,6 +578,206 @@ int main(int argc, char** argv) {
                 print_row(name.c_str(), r);
             }
         }
+    }
+
+    // 4. HYBRIDTILE1 RTP encode & decode (1080p60 & 1440p60)
+    struct NullBaseVideoEncoder final : webrtc::VideoEncoder {
+        webrtc::EncodedImageCallback* cb = nullptr;
+        int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+        int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* callback) override {
+            cb = callback;
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
+        int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>* types) override {
+            if (!cb)
+                return WEBRTC_VIDEO_CODEC_OK;
+            static constexpr uint8_t kMinimalNal[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00};
+            auto buf = webrtc::EncodedImageBuffer::Create(kMinimalNal, sizeof(kMinimalNal));
+            webrtc::EncodedImage img;
+            img.SetEncodedData(buf);
+            img.SetRtpTimestamp(frame.rtp_timestamp());
+            img._encodedWidth = static_cast<uint32_t>(frame.width());
+            img._encodedHeight = static_cast<uint32_t>(frame.height());
+            img._frameType = (types && !types->empty() && (*types)[0] == webrtc::VideoFrameType::kVideoFrameKey)
+                                 ? webrtc::VideoFrameType::kVideoFrameKey
+                                 : webrtc::VideoFrameType::kVideoFrameDelta;
+            cb->OnEncodedImage(img, nullptr);
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
+        void SetRates(const RateControlParameters&) override {}
+        EncoderInfo GetEncoderInfo() const override {
+            EncoderInfo info;
+            info.implementation_name = "NullBaseH264";
+            return info;
+        }
+    };
+
+    struct NullBaseVideoDecoder final : webrtc::VideoDecoder {
+        webrtc::DecodedImageCallback* cb = nullptr;
+        webrtc::scoped_refptr<webrtc::I420Buffer> frame_buf;
+        int w = 0;
+        int h = 0;
+        bool Configure(const Settings&) override { return true; }
+        int32_t Decode(const webrtc::EncodedImage& input, int64_t) override {
+            if (!cb)
+                return WEBRTC_VIDEO_CODEC_OK;
+            const int fw = input._encodedWidth > 0 ? static_cast<int>(input._encodedWidth) : std::max(w, 64);
+            const int fh = input._encodedHeight > 0 ? static_cast<int>(input._encodedHeight) : std::max(h, 64);
+            if (!frame_buf || w != fw || h != fh) {
+                w = fw;
+                h = fh;
+                frame_buf = make_i420(w, h, 3);
+            }
+            auto vf = webrtc::VideoFrame::Builder()
+                          .set_video_frame_buffer(frame_buf)
+                          .set_rtp_timestamp(input.RtpTimestamp())
+                          .build();
+            cb->Decoded(vf);
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
+        int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* callback) override {
+            cb = callback;
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
+        int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+    };
+
+    struct CaptureEncodedCallback final : webrtc::EncodedImageCallback {
+        std::vector<uint8_t> last_payload;
+        webrtc::VideoFrameType last_type = webrtc::VideoFrameType::kVideoFrameDelta;
+        uint32_t last_w = 0;
+        uint32_t last_h = 0;
+        uint64_t count = 0;
+        Result OnEncodedImage(const webrtc::EncodedImage& image, const webrtc::CodecSpecificInfo*) override {
+            if (image.size() > 0 && image.data() != nullptr) {
+                last_payload.assign(image.data(), image.data() + image.size());
+            }
+            last_type = image._frameType;
+            last_w = image._encodedWidth;
+            last_h = image._encodedHeight;
+            ++count;
+            return Result(Result::OK);
+        }
+        void OnFrameDropped(uint32_t, int, bool) override {}
+    };
+
+    struct NullDecodedCallback final : webrtc::DecodedImageCallback {
+        uint64_t frames = 0;
+        int32_t Decoded(webrtc::VideoFrame&) override {
+            ++frames;
+            return 0;
+        }
+        void Decoded(webrtc::VideoFrame&, std::optional<int32_t>, std::optional<uint8_t>) override { ++frames; }
+    };
+
+    for (const auto [w, h, label] : {std::tuple{1920, 1080, "1080p60"}, std::tuple{2560, 1440, "1440p60"}}) {
+        const std::string enc_name = std::string("HybridRtp.encode_delta_ui ") + label;
+        const std::string dec_name = std::string("HybridRtp.decode_delta_ui ") + label;
+        if (!want(enc_name.c_str()) && !want(dec_name.c_str()))
+            continue;
+
+        const uint32_t stride = static_cast<uint32_t>(w) * 4;
+        auto base_pixels = std::make_shared<std::vector<uint8_t>>(make_bgra(w, h, 10));
+        auto alt_pixels = std::make_shared<std::vector<uint8_t>>(*base_pixels);
+        // Modify ~15% of the screen (simulated UI/scroll region) between frames.
+        const int dirty_h = h / 4;
+        for (int y = h / 4; y < h / 4 + dirty_h; ++y) {
+            uint8_t* row = alt_pixels->data() + static_cast<size_t>(y) * stride;
+            for (int x = w / 6; x < (w * 5) / 6; ++x) {
+                row[x * 4 + 0] ^= 0x37;
+                row[x * 4 + 1] ^= 0x55;
+                row[x * 4 + 2] ^= 0x19;
+            }
+        }
+        auto buf_a = rdp::makeBgraFrameBuffer(base_pixels, static_cast<uint32_t>(w), static_cast<uint32_t>(h), stride);
+        auto buf_b = rdp::makeBgraFrameBuffer(alt_pixels, static_cast<uint32_t>(w), static_cast<uint32_t>(h), stride);
+
+        auto encoder = rdp::createHybridRtpEncoder(std::make_unique<NullBaseVideoEncoder>());
+        CaptureEncodedCallback enc_cb;
+        encoder->RegisterEncodeCompleteCallback(&enc_cb);
+
+        webrtc::VideoCodec codec{};
+        codec.codecType = webrtc::kVideoCodecGeneric;
+        codec.width = static_cast<uint16_t>(w);
+        codec.height = static_cast<uint16_t>(h);
+        codec.maxFramerate = 60;
+        codec.startBitrate = 12000;
+        codec.maxBitrate = 20000;
+        codec.mode = webrtc::VideoCodecMode::kScreensharing;
+        const webrtc::VideoEncoder::Settings enc_settings{webrtc::VideoEncoder::Capabilities(false), 4, 1200};
+        require(encoder->InitEncode(&codec, enc_settings) == WEBRTC_VIDEO_CODEC_OK, "HybridRtp InitEncode failed");
+
+        auto decoder = rdp::createHybridRtpDecoder(std::make_unique<NullBaseVideoDecoder>());
+        NullDecodedCallback dec_cb;
+        decoder->RegisterDecodeCompleteCallback(&dec_cb);
+        webrtc::VideoDecoder::Settings dec_settings;
+        dec_settings.set_codec_type(webrtc::kVideoCodecGeneric);
+        require(decoder->Configure(dec_settings), "HybridRtp Configure failed");
+
+        // Prime keyframe so subsequent frames are delta TC44 updates.
+        const std::vector<webrtc::VideoFrameType> key_types{webrtc::VideoFrameType::kVideoFrameKey};
+        const std::vector<webrtc::VideoFrameType> delta_types{webrtc::VideoFrameType::kVideoFrameDelta};
+        auto kf = webrtc::VideoFrame::Builder().set_video_frame_buffer(buf_a).set_rtp_timestamp(1500).build();
+        require(encoder->Encode(kf, &key_types) == WEBRTC_VIDEO_CODEC_OK && !enc_cb.last_payload.empty(),
+                "HybridRtp keyframe encode failed");
+        {
+            webrtc::EncodedImage key_img;
+            key_img.SetEncodedData(
+                webrtc::EncodedImageBuffer::Create(enc_cb.last_payload.data(), enc_cb.last_payload.size()));
+            key_img.SetRtpTimestamp(1500);
+            key_img._encodedWidth = static_cast<uint32_t>(w);
+            key_img._encodedHeight = static_cast<uint32_t>(h);
+            key_img._frameType = webrtc::VideoFrameType::kVideoFrameKey;
+            require(decoder->Decode(key_img, 0) == WEBRTC_VIDEO_CODEC_OK, "HybridRtp keyframe decode failed");
+        }
+
+        // Produce a monotonic sequence of encoded delta AUs for decode benchmarking.
+        const int decode_iters = 20;
+        const int decode_warmup = 4;
+        // run_bench executes warmup + rounds*iters + 1 extra allocation-accounting pass of iters.
+        const int total_delta_aus = decode_warmup + decode_iters * (rounds + 1) + 4;
+        std::vector<std::vector<uint8_t>> delta_aus;
+        delta_aus.reserve(static_cast<size_t>(total_delta_aus));
+        for (int k = 0; k < total_delta_aus; ++k) {
+            auto df = webrtc::VideoFrame::Builder()
+                          .set_video_frame_buffer((k & 1) ? buf_a : buf_b)
+                          .set_rtp_timestamp(static_cast<uint32_t>((k + 2) * 1500))
+                          .build();
+            require(encoder->Encode(df, &delta_types) == WEBRTC_VIDEO_CODEC_OK && !enc_cb.last_payload.empty(),
+                    "HybridRtp delta encode failed");
+            delta_aus.push_back(enc_cb.last_payload);
+        }
+
+        if (want(enc_name.c_str())) {
+            const auto r = run_bench(4, 20, rounds, [&](int i) {
+                auto df = webrtc::VideoFrame::Builder()
+                              .set_video_frame_buffer((i & 1) ? buf_a : buf_b)
+                              .set_rtp_timestamp(static_cast<uint32_t>((i + total_delta_aus + 10) * 1500))
+                              .build();
+                require(encoder->Encode(df, &delta_types) == WEBRTC_VIDEO_CODEC_OK, "HybridRtp delta encode failed");
+            });
+            print_row(enc_name.c_str(), r);
+        }
+
+        if (want(dec_name.c_str())) {
+            int decode_idx = 0;
+            const auto r = run_bench(decode_warmup, decode_iters, rounds, [&](int) {
+                const int idx = decode_idx++;
+                const auto& au = delta_aus[static_cast<size_t>(idx)];
+                webrtc::EncodedImage img;
+                img.SetEncodedData(webrtc::EncodedImageBuffer::Create(au.data(), au.size()));
+                img.SetRtpTimestamp(static_cast<uint32_t>((idx + 2) * 1500));
+                img._encodedWidth = static_cast<uint32_t>(w);
+                img._encodedHeight = static_cast<uint32_t>(h);
+                img._frameType = webrtc::VideoFrameType::kVideoFrameDelta;
+                require(decoder->Decode(img, 0) == WEBRTC_VIDEO_CODEC_OK, "HybridRtp delta decode failed");
+            });
+            print_row(dec_name.c_str(), r);
+        }
+
+        decoder->Release();
+        encoder->Release();
     }
 
     return 0;

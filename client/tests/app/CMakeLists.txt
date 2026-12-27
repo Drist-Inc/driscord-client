@@ -168,6 +168,85 @@ add_executable(benchmark_loading ../api/benchmark_loading.cpp)
 target_include_directories(benchmark_loading PRIVATE ../api)
 target_link_libraries(benchmark_loading PRIVATE driscord_api_gen)
 
+if(UNIX AND NOT APPLE)
+    add_executable(benchmark_client_data
+        benchmark_client_data.cpp
+        ../../app/api/ApiClient.cpp
+        ../../app/api/JsonDecoder.cpp
+        ../../app/api/ServerRoute.cpp
+        ../../app/app/Timers.cpp
+        ../../app/data/AttachmentCache.cpp
+        ../../app/data/ChatFeedModel.cpp
+        ../../app/data/DirectoryMembers.cpp
+        ../../app/data/MessageTimeline.cpp
+        ../../app/data/RecordModel.cpp
+        ../../app/data/UserDirectory.cpp
+        ../../app/data/UserModels.cpp
+        ../../app/storage/DocumentFiles.cpp)
+    target_include_directories(benchmark_client_data PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../app
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../api
+        "${CMAKE_BINARY_DIR}/generated"
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(benchmark_client_data PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
+    target_link_libraries(benchmark_client_data PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Network
+        Qt6::Qml
+        driscord_core
+        driscord_api
+        driscord_shared)
+
+    add_executable(benchmark_storage
+        benchmark_storage.cpp
+        ../../app/data/AttachmentCache.cpp
+        ../../app/storage/Aead.cpp
+        ../../app/storage/DocumentFiles.cpp
+        ../../app/storage/EncryptedCache.cpp)
+    target_include_directories(benchmark_storage PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../app
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        "${CMAKE_BINARY_DIR}/generated"
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(benchmark_storage PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
+    target_link_libraries(benchmark_storage PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        driscord_core
+        driscord_api
+        driscord_shared
+        driscord::boringssl_headers
+        driscord::google_webrtc)
+
+    add_executable(benchmark_spaces
+        benchmark_spaces.cpp
+        ../../app/data/RecordModel.cpp
+        ../../app/spaces/SpaceAvatars.cpp
+        ../../app/spaces/SpaceCanvas.cpp
+        ../../app/spaces/SpaceDepthScene.cpp
+        ../../app/spaces/SpaceEditSession.cpp
+        ../../app/spaces/SpacesDocuments.cpp
+        ../../app/spaces/SpacesResourceCache.cpp
+        ../../app/spaces/SpacesScene.cpp
+        ../../app/spaces/SpacesWalls.cpp)
+    target_include_directories(benchmark_spaces PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../app
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        "${CMAKE_BINARY_DIR}/generated"
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(benchmark_spaces PRIVATE ${CLIENT_TEST_WARNING_FLAGS})
+    target_link_libraries(benchmark_spaces PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Qml
+        Qt6::Quick
+        driscord_core
+        driscord_api
+        driscord_shared)
+endif()
+
 # Linux-only benchmark harness (uses CLOCK_PROCESS_CPUTIME_ID and glibc malloc interposition).
 if(UNIX AND NOT APPLE)
     add_executable(benchmark_video_app

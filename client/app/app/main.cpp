@@ -18,6 +18,7 @@
 #include <QSessionManager>
 #endif
 
+#include <chrono>
 #include <expected>
 #include <iostream>
 #include <memory>
@@ -319,6 +320,9 @@ int main(int argc, char* argv[]) {
 #endif
 #endif
 
+    const auto benchStartupT0 = std::chrono::steady_clock::now();
+    const bool benchStartup = qEnvironmentVariableIntValue("DRISCORD_BENCH_STARTUP") != 0;
+
     // Qt reports the active graphics backend, GPU and driver when the scene graph starts.
     qputenv("QSG_INFO", "1");
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
@@ -578,7 +582,9 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_MACOS
             dropStalePrivacyGrants();
 #endif
+            const auto benchPrepareStart = std::chrono::steady_clock::now();
             const bool softwareRendering = prepareGraphics();
+            const auto benchPrepareEnd = std::chrono::steady_clock::now();
             LOG_INFO() << "API " << apiBaseUrl.toStdString();
             webrtcLogs = std::make_unique<driscord::media::WebRtcLogSink>();
             auto config = AppConfig::load(profileName);
@@ -613,7 +619,9 @@ int main(int argc, char* argv[]) {
                     softwareRendering);
             }
 #endif
+            const auto benchAppStart = std::chrono::steady_clock::now();
             application = std::make_unique<Application>(config, apiBaseUrl);
+            const auto benchAppEnd = std::chrono::steady_clock::now();
             application->setSoftwareRendering(softwareRendering);
             if (onTrial && !smokeTest)
                 QTimer::singleShot(driscord::update::kUpdateTrial,
@@ -634,8 +642,47 @@ int main(int argc, char* argv[]) {
                 &app,
                 []() { QCoreApplication::exit(-1); },
                 Qt::QueuedConnection);
+            const auto benchQmlStart = std::chrono::steady_clock::now();
             engine->loadFromModule("driscord", "Main");
+            const auto benchQmlEnd = std::chrono::steady_clock::now();
             auto* window = qobject_cast<QQuickWindow*>(engine->rootObjects().value(0));
+            if (benchStartup && window) {
+                auto printed = std::make_shared<bool>(false);
+                auto emitStartup = [printed,
+                                    benchStartupT0,
+                                    benchPrepareStart,
+                                    benchPrepareEnd,
+                                    benchAppStart,
+                                    benchAppEnd,
+                                    benchQmlStart,
+                                    benchQmlEnd,
+                                    &app](const char* stage) {
+                    if (*printed)
+                        return;
+                    *printed = true;
+                    const auto now = std::chrono::steady_clock::now();
+                    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                    const auto rss = sampleProcessMemory().residentBytes.value_or(0);
+                    std::printf("STARTUP_BENCH|stage=%s|prepare_graphics_ms=%.2f|app_ctor_ms=%.2f|qml_load_ms=%.2f|"
+                                "first_frame_ms=%.2f|total_ms=%.2f|rss_kb=%lld\n",
+                                stage,
+                                ms(benchPrepareStart, benchPrepareEnd),
+                                ms(benchAppStart, benchAppEnd),
+                                ms(benchQmlStart, benchQmlEnd),
+                                ms(benchQmlEnd, now),
+                                ms(benchStartupT0, now),
+                                static_cast<long long>(rss / 1024));
+                    std::fflush(stdout);
+                    app.exit(0);
+                };
+                QObject::connect(
+                    window,
+                    &QQuickWindow::frameSwapped,
+                    &app,
+                    [emitStartup] { emitStartup("frame_swapped"); },
+                    Qt::QueuedConnection);
+                QTimer::singleShot(15000, &app, [emitStartup] { emitStartup("timeout"); });
+            }
             if (window) {
 #ifdef Q_OS_WIN
                 NativeResizePump::installMainWindowHandler(*window);
