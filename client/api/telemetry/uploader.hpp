@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,10 @@ namespace driscord::telemetry {
             Media,
             Both
         };
+        struct PreviousRun {
+            std::string version;
+            std::int64_t utc_ms;
+        };
         static std::shared_ptr<Uploader> start(api::Client& api,
                                                api::Client& receiver,
                                                std::string platform,
@@ -27,6 +32,12 @@ namespace driscord::telemetry {
                                                Save save,
                                                Scope scope = Scope::Api);
         ~Uploader();
+        void record_client_event(std::string kind,
+                                 std::string operation_id,
+                                 std::string outcome,
+                                 std::int64_t duration_ms = 0,
+                                 std::int64_t status = 0,
+                                 std::optional<PreviousRun> previous = std::nullopt);
         void record_media(handlers::TelemetryMediaSample sample);
         void pump(Clock::time_point now = Clock::now());
         void clear();
@@ -35,6 +46,8 @@ namespace driscord::telemetry {
         Uploader(api::Client& api, api::Client& receiver, std::string platform, std::string version, Save save);
         void record(const api::Diagnostic& event);
         handlers::TelemetryBatch* writable_batch(std::int64_t version);
+        handlers::TelemetryBatch* new_batch(std::int64_t version,
+                                            const std::optional<PreviousRun>& previous = std::nullopt);
         void persist();
         void failed(const api::Failure& error, bool grant);
         handlers::RestApi rest_;

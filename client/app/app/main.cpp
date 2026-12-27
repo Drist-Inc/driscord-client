@@ -10,6 +10,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QThread>
 #include <QTimer>
@@ -22,10 +23,13 @@
 #include <expected>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 #include "app/AppConfig.h"
 #include "app/Application.h"
+#include "app/CrashSentinel.h"
 #include "app/InviteActivation.h"
 #include "app/InviteProtocol.h"
 #include "app/InviteUrlEvents.h"
@@ -530,6 +534,7 @@ int main(int argc, char* argv[]) {
             activationIdentity = appImage.absoluteFilePath();
 #endif
         InviteActivation activation(activationIdentity, profileName, apiBaseUrl);
+        std::optional<CrashSentinel> crashSentinel;
         std::unique_ptr<driscord::media::WebRtcLogSink> webrtcLogs;
         std::unique_ptr<Application> application;
         std::unique_ptr<QQmlApplicationEngine> engine;
@@ -543,6 +548,12 @@ int main(int argc, char* argv[]) {
         bool onTrial = false;
         const auto launch = [&] {
             installLogging();
+            // Only the activation owner may replace this profile and API's marker.
+            const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+            if (!smokeTest && !directory.isEmpty()) {
+                const auto name = QFileInfo(activation.lockFilePath()).completeBaseName() + QStringLiteral(".run");
+                crashSentinel.emplace(QDir(directory).filePath(name));
+            }
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
             // Before anything a broken update could crash in.
             switch (driscord::update::begin_launch(layout)) {
@@ -795,6 +806,7 @@ int main(int argc, char* argv[]) {
         // the call and media below can outlast its wait for the endpoint.
         app.setUiMonitor(nullptr);
         uiMonitor.unwatchWindows();
+        crashSentinel.reset();
         activation.release();
         testControl.reset();
         engine.reset();

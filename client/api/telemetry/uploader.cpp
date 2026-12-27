@@ -90,19 +90,51 @@ namespace driscord::telemetry {
             if (batch.media ? batch.media->size() < maxMedia : batch.events.size() < maxEvents)
                 return &batch;
         }
-        if (batches_.size() >= maxBatches)
+        return new_batch(version);
+    }
+
+    handlers::TelemetryBatch* Uploader::new_batch(std::int64_t version, const std::optional<PreviousRun>& previous) {
+        if (stopped_ || batches_.size() >= maxBatches)
             return nullptr;
 
         batches_.push_back({
             .schema_version = version,
             .batch_id = api::new_trace_id(),
-            .run_id = run_,
-            .client_version = version_,
+            .run_id = previous ? api::new_trace_id() : run_,
+            .client_version = previous && !previous->version.empty() ? previous->version : version_,
             .platform = platform_,
         });
         if (version == mediaVersion)
             batches_.back().media.emplace();
         return &batches_.back();
+    }
+
+    void Uploader::record_client_event(std::string kind,
+                                       std::string operation_id,
+                                       std::string outcome,
+                                       std::int64_t duration_ms,
+                                       std::int64_t status,
+                                       std::optional<PreviousRun> previous) {
+        if (scope_ == Scope::Media || (previous && (previous->utc_ms <= 0 || previous->version.size() > 64)))
+            return;
+        // A previous run needs its own batch even when both builds have the same version.
+        auto* batch = previous ? new_batch(apiVersion, previous) : writable_batch(apiVersion);
+        if (batch) {
+            batch->events.push_back({.seq = ++seq_,
+                                     .utc_ms = previous ? previous->utc_ms : utc_ms(),
+                                     .kind = std::move(kind),
+                                     .operation_id = std::move(operation_id),
+                                     .trace_id = api::new_trace_id(),
+                                     .span_id = {},
+                                     .request_id = {},
+                                     .attempts = 1,
+                                     .duration_ms = std::clamp<std::int64_t>(duration_ms, 0, 86400000),
+                                     .status = std::clamp<std::int64_t>(status, 0, 599),
+                                     .outcome = std::move(outcome)});
+            dirty_ = true;
+            if (previous)
+                persist();
+        }
     }
 
     void Uploader::record_media(handlers::TelemetryMediaSample sample) {

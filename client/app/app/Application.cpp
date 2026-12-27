@@ -7,6 +7,7 @@
 #include "api/telemetry/uploader.hpp"
 #include "app/AndroidCallService.h"
 #include "app/AppConfig.h"
+#include "app/CrashSentinel.h"
 #include "app/InviteActivation.h"
 #include "app/LanguageSettings.h"
 #include "app/LogExporter.h"
@@ -525,6 +526,8 @@ Application::Application(const AppConfig& config,
         m_mediaDiagnostics.reset();
         m_api->export_diagnostics({});
         const bool api = m_logs->telemetryEnabled();
+        // Resolve consent before the both-disabled return, even if no uploader starts.
+        auto crash = CrashSentinel::takePendingReport(api);
         const bool media = m_logs->mediaTelemetryEnabled();
         const auto key =
             m_serverSettingsGroup + QStringLiteral("/telemetry/queue/") + QString::number(m_auth->userId());
@@ -549,6 +552,16 @@ Application::Application(const AppConfig& config,
                     QSettings().setValue(key, QByteArray::fromStdString(data));
             },
             scope);
+        if (crash) {
+            m_telemetry->record_client_event(
+                "client.crash",
+                std::move(crash->operationId),
+                std::move(crash->outcome),
+                crash->uptimeMs,
+                0,
+                driscord::telemetry::Uploader::PreviousRun{crash->version.toStdString(),
+                                                           crash->startUtcMs + crash->uptimeMs});
+        }
         if (media)
             m_mediaDiagnostics = std::make_unique<MediaDiagnostics>();
         if (m_telemetryTimer)

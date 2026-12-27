@@ -436,7 +436,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 target_compile_definitions(test_log_archive PRIVATE DRISCORD_TEST_PYTHON="${Python3_EXECUTABLE}")
 
 driscord_client_test(test_log_exporter
-    SOURCES app/LogArchive.cpp app/LogExporter.cpp app/Notices.cpp storage/DocumentFiles.cpp LIBS Qt6::Qml driscord_api_gen ${DRISCORD_LOG_ZLIB})
+    SOURCES app/CrashSentinel.cpp app/LogArchive.cpp app/LogExporter.cpp app/Notices.cpp storage/DocumentFiles.cpp LIBS Qt6::Qml driscord_api_gen ${DRISCORD_LOG_ZLIB})
 
 driscord_client_test(test_local_profile
     SOURCES app/LocalProfile.cpp ${DRISCORD_SECRET_STORE_SOURCES} storage/AudioSettingsStore.cpp
@@ -663,6 +663,7 @@ set(DRISCORD_APPLICATION_TEST_SOURCES
     app/AndroidCallService.cpp
     app/InviteActivation.cpp
     app/LogArchive.cpp
+    app/CrashSentinel.cpp
     app/LogExporter.cpp
     app/ProcessMemory.cpp
     app/SleepBlocker.cpp

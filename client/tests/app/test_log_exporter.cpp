@@ -1,6 +1,8 @@
+#include "app/CrashSentinel.h"
 #include "app/LogExporter.h"
 #include "app/Notices.h"
 
+#include <QDateTime>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QSettings>
@@ -8,6 +10,13 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThreadPool>
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 class TestLogExporter final : public QObject {
     Q_OBJECT
@@ -19,6 +28,89 @@ private:
     }
 
 private slots:
+    void cleanExitRemovesSentinel() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("run");
+        {
+            CrashSentinel sentinel(path);
+            QVERIFY(!CrashSentinel::takePendingReport(true));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto data = file.readAll();
+            QVERIFY(
+                data.startsWith("version=" + QCoreApplication::applicationVersion().toLatin1() + "\nstart_utc_ms="));
+            QVERIFY(data.endsWith("\npid=" + QByteArray::number(QCoreApplication::applicationPid()) + '\n'));
+        }
+        QVERIFY(!QFile::exists(path));
+    }
+
+    void previousExit_data() {
+        QTest::addColumn<QByteArray>("marker");
+        QTest::addColumn<QString>("operation");
+        QTest::newRow("unclean") << QByteArray{} << QStringLiteral("unclean_exit");
+        QTest::newRow("segv") << QByteArray("signal=SIGSEGV\n") << QStringLiteral("signal_sigsegv");
+        QTest::newRow("abrt") << QByteArray("signal=SIGABRT\n") << QStringLiteral("signal_sigabrt");
+        QTest::newRow("fpe") << QByteArray("signal=SIGFPE\n") << QStringLiteral("signal_sigfpe");
+        QTest::newRow("bus") << QByteArray("signal=SIGBUS\n") << QStringLiteral("signal_sigbus");
+        QTest::newRow("windows") << QByteArray("exception=c0000005\n") << QStringLiteral("exception_c0000005");
+        QTest::newRow("truncated") << QByteArray("signal=SIG") << QString{};
+        QTest::newRow("untrusted") << QByteArray("signal=untrusted/text\n") << QString{};
+        QTest::newRow("oversize") << QByteArray(1024, 'x') << QString{};
+    }
+
+    void previousExit() {
+        QFETCH(QByteArray, marker);
+        QFETCH(QString, operation);
+        QTemporaryDir directory;
+        QFile file(directory.filePath("run"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto data = "version=1.2.3-beta.1\nstart_utc_ms=1700000000000\npid=123\n" + marker;
+        QCOMPARE(file.write(data), data.size());
+        QVERIFY(file.flush());
+        QVERIFY(file.setFileTime(QDateTime::fromMSecsSinceEpoch(1700000005000), QFileDevice::FileModificationTime));
+        file.close();
+        {
+            CrashSentinel sentinel(file.fileName());
+            auto report = CrashSentinel::takePendingReport(true);
+            QVERIFY(!CrashSentinel::takePendingReport(true));
+            QCOMPARE(report.has_value(), !operation.isEmpty());
+            if (report) {
+                QCOMPARE(report->version, QStringLiteral("1.2.3-beta.1"));
+                QCOMPARE(report->startUtcMs, 1700000000000LL);
+                QCOMPARE(report->uptimeMs, marker.isEmpty() ? 0 : 5000);
+                QCOMPARE(report->startUtcMs + report->uptimeMs, marker.isEmpty() ? 1700000000000LL : 1700000005000LL);
+                QCOMPARE(report->operationId, operation.toStdString());
+                QCOMPARE(report->outcome, std::string(marker.isEmpty() ? "unclean_exit" : "crash"));
+            }
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(file.readAll() != data);
+            file.close();
+        }
+        QVERIFY(!file.exists());
+    }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    void fatalSignalIsRecordedAndStillTerminatesTheProcess() {
+        QTemporaryDir directory;
+        QFile file(directory.filePath("run"));
+        CrashSentinel sentinel(file.fileName());
+        QVERIFY(file.exists());
+        const auto child = ::fork();
+        if (child == 0) {
+            ::prctl(PR_SET_DUMPABLE, 0);
+            ::raise(SIGABRT);
+            ::_exit(1);
+        }
+        QVERIFY(child > 0);
+        int status = 0;
+        QCOMPARE(::waitpid(child, &status, 0), child);
+        QVERIFY(WIFSIGNALED(status));
+        QCOMPARE(WTERMSIG(status), SIGABRT);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().endsWith("signal=SIGABRT\n"));
+    }
+#endif
+
     void telemetryDefaultsOnOnlyWithAnAccountAndRemembersOptOut() {
         QTemporaryDir directory;
         QSettings::setDefaultFormat(QSettings::IniFormat);

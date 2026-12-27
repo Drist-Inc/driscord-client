@@ -18,6 +18,112 @@ namespace {
 
     const TelemetryGrant grant{.write_token = "write-only", .expires_in = 900, .path = "/v1/batches", .max_events = 32};
 
+    bool valid_hex(const std::string& id, std::size_t size) {
+        return id.size() == size && id.find_first_not_of("0123456789abcdef") == std::string::npos &&
+               id.find_first_not_of('0') != std::string::npos;
+    }
+
+    TEST(Telemetry, ClientEventsPersistAndUploadAsBoundedApiEvents) {
+        FakeApi api, receiver;
+        std::string stored;
+        auto save = [&](const std::string& value) { stored = value; };
+        auto uploader = Uploader::start(api, receiver, "linux", "1.2.3", "", save, Uploader::Scope::Both);
+        uploader->record_client_event("client.crash", "signal_sigsegv", "crash", 86400001, 600);
+        uploader->record_client_event("client.crash", "unclean_exit", "unclean_exit", -1, -1);
+        uploader->record_client_event("client.anomaly", "timeout", "failed", 123, 408);
+        sample(api);
+        uploader.reset();
+        ASSERT_FALSE(stored.empty());
+
+        uploader = Uploader::start(api, receiver, "linux", "1.2.3", stored, save);
+        uploader->pump();
+        api.answer(TelemetryTokenCreate{}, grant);
+        const auto sent = receiver.asked<TelemetryBatchesCreate>();
+        ASSERT_EQ(sent.size(), 1u);
+        const auto& batch = sent.front().body;
+        EXPECT_EQ(batch.schema_version, 1);
+        EXPECT_FALSE(batch.media);
+        ASSERT_EQ(batch.events.size(), 5u);
+        const auto& crash = batch.events.front();
+        EXPECT_EQ(crash.seq, 1);
+        EXPECT_GT(crash.utc_ms, 0);
+        EXPECT_EQ(crash.kind, "client.crash");
+        EXPECT_EQ(crash.operation_id, "signal_sigsegv");
+        EXPECT_EQ(crash.outcome, "crash");
+        EXPECT_TRUE(valid_hex(crash.trace_id, 32));
+        EXPECT_TRUE(crash.span_id.empty());
+        EXPECT_TRUE(crash.request_id.empty());
+        EXPECT_EQ(crash.attempts, 1);
+        EXPECT_EQ(crash.duration_ms, 86400000);
+        EXPECT_EQ(crash.status, 599);
+        EXPECT_NE(batch.events[1].trace_id, crash.trace_id);
+        EXPECT_EQ(batch.events[1].duration_ms, 0);
+        EXPECT_EQ(batch.events[1].status, 0);
+        EXPECT_EQ(batch.events[2].duration_ms, 123);
+        EXPECT_EQ(batch.events[2].status, 408);
+        EXPECT_EQ(batch.events.back().seq, 5);
+        receiver.answer(sent.front(), {.batch_id = batch.batch_id});
+        EXPECT_TRUE(stored.empty());
+    }
+
+    TEST(Telemetry, PreviousCrashKeepsItsTimeAndVersionSeparateFromCurrentRun) {
+        FakeApi api, receiver;
+        std::string stored;
+        const auto save = [&](const std::string& value) { stored = value; };
+        const auto crashTime = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch() - 1h)
+                                   .count();
+        auto uploader = Uploader::start(api, receiver, "linux", "1.2.3", "", save);
+        uploader->record_client_event("client.crash",
+                                      "signal_sigsegv",
+                                      "crash",
+                                      1234,
+                                      0,
+                                      Uploader::PreviousRun{"1.2.2-beta.1", crashTime});
+        ASSERT_FALSE(stored.empty());
+        sample(api);
+        uploader.reset();
+        uploader = Uploader::start(api, receiver, "linux", "1.2.3", stored, save);
+        uploader->pump();
+        api.answer(TelemetryTokenCreate{}, grant);
+        const auto previous = receiver.asked<TelemetryBatchesCreate>();
+        ASSERT_EQ(previous.size(), 1u);
+        const auto& batch = previous.front().body;
+        EXPECT_EQ(batch.schema_version, 1);
+        EXPECT_EQ(batch.client_version, "1.2.2-beta.1");
+        EXPECT_TRUE(valid_hex(batch.run_id, 32));
+        ASSERT_EQ(batch.events.size(), 1u);
+        EXPECT_EQ(batch.events.front().utc_ms, crashTime);
+        EXPECT_EQ(batch.events.front().duration_ms, 1234);
+        receiver.answer(previous.front(), {.batch_id = batch.batch_id});
+        uploader->pump();
+        const auto current = receiver.asked<TelemetryBatchesCreate>();
+        ASSERT_EQ(current.size(), 1u);
+        EXPECT_EQ(current.front().body.client_version, "1.2.3");
+        EXPECT_NE(current.front().body.run_id, batch.run_id);
+        EXPECT_EQ(current.front().body.events.size(), 2u);
+    }
+
+    TEST(Telemetry, MissingPreviousVersionUsesCurrentVersionAndRejectsInvalidMetadata) {
+        FakeApi api, receiver;
+        std::string stored;
+        auto uploader = Uploader::start(api, receiver, "linux", "1.2.3", "", [&](const auto& data) { stored = data; });
+        const auto record = [&](Uploader::PreviousRun previous) {
+            uploader->record_client_event("client.crash", "unclean_exit", "unclean_exit", 0, 0, previous);
+        };
+        record({"1.2.2", 0});
+        record({std::string(65, '1'), 123});
+        EXPECT_TRUE(stored.empty());
+        record({"", 123});
+        uploader->pump();
+        api.answer(TelemetryTokenCreate{}, grant);
+        const auto sent = receiver.asked<TelemetryBatchesCreate>();
+        ASSERT_EQ(sent.size(), 1u);
+        EXPECT_EQ(sent.front().body.client_version, "1.2.3");
+        ASSERT_EQ(sent.front().body.events.size(), 1u);
+        EXPECT_EQ(sent.front().body.events.front().utc_ms, 123);
+    }
+
     TEST(Telemetry, RetryIsImmutableAndQueueSurvivesRestartWithoutToken) {
         FakeApi api, receiver;
         std::string stored;
@@ -121,7 +227,15 @@ namespace {
                                          .direction = "both"};
         auto uploader = Uploader::start(api, receiver, "web", "1.2.3", "", save, Uploader::Scope::Media);
         sample(api);
+        uploader->record_client_event("client.crash", "unclean_exit", "unclean_exit");
+        uploader->record_client_event("client.crash",
+                                      "unclean_exit",
+                                      "unclean_exit",
+                                      0,
+                                      0,
+                                      Uploader::PreviousRun{"1.2.2", 1});
         uploader->pump();
+        EXPECT_TRUE(stored.empty());
         EXPECT_TRUE(api.asked().empty());
         uploader->record_media(event);
         uploader.reset();
@@ -177,10 +291,6 @@ namespace {
     }
 
     TEST(Telemetry, TraceAndSpanIdsMatchW3CHexFormat) {
-        const auto valid_hex = [](const std::string& id, std::size_t size) {
-            return id.size() == size && id.find_first_not_of("0123456789abcdef") == std::string::npos &&
-                   id.find_first_not_of('0') != std::string::npos;
-        };
         const auto first_trace = driscord::api::new_trace_id();
         const auto second_trace = driscord::api::new_trace_id();
         const auto first_span = driscord::api::new_span_id();

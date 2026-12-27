@@ -61,6 +61,7 @@ set(CLIENT_SOURCES
     app/app/SystemInfo.h
     app/app/LogArchive.cpp
     app/app/LogArchive.h
+    app/app/CrashSentinel.cpp
     app/app/LogExporter.cpp
     app/app/LogExporter.h
     app/app/LocalProfile.cpp

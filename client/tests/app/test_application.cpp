@@ -5,7 +5,9 @@
 #include "api/gen/schemas.hpp"
 #include "app/AppConfig.h"
 #include "app/Application.h"
+#include "app/CrashSentinel.h"
 #include "app/LanguageSettings.h"
+#include "app/LogExporter.h"
 #include "app/ServerSelection.h"
 #include "calls/CallEngine.h"
 #include "core/support/minisign_signer.hpp"
@@ -24,6 +26,7 @@
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -287,6 +290,60 @@ private slots:
         QSettings().remove("audio/outputVolume");
         QSettings().remove("audio/activities");
         QSettings().remove("updates");
+    }
+
+    void crashConsentBelongsToFirstAccount_data() {
+        QTest::addColumn<bool>("firstEnabled");
+        QTest::newRow("both-disabled-then-account-switch") << false;
+        QTest::newRow("first-account-opted-in") << true;
+    }
+
+    void crashConsentBelongsToFirstAccount() {
+        QFETCH(bool, firstEnabled);
+        QTemporaryDir directory;
+        QFile file(directory.filePath("run"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray data = "version=1.2.3\nstart_utc_ms=1700000000000\npid=123\nsignal=SIGABRT\n";
+        QCOMPARE(file.write(data), data.size());
+        QVERIFY(file.flush());
+        QVERIFY(file.setFileTime(QDateTime::fromMSecsSinceEpoch(1700000005000), QFileDevice::FileModificationTime));
+        file.close();
+        CrashSentinel sentinel(file.fileName());
+        ScriptedApi api;
+        const auto origin = api.http.baseUrl();
+        const auto digest =
+            QCryptographicHash::hash(SecretStore::canonicalOrigin(origin).toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto group = QStringLiteral("network/apiOrigins/") + QString::fromLatin1(digest) + "/telemetry";
+        QSettings settings;
+        const auto cleanup = qScopeGuard([&] { settings.remove(group); });
+        settings.setValue(group + "/enabled/7", firstEnabled);
+        settings.setValue(group + "/enabled/7/media", false);
+        settings.setValue(group + "/enabled/8", true);
+        Application app(AppConfig{}, origin, session_storage::port());
+        auto* logs = app.findChild<LogExporter*>();
+        QVERIFY(logs);
+        logs->setTelemetryAccount(group + "/enabled/7");
+        QCOMPARE(logs->telemetryEnabled(), firstEnabled);
+        QVERIFY(!logs->mediaTelemetryEnabled());
+        if (!firstEnabled) {
+            logs->setTelemetryAccount(group + "/enabled/8");
+            QVERIFY(logs->telemetryEnabled());
+        }
+        const auto queue = settings.value(group + "/queue/" + QString::number(app.auth()->userId())).toByteArray();
+        QVERIFY(!CrashSentinel::takePendingReport(true));
+        if (!firstEnabled) {
+            QVERIFY(queue.isEmpty());
+            return;
+        }
+        const auto batches = driscord::api::parse<std::vector<handlers::TelemetryBatch>>(queue.toStdString());
+        QVERIFY(batches);
+        QCOMPARE(batches->size(), 1u);
+        const auto& batch = batches->front();
+        QCOMPARE(batch.client_version, std::string("1.2.3"));
+        QCOMPARE(batch.events.size(), 1u);
+        QCOMPARE(batch.events.front().kind, std::string("client.crash"));
+        QCOMPARE(batch.events.front().utc_ms, 1700000005000LL);
+        QCOMPARE(batch.events.front().duration_ms, 5000);
     }
 
     void interfaceScalePersistsWithoutReplacingTheSessionAndRejectsInvalidValues() {
