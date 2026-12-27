@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <expected>
 #include <limits>
 #include <mutex>
 #include <span>
@@ -63,6 +64,38 @@ namespace {
         Frame
     };
 
+    struct BlurMotion {
+        static constexpr int kWidth = 128;
+        static constexpr int kHeight = 72;
+        std::array<std::array<uint8_t, 3>, kWidth * kHeight> samples{};
+
+        bool hasMotion(dseg::RgbaView frame) {
+            // Check both local motion (a moving hand) and changes spread across the frame.
+            constexpr int kNoiseThreshold = 14;
+            std::array<int, kWidth / 8> tileChanges{};
+            int changed = 0;
+            int peak = 0;
+            for (int y = 0; y < kHeight; ++y) {
+                if (y % 8 == 0)
+                    tileChanges.fill(0);
+                const int sy = (2 * y + 1) * frame.height / (2 * kHeight);
+                const auto* row = frame.pixels.data() + static_cast<size_t>(sy) * frame.stride;
+                for (int x = 0; x < kWidth; ++x) {
+                    const int sx = (2 * x + 1) * frame.width / (2 * kWidth);
+                    const auto* rgb = row + sx * 4;
+                    auto& old = samples[y * kWidth + x];
+                    if (std::abs(rgb[0] - old[0]) > kNoiseThreshold || std::abs(rgb[1] - old[1]) > kNoiseThreshold ||
+                        std::abs(rgb[2] - old[2]) > kNoiseThreshold) {
+                        ++changed;
+                        peak = std::max(peak, ++tileChanges[x / 8]);
+                    }
+                    old = {rgb[0], rgb[1], rgb[2]};
+                }
+            }
+            return peak > 4 || changed > 64;
+        }
+    };
+
     struct Processor {
         std::mutex process_mutex;
         std::unique_ptr<dseg::Segmenter> segmenter;
@@ -80,6 +113,55 @@ namespace {
         uint64_t temporal_generation = 0;
         QtVideo::Rotation last_rotation = QtVideo::Rotation::None;
         QElapsedTimer since_last_frame;
+        BlurMotion motion;
+        std::span<const float> reusable_mask;
+        QSize mask_size;
+        QVideoFrameFormat::PixelFormat mask_format = QVideoFrameFormat::Format_Invalid;
+        qint64 last_timestamp = -1;
+#if defined(QT_TESTLIB_LIB)
+        std::atomic<int> inference_count{0};
+#endif
+
+        std::expected<std::span<const float>, std::string>
+        segment(dseg::RgbaView fg, const QVideoFrame& frame, uint64_t generation, bool cpuBlur) {
+            constexpr qint64 kTemporalGapResetUs = 500000;
+            const auto timestamp = cpuBlur ? frame.startTime() : -1;
+            const auto previousTimestamp = std::exchange(last_timestamp, timestamp);
+            // Use capture time when available so processing delays do not affect mask reuse.
+            const auto gapUs = previousTimestamp >= 0 && timestamp > previousTimestamp
+                                   ? timestamp - previousTimestamp
+                                   : (since_last_frame.isValid() ? since_last_frame.nsecsElapsed() / 1000 : 0);
+            since_last_frame.start();
+            if (generation != temporal_generation || frame.rotation() != last_rotation || gapUs > kTemporalGapResetUs) {
+                compositor.reset();
+                temporal_generation = generation;
+                last_rotation = frame.rotation();
+                reusable_mask = {};
+            }
+
+            // dseg owns the mask until the next process() call, including calls from GPU preview.
+            const auto previous = std::exchange(reusable_mask, {});
+            if (cpuBlur) {
+                constexpr qint64 kMaxReuseUs = 50000;
+                const bool adjacent =
+                    timestamp < 0 ? previousTimestamp < 0 : previousTimestamp >= 0 && timestamp >= previousTimestamp;
+                const QSize size(fg.width, fg.height);
+                // Only skip inference once. Refinement, blur and blending always use the current frame.
+                if (!motion.hasMotion(fg) && !previous.empty() && size == mask_size &&
+                    frame.pixelFormat() == mask_format && gapUs <= kMaxReuseUs && adjacent)
+                    return previous;
+                mask_size = size;
+                mask_format = frame.pixelFormat();
+            }
+
+#if defined(QT_TESTLIB_LIB)
+            inference_count.fetch_add(1, std::memory_order_relaxed);
+#endif
+            auto mask = segmenter->process(fg.pixels, fg.width, fg.height, fg.stride);
+            if (mask && cpuBlur)
+                reusable_mask = *mask;
+            return mask;
+        }
     };
 
     struct DirectInputScope {
@@ -756,6 +838,13 @@ void CameraEffects::prepare() {
 
 void CameraEffects::resetTemporalState() { m_state->temporal_generation.fetch_add(1, std::memory_order_release); }
 
+#if defined(QT_TESTLIB_LIB)
+int CameraEffects::inferenceCount() const {
+    std::scoped_lock lock(m_state->mutex);
+    return m_state->processor ? m_state->processor->inference_count.load(std::memory_order_relaxed) : 0;
+}
+#endif
+
 CameraEffects::FrameJob CameraEffects::frameJob() const {
     const auto state = m_state;
     uint64_t revision;
@@ -814,18 +903,7 @@ CameraEffects::FrameJob CameraEffects::frameJob() const {
             // Reject stale in-flight frames after closeCamera() before touching temporal EMA state.
             if (state->temporal_generation.load(std::memory_order_acquire) != temporal_gen)
                 return;
-            // Reset temporal smoothing on camera reopen, device switch, rotation change, or capture gap.
-            constexpr qint64 kTemporalGapResetMs = 500;
-            if (temporal_gen != processor->temporal_generation || frame.rotation() != processor->last_rotation ||
-                (processor->since_last_frame.isValid() &&
-                 processor->since_last_frame.elapsed() > kTemporalGapResetMs)) {
-                processor->compositor.reset();
-                processor->temporal_generation = temporal_gen;
-                processor->last_rotation = frame.rotation();
-            }
-            processor->since_last_frame.start();
-
-            auto mask = processor->segmenter->process(fgView.pixels, fgView.width, fgView.height, fgView.stride);
+            auto mask = processor->segment(fgView, frame, temporal_gen, mode == Mode::Blur);
             if (!mask) {
                 qWarning().noquote() << "[camera effects]" << QString::fromStdString(mask.error());
                 state->fail(revision, Failure::Frame);
@@ -947,17 +1025,7 @@ CameraEffects::GpuPreviewJob CameraEffects::gpuPreviewJob() const {
             }
             if (state->temporal_generation.load(std::memory_order_acquire) != temporal_gen)
                 return;
-            constexpr qint64 kTemporalGapResetMs = 500;
-            if (temporal_gen != processor->temporal_generation || frame.rotation() != processor->last_rotation ||
-                (processor->since_last_frame.isValid() &&
-                 processor->since_last_frame.elapsed() > kTemporalGapResetMs)) {
-                processor->compositor.reset();
-                processor->temporal_generation = temporal_gen;
-                processor->last_rotation = frame.rotation();
-            }
-            processor->since_last_frame.start();
-
-            auto mask = processor->segmenter->process(fgView.pixels, fgView.width, fgView.height, fgView.stride);
+            auto mask = processor->segment(fgView, frame, temporal_gen, false);
             if (!mask) {
                 qWarning().noquote() << "[camera effects]" << QString::fromStdString(mask.error());
                 state->fail(revision, Failure::Frame);

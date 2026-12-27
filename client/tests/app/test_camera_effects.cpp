@@ -101,23 +101,14 @@ namespace {
         return QVideoFrame(std::make_unique<RawVideoBuffer>(std::move(buf)));
     }
 
-    QVideoFrame makeSolidYuvFrame(int w,
-                                  int h,
-                                  QVideoFrameFormat::PixelFormat fmt,
-                                  uint8_t r,
-                                  uint8_t g,
-                                  uint8_t b,
-                                  QVideoFrameFormat::ColorSpace space,
-                                  QVideoFrameFormat::ColorRange range,
-                                  int extraStrideBytes = 0,
-                                  bool trimFinalRowPadding = false) {
-        std::vector<uint8_t> bgra(static_cast<size_t>(w) * h * 4);
-        for (size_t i = 0; i < bgra.size(); i += 4) {
-            bgra[i + 0] = b;
-            bgra[i + 1] = g;
-            bgra[i + 2] = r;
-            bgra[i + 3] = 255;
-        }
+    QVideoFrame makeYuvFrame(const std::vector<uint8_t>& bgra,
+                             int w,
+                             int h,
+                             QVideoFrameFormat::PixelFormat fmt,
+                             QVideoFrameFormat::ColorSpace space,
+                             QVideoFrameFormat::ColorRange range,
+                             int extraStrideBytes,
+                             bool trimFinalRowPadding) {
         const int cw = (w + 1) / 2;
         const int ch = (h + 1) / 2;
         std::vector<uint8_t> y(static_cast<size_t>(w) * h);
@@ -196,6 +187,61 @@ namespace {
         for (int i = 0; i < buf->planeCount; ++i)
             buf->reportedSizes[static_cast<size_t>(i)] = static_cast<int>(buf->planes[static_cast<size_t>(i)].size());
 
+        return QVideoFrame(std::make_unique<RawVideoBuffer>(std::move(buf)));
+    }
+
+    QVideoFrame makeSolidYuvFrame(int w,
+                                  int h,
+                                  QVideoFrameFormat::PixelFormat fmt,
+                                  uint8_t r,
+                                  uint8_t g,
+                                  uint8_t b,
+                                  QVideoFrameFormat::ColorSpace space,
+                                  QVideoFrameFormat::ColorRange range,
+                                  int extraStrideBytes = 0,
+                                  bool trimFinalRowPadding = false) {
+        std::vector<uint8_t> bgra(static_cast<size_t>(w) * h * 4);
+        for (size_t i = 0; i < bgra.size(); i += 4) {
+            bgra[i + 0] = b;
+            bgra[i + 1] = g;
+            bgra[i + 2] = r;
+            bgra[i + 3] = 255;
+        }
+        return makeYuvFrame(bgra, w, h, fmt, space, range, extraStrideBytes, trimFinalRowPadding);
+    }
+
+    QVideoFrame portraitFrame(QSize size, QVideoFrameFormat::PixelFormat fmt, int shift = 0) {
+        const int w = size.width();
+        const int h = size.height();
+        auto buf = std::make_shared<CustomPlaneBuffer>();
+        auto& pixels = buf->planes[0];
+        pixels.resize(static_cast<size_t>(w) * h * 4);
+        for (int y = 0; y < h; ++y) {
+            auto* row = pixels.data() + static_cast<size_t>(y) * w * 4;
+            for (int x = 0; x < w; ++x) {
+                const int dx = x - w / 2 - shift;
+                const int dy = y - h / 3;
+                const bool person = dx * dx + dy * dy < (h / 5) * (h / 5) || (std::abs(dx) < w / 5 && y > h / 3);
+                const int stripe = (x & 8) ? 96 : 32;
+                const bool rgba = fmt == QVideoFrameFormat::Format_RGBA8888;
+                row[4 * x] = person ? (rgba ? 210 : 110) : stripe;
+                row[4 * x + 1] = person ? 160 : stripe;
+                row[4 * x + 2] = person ? (rgba ? 110 : 210) : stripe;
+                row[4 * x + 3] = 255;
+            }
+        }
+        if (fmt != QVideoFrameFormat::Format_RGBA8888 && fmt != QVideoFrameFormat::Format_BGRA8888)
+            return makeYuvFrame(pixels,
+                                w,
+                                h,
+                                fmt,
+                                QVideoFrameFormat::ColorSpace_BT709,
+                                QVideoFrameFormat::ColorRange_Video,
+                                11,
+                                true);
+        buf->format = QVideoFrameFormat(size, fmt);
+        buf->strides[0] = w * 4;
+        buf->reportedSizes[0] = static_cast<int>(pixels.size());
         return QVideoFrame(std::make_unique<RawVideoBuffer>(std::move(buf)));
     }
 
@@ -364,6 +410,135 @@ private slots:
                                     .arg(c.green())
                                     .arg(c.blue())));
         }
+    }
+
+    void blurPreservesPortraitAndSmoothsStripesAcrossResizeAndModeSwitch() {
+        CameraEffects effects;
+        effects.setMode(QStringLiteral("blur"));
+        QVERIFY(waitForReady(effects));
+        const auto job = effects.frameJob();
+        for (const auto fmt : {QVideoFrameFormat::Format_NV12,
+                               QVideoFrameFormat::Format_YUYV,
+                               QVideoFrameFormat::Format_YUV420P,
+                               QVideoFrameFormat::Format_BGRA8888,
+                               QVideoFrameFormat::Format_RGBA8888}) {
+            for (const auto size : {QSize(1280, 720), QSize(fmt == QVideoFrameFormat::Format_YUYV ? 640 : 641, 361)}) {
+                for (int shift : {0, 2, 4}) {
+                    auto frame = portraitFrame(size, fmt, shift);
+                    frame.setStartTime(shift * 16000);
+                    QVideoFrame out;
+                    job(frame, [&](const QVideoFrame& f) { out = f; });
+                    QCOMPARE(out.size(), size);
+                    QCOMPARE(out.startTime(), frame.startTime());
+                    QCOMPARE(out.pixelFormat(), QVideoFrameFormat::Format_RGBA8888);
+                    const auto center = sampleCenterRgba(out);
+                    QVERIFY(std::abs(center.red() - 210) <= 6 && std::abs(center.green() - 160) <= 6 &&
+                            std::abs(center.blue() - 110) <= 6 && center.alpha() == 255);
+                    QVERIFY(out.map(QVideoFrame::ReadOnly));
+                    const auto* row = out.bits(0) + (size.height() / 2) * out.bytesPerLine(0);
+                    int contrast = 0;
+                    for (int x = 48; x < 112; ++x) contrast += std::abs(row[4 * x] - row[4 * (x + 8)]);
+                    out.unmap();
+                    QVERIFY2(contrast < 64 * 16, qPrintable(QVideoFrameFormat::pixelFormatToString(fmt)));
+                }
+            }
+        }
+
+        effects.setMode(QStringLiteral("off"));
+        const auto input = portraitFrame({641, 361}, QVideoFrameFormat::Format_RGBA8888);
+        job(input, [](const QVideoFrame&) { QFAIL("Stale blur job delivered a frame"); });
+        QVideoFrame raw;
+        effects.frameJob()(input, [&](const QVideoFrame& f) { raw = f; });
+        QCOMPARE(raw, input);
+        effects.setMode(QStringLiteral("blur"));
+        QVERIFY(waitForReady(effects));
+        QVideoFrame resumed;
+        effects.frameJob()(input, [&](const QVideoFrame& f) { resumed = f; });
+        QVERIFY(resumed.isValid());
+        QCOMPARE(resumed.size(), input.size());
+    }
+
+    void blurReusesOnlyOneMaskAndRefreshesOnMotionAndCaptureGaps() {
+        CameraEffects effects;
+        effects.setMode(QStringLiteral("blur"));
+        QVERIFY(waitForReady(effects));
+        const auto job = effects.frameJob();
+        auto check = [&](QVideoFrame frame, qint64 timestamp, int expectedInferences) {
+            frame.setStartTime(timestamp);
+            QVideoFrame out;
+            job(frame, [&](const QVideoFrame& f) { out = f; });
+            QVERIFY(out.isValid());
+            QCOMPARE(effects.inferenceCount(), expectedInferences);
+        };
+
+        const auto still = portraitFrame({1280, 720}, QVideoFrameFormat::Format_RGBA8888);
+        const auto moved = portraitFrame({1280, 720}, QVideoFrameFormat::Format_RGBA8888, 8);
+        check(still, 0, 1);
+        check(still, 16000, 1);
+        check(still, 32000, 2);
+        check(moved, 48000, 3);
+        check(moved, 98001, 4);
+        check(moved, 90000, 5);
+
+        // One pixel per motion sample isolates the local and whole-frame thresholds.
+        QImage image(128, 72, QImage::Format_RGBA8888);
+        image.fill(QColor(80, 80, 80));
+        check(QVideoFrame(image), 106000, 6);
+        image.fill(QColor(83, 79, 81));
+        check(QVideoFrame(image), 122000, 6);
+        check(QVideoFrame(image), 138000, 7);
+        for (int y = 0; y < 6; ++y) image.setPixelColor(2, y, QColor(101, 79, 81));
+        check(QVideoFrame(image), 154000, 8);
+        for (int y = 0; y < image.height(); y += 8)
+            for (int x = 0; x < image.width(); x += 8) image.setPixelColor(x, y, QColor(83, 97, 81));
+        check(QVideoFrame(image), 170000, 9);
+    }
+
+    void blurRefreshesAfterMotionAndTemporalReset() {
+        CameraEffects effects;
+        effects.setMode(QStringLiteral("blur"));
+        QVERIFY(waitForReady(effects));
+        auto render = [&](int shift, qint64 timestamp) {
+            auto input = portraitFrame({640, 360}, QVideoFrameFormat::Format_RGBA8888, shift);
+            input.setStartTime(timestamp);
+            QVideoFrame output;
+            effects.frameJob()(input, [&](const QVideoFrame& f) { output = f; });
+            return output.toImage().convertToFormat(QImage::Format_RGBA8888);
+        };
+
+        const auto first = render(0, 0);
+        QVERIFY(!first.isNull());
+        const auto moved = render(96, 33000);
+        QVERIFY(!moved.isNull() && moved != first);
+        effects.resetTemporalState();
+        QCOMPARE(render(0, 66000), first);
+        // The same motion with a long capture interval forces fresh inference while retaining the same EMA history.
+        QCOMPARE(render(96, 166000), moved);
+
+        effects.resetTemporalState();
+        const auto nearby = render(98, 199000);
+        QVERIFY(!nearby.isNull());
+        effects.setMode(QStringLiteral("off"));
+        effects.setMode(QStringLiteral("blur"));
+        QVERIFY(waitForReady(effects));
+        QCOMPARE(render(98, 199000), nearby);
+
+        const auto slowMotion = render(99, 232000);
+        QCOMPARE(effects.inferenceCount(), 1);
+        effects.resetTemporalState();
+        QCOMPARE(render(98, 265000), nearby);
+        const auto fresh = render(99, 365000);
+        QCOMPARE(effects.inferenceCount(), 3);
+        QCOMPARE(slowMotion.size(), nearby.size());
+        QCOMPARE(fresh.size(), nearby.size());
+        int error = 0;
+        for (int y = 0; y < fresh.height(); ++y) {
+            const auto* actual = slowMotion.constScanLine(y);
+            const auto* reference = fresh.constScanLine(y);
+            for (int i = 0; i < fresh.width() * 4; ++i) error += std::abs(actual[i] - reference[i]);
+        }
+        const double meanRgbError = static_cast<double>(error) / (fresh.width() * fresh.height() * 3);
+        QVERIFY2(meanRgbError <= 3.0, qPrintable(QString::number(meanRgbError)));
     }
 
     void malformedMappedFrameFailsCleanlyWithoutDelivering() {

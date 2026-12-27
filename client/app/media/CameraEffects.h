@@ -31,6 +31,9 @@ public:
     [[nodiscard]] FrameJob frameJob() const;
     [[nodiscard]] GpuPreviewJob gpuPreviewJob() const;
     void resetTemporalState();
+#if defined(QT_TESTLIB_LIB)
+    [[nodiscard]] int inferenceCount() const;
+#endif
 
 signals:
     void changed();
