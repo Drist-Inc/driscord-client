@@ -482,7 +482,9 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
     QString previousSection;
     for (auto& entry : entries) {
         const bool starts = entry.sectionKey != previousSection;
-        const int count = sectionCounts.value(entry.sectionKey);
+        // Only section headers (startsSection == true) display sectionCount; keeping non-header rows
+        // at 0 avoids detaching all 1000 cached QVariantMaps and emitting spurious dataChanged on presence updates.
+        const int count = starts ? sectionCounts.value(entry.sectionKey) : 0;
         if (entry.record.value(QStringLiteral("startsSection")).toBool() != starts ||
             !entry.record.contains(QStringLiteral("startsSection"))) {
             entry.record.insert(QStringLiteral("startsSection"), starts);

@@ -517,7 +517,9 @@ public:
         }
         for (auto& value : records) {
             auto record = value.toMap();
-            record.insert(QStringLiteral("sectionCount"), sectionCounts.value(record.value("section").toString()));
+            const bool starts = record.value(QStringLiteral("startsSection")).toBool();
+            record.insert(QStringLiteral("sectionCount"),
+                          starts ? sectionCounts.value(record.value("section").toString()) : 0);
             value = record;
         }
         members_ = records;

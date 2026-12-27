@@ -316,7 +316,7 @@ bool RecordModel::applyRowUpdate(const QVariant& id, const QVariantMap& record) 
             changedRoles.append(Qt::UserRole + 1 + r);
     }
 
-    const bool idChanged = previous.id != replacement.id;
+    const bool idChanged = previous.id != replacement.id || previous.id.metaType() != replacement.id.metaType();
     m_rows[row] = std::move(replacement);
     if (idChanged)
         m_idIndexState = IdIndexState::Dirty;
@@ -372,16 +372,44 @@ bool RecordModel::applyRecords(const QVariantList& records, const QVariantList* 
     bool targetUniqueStr = true;
     target.reserve(records.size());
 
-    // A paged timeline keeps its previous maps. Reuse shared role vectors
-    // for the unchanged prefix (older page) or suffix (incoming message).
+    // A paged timeline or cached roster keeps its previous maps. Reuse shared role vectors
+    // for unchanged rows even when an item moves or shifts by +/-1 or arbitrary positions.
     const bool reuse = previous && previous->size() == m_rows.size();
+    if (reuse && m_idIndexState == IdIndexState::Dirty)
+        rebuildIdIndex();
+    const bool fastIdLookup = m_idIndexState == IdIndexState::Integer || m_idIndexState == IdIndexState::String;
     const auto delta = records.size() - m_rows.size();
+    const auto shared = [&](qsizetype index, const QVariantMap& record) {
+        return reuse && index >= 0 && index < previous->size() && record.isSharedWith(previous->at(index).toMap());
+    };
+    const auto findReusable = [&](int i, const QVariantMap& record) -> std::optional<qsizetype> {
+        if (!reuse)
+            return std::nullopt;
+        if (shared(i, record))
+            return i;
+        if (delta != 0 && shared(i - delta, record))
+            return i - delta;
+        if (shared(i - 1, record))
+            return i - 1;
+        if (shared(i + 1, record))
+            return i + 1;
+        if (fastIdLookup) {
+            if (const auto idIt = record.constFind(QLatin1String(kIdKey)); idIt != record.cend()) {
+                int oldIdx = -1;
+                if (m_idIndexState == IdIndexState::Integer && integerId(idIt.value()))
+                    oldIdx = m_intIdIndex.value(idIt.value().toLongLong(), -1);
+                else if (m_idIndexState == IdIndexState::String && idIt.value().metaType().id() == QMetaType::QString)
+                    oldIdx = m_strIdIndex.value(idIt.value().toString(), -1);
+                if (oldIdx >= 0 && shared(oldIdx, record))
+                    return oldIdx;
+            }
+        }
+        return std::nullopt;
+    };
     for (int i = 0; i < records.size(); ++i) {
         const auto record = records.at(i).toMap();
-        const auto shared = [&](qsizetype index) {
-            return reuse && index >= 0 && index < previous->size() && record.isSharedWith(previous->at(index).toMap());
-        };
-        Row row = shared(i) ? m_rows.at(i) : delta && shared(i - delta) ? m_rows.at(i - delta) : makeRow(record);
+        const auto reusedIdx = findReusable(i, record);
+        Row row = reusedIdx ? m_rows.at(*reusedIdx) : makeRow(record);
         const QVariant& id = row.id;
         allIntegerIds = allIntegerIds && integerId(id);
         allStringIds = allStringIds && id.metaType().id() == QMetaType::QString;
@@ -604,6 +632,9 @@ bool RecordModel::applyRecords(const QVariantList& records, const QVariantList* 
                 m_rows.move(i, deferred);
                 m_idIndexState = IdIndexState::Dirty;
                 endMoveRows();
+                changed = true;
+                if (!alive || m_pendingRecords)
+                    return changed;
                 if (indexValid) {
                     if (deferred == m_rows.size() - 1) {
                         const int oldOrig = findOrig(movedId);
@@ -623,21 +654,24 @@ bool RecordModel::applyRecords(const QVariantList& records, const QVariantList* 
                 m_rows.move(current, i);
                 m_idIndexState = IdIndexState::Dirty;
                 endMoveRows();
+                changed = true;
+                if (!alive || m_pendingRecords)
+                    return changed;
             }
-            changed = true;
-            if (!alive || m_pendingRecords)
-                return changed;
         }
 
         if (m_rows.at(i) != target.at(i)) {
             QList<int> changedRoles;
             const auto& existing = m_rows.at(i);
             const auto& replacement = target.at(i);
+            const bool idChanged = existing.id != replacement.id || existing.id.metaType() != replacement.id.metaType();
             for (int r = 0; r < m_roleKeys.size(); ++r) {
                 if (existing.values.at(r) != replacement.values.at(r))
                     changedRoles.append(Qt::UserRole + 1 + r);
             }
             m_rows[i] = replacement;
+            if (idChanged)
+                m_idIndexState = IdIndexState::Dirty;
             if (!changedRoles.isEmpty())
                 emit dataChanged(index(i), index(i), changedRoles);
             changed = true;

@@ -1,4 +1,5 @@
 #include "hybrid_rtp.hpp"
+#include "media/video/sinks.hpp"
 
 #include <hwvideo/tilecodec.h>
 
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <api/make_ref_counted.h>
 #include <api/video/i420_buffer.h>
+#include <api/video/nv12_buffer.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -974,23 +976,69 @@ namespace rdp {
                 return 0;
             }
             void Decoded(VideoFrame& frame, std::optional<int32_t>, std::optional<uint8_t>) override {
-                auto i420 = frame.video_frame_buffer()->ToI420();
-                if (!i420)
+                auto buf = frame.video_frame_buffer();
+                if (!buf)
                     return;
-                decoded_base_w = static_cast<uint32_t>(i420->width());
-                decoded_base_h = static_cast<uint32_t>(i420->height());
-                decoded_base_bgra.resize(static_cast<size_t>(decoded_base_w) * decoded_base_h * 4u);
-                libyuv::I420ToARGBMatrix(i420->DataY(),
-                                         i420->StrideY(),
-                                         i420->DataU(),
-                                         i420->StrideU(),
-                                         i420->DataV(),
-                                         i420->StrideV(),
-                                         decoded_base_bgra.data(),
-                                         static_cast<int>(decoded_base_w * 4u),
-                                         &libyuv::kYuvH709Constants,
-                                         static_cast<int>(decoded_base_w),
-                                         static_cast<int>(decoded_base_h));
+                auto convert_nv12 =
+                    [&](const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int w, int h) {
+                        if (w <= 0 || h <= 0)
+                            return;
+                        decoded_base_bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+                        if (libyuv::NV12ToARGBMatrix(y,
+                                                     y_stride,
+                                                     uv,
+                                                     uv_stride,
+                                                     decoded_base_bgra.data(),
+                                                     w * 4,
+                                                     &libyuv::kYuvH709Constants,
+                                                     w,
+                                                     h) != 0)
+                            return;
+                        decoded_base_w = static_cast<uint32_t>(w);
+                        decoded_base_h = static_cast<uint32_t>(h);
+                    };
+                if (const auto* gpu = driscord::media::detail::GpuFrameBuffer::from(*buf)) {
+                    const auto pixels = driscord::media::read_back(
+                        {.frame = gpu->frame(), .width = gpu->width(), .height = gpu->height()});
+                    if (pixels)
+                        convert_nv12(pixels->y,
+                                     pixels->y_stride,
+                                     pixels->u,
+                                     pixels->u_stride,
+                                     gpu->width(),
+                                     gpu->height());
+                    return;
+                }
+                if (buf->type() == VideoFrameBuffer::Type::kNV12) {
+                    if (const auto* nv12 = buf->GetNV12())
+                        convert_nv12(nv12->DataY(),
+                                     nv12->StrideY(),
+                                     nv12->DataUV(),
+                                     nv12->StrideUV(),
+                                     nv12->width(),
+                                     nv12->height());
+                    return;
+                }
+                auto i420 = buf->ToI420();
+                if (!i420 || i420->width() <= 0 || i420->height() <= 0)
+                    return;
+                const int w = i420->width();
+                const int h = i420->height();
+                decoded_base_bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+                if (libyuv::I420ToARGBMatrix(i420->DataY(),
+                                             i420->StrideY(),
+                                             i420->DataU(),
+                                             i420->StrideU(),
+                                             i420->DataV(),
+                                             i420->StrideV(),
+                                             decoded_base_bgra.data(),
+                                             w * 4,
+                                             &libyuv::kYuvH709Constants,
+                                             w,
+                                             h) != 0)
+                    return;
+                decoded_base_w = static_cast<uint32_t>(w);
+                decoded_base_h = static_cast<uint32_t>(h);
             }
 
             bool ensureTileDecoder(uint32_t w, uint32_t h) {
