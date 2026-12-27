@@ -236,6 +236,7 @@ driscord_macho_require_stripped("{otool}" "client")
         contents = stage / "Driscord.app/Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "MacOS/driscord_client").write_bytes(b"executable fixture\n")
+        (contents / "MacOS/driscord_codec_probe").write_bytes(b"executable fixture\n")
         (contents / "MacOS/proxy").mkdir()
         (contents / "MacOS/proxy/sing-box").write_bytes(b"executable fixture\n")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
