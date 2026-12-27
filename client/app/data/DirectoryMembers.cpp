@@ -328,7 +328,7 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         QString displayNameFolded;
         QString sectionKey;
         int sectionOrder = 0;
-        int id = 0;
+        qint64 id = 0;
         bool inVoice = false;
         QVariantMap record;
     };
@@ -343,14 +343,21 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
     const QString labelMembers = trDir("Members");
     const QString labelOffline = trDir("Offline");
     const QString labelSpaceVoice = trDir("Space voice chat");
-    const bool hasVoiceChannels = !voiceChannels.empty();
+    if (m_cachedLabelOnline != labelOnline || m_cachedLabelMembers != labelMembers ||
+        m_cachedLabelOffline != labelOffline) {
+        m_memberCache.clear();
+        m_cachedLabelOnline = labelOnline;
+        m_cachedLabelMembers = labelMembers;
+        m_cachedLabelOffline = labelOffline;
+    }
 
     for (const auto& member : roster) {
         if (!member.user.id)
             continue;
         const auto id = *member.user.id;
         m_memberIds.insert(id.value);
-        const auto& profile = driscord::directory::newest_profile(member.user, m_userDirectory->cache().find(id));
+        const auto* cachedUser = m_userDirectory->cache().find(id);
+        const auto& profile = cachedUser && cachedUser->id == member.user.id ? *cachedUser : member.user;
         const auto userStatus = m_userDirectory->cache().status(id);
         const bool online = userStatus == handlers::UserStatus::Online || userStatus == handlers::UserStatus::Dnd;
         const bool unknown = userStatus == handlers::UserStatus::Unknown;
@@ -359,7 +366,7 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         QString channelName;
         bool inVoice = false;
         std::optional<driscord::presence::MemberPresence> presence;
-        if ((online || unknown) && hasVoiceChannels) {
+        if (online || unknown) {
             presence = m_rooms->member_in_server(id, document->id, voiceChannels);
             if (presence) {
                 const auto* channel = core.channel(presence->channel_id);
@@ -379,7 +386,7 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
                     .displayNameFolded = cachedIt->displayNameFolded,
                     .sectionKey = cachedIt->sectionKey,
                     .sectionOrder = cachedIt->sectionOrder,
-                    .id = static_cast<int>(id.value),
+                    .id = id.value,
                     .inVoice = cachedIt->inVoice,
                     .record = cachedIt->record,
                 });
@@ -448,7 +455,7 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
             .displayNameFolded = std::move(displayNameFolded),
             .sectionKey = std::move(sectionKey),
             .sectionOrder = sectionOrder,
-            .id = static_cast<int>(id.value),
+            .id = id.value,
             .inVoice = inVoice,
             .record = std::move(record),
         });
@@ -490,6 +497,15 @@ void DirectoryMembers::refresh(const Core& core, bool selectingCachedServer) {
         records.append(std::move(entry.record));
     }
 
+    if (!m_memberCache.isEmpty()) {
+        for (auto it = m_memberCache.begin(); it != m_memberCache.end();) {
+            if (!m_memberIds.contains(it.key()))
+                it = m_memberCache.erase(it);
+            else
+                ++it;
+        }
+    }
+
     auto previous = std::exchange(m_members, std::move(records));
     m_voiceMemberCount = voiceMemberCount;
     m_model->setRecords(m_members, &previous);
@@ -506,6 +522,9 @@ void DirectoryMembers::end(bool clearModel) {
     m_refreshTimer->stop();
     m_memberIds.clear();
     m_members.clear();
+    m_memberCache.clear();
+    m_cachedServerId.reset();
+    m_cachedServerRoles.clear();
     m_voiceMemberCount = 0;
     if (clearModel)
         m_model->setRecords({});

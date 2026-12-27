@@ -7,6 +7,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <cstdlib>
@@ -100,6 +101,7 @@ namespace {
         AttachmentCache underQuota(dir.path(), 64LL * 1024 * 1024, {}, {});
         print(kSuite, "attachment_cache.trim_under_quota_500", run(2, 10, rounds, [&](int) {
                   underQuota.trim();
+                  QThreadPool::globalInstance()->waitForDone();
                   QCoreApplication::processEvents();
               }));
     }

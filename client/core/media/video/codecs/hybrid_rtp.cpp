@@ -958,6 +958,11 @@ namespace rdp {
                             }
                         });
                 }
+                void clear() {
+                    std::lock_guard<std::mutex> lock(mu);
+                    free_list.clear();
+                    expected_bytes = 0;
+                }
             };
 
             std::shared_ptr<BgraBufferPool> bgra_pool = std::make_shared<BgraBufferPool>();
@@ -1034,6 +1039,7 @@ namespace rdp {
                 tc_decoder_destroy(tc_dec);
                 tc_dec = nullptr;
                 cur_w = cur_h = 0;
+                bgra_pool->clear();
                 return WEBRTC_VIDEO_CODEC_OK;
             }
 

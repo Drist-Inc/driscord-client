@@ -91,6 +91,7 @@ namespace {
         bool dirReady = false;
         bool scanned = false;
         qint64 totalBytes = 0;
+        int writesSinceScan = 0;
         QHash<QString, qint64> fileSizes;
     };
 
@@ -130,6 +131,7 @@ namespace {
             if (track) {
                 track->totalBytes = total;
                 track->scanned = true;
+                track->writesSinceScan = 0;
             }
             return;
         }
@@ -170,6 +172,7 @@ namespace {
         if (track) {
             track->totalBytes = total;
             track->scanned = true;
+            track->writesSinceScan = 0;
         }
     }
 
@@ -254,6 +257,8 @@ void EncryptedCache::deactivate() {
     m_namespace.clear();
     m_key.fill('\0');
     m_key.clear();
+    const auto state = m_state;
+    QMetaObject::invokeMethod(m_worker, [state] { state->dirTracks.clear(); }, Qt::QueuedConnection);
     emit stateChanged();
 }
 
@@ -361,21 +366,28 @@ void EncryptedCache::write(Kind kind, QString identity, QByteArray bytes, QObjec
                     return Status::Stale;
                 const auto directory = state->root + QLatin1Char('/') + digest(name.toUtf8()) + kindDirectory(kind);
                 auto& track = state->dirTracks[directory];
-                if (!track.dirReady) {
+                const auto ensureDirectory = [&]() -> bool {
                     if (!QDir().mkpath(directory))
-                        return Status::IoError;
+                        return false;
                     QFile::setPermissions(QFileInfo(directory).absolutePath(),
                                           QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
                     QFile::setPermissions(directory,
                                           QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
                     track.dirReady = true;
-                }
+                    return true;
+                };
+                if (!track.dirReady && !ensureDirectory())
+                    return Status::IoError;
                 const auto fileName = blobFilename(name, kind, identity);
-                QSaveFile file(directory + QLatin1Char('/') + fileName);
+                const auto fullPath = directory + QLatin1Char('/') + fileName;
+                QSaveFile file(fullPath);
                 file.setDirectWriteFallback(false);
                 if (!file.open(QIODevice::WriteOnly)) {
-                    track.dirReady = false;
-                    return Status::IoError;
+                    // External cleanup may have deleted the directory after dirReady became true:
+                    // reset cached directory tracking, recreate the directory once, and retry.
+                    track = DirTrack{};
+                    if (!ensureDirectory() || !file.open(QIODevice::WriteOnly))
+                        return Status::IoError;
                 }
                 file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
                 if (file.write(envelope) != envelope.size())
@@ -387,10 +399,12 @@ void EncryptedCache::write(Kind kind, QString identity, QByteArray bytes, QObjec
                 if (!file.commit())
                     return Status::IoError;
                 const qint64 writtenSize = envelope.size();
-                if (kind == Kind::Avatar && track.scanned) {
+                constexpr int kReconcileInterval = 64;
+                if (kind == Kind::Avatar && track.scanned && track.writesSinceScan < kReconcileInterval) {
                     const qint64 prevSize = track.fileSizes.value(fileName, 0);
                     track.fileSizes.insert(fileName, writtenSize);
                     track.totalBytes = std::max<qint64>(0, track.totalBytes - prevSize) + writtenSize;
+                    ++track.writesSinceScan;
                     if (track.totalBytes > quota)
                         trim(directory,
                              quota,

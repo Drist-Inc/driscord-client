@@ -1,12 +1,9 @@
 #include "media/AudioEngine.h"
 #include "calls/CoreVoiceMode.h"
 #include "utils/log.hpp"
-#include <QAudioDevice>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QPermissions>
-#include <QPointer>
-#include <QThreadPool>
 #include <QVariantMap>
 #include <algorithm>
 #include <vector>
@@ -68,30 +65,16 @@ AudioEngine::AudioEngine(driscord::media::AudioControls& controls, QObject* pare
     m_saveSettingsTimer.setSingleShot(true);
     m_saveSettingsTimer.setInterval(250);
     connect(&m_saveSettingsTimer, &QTimer::timeout, this, &AudioEngine::flushPendingSettings);
-    // Defer QMediaDevices construction so Qt Multimedia does not load FFmpeg/PipeWire
-    // synchronously during Application cold startup.
-    QTimer::singleShot(0, this, [this] {
-        QThreadPool::globalInstance()->start([self = QPointer<AudioEngine>(this)] {
-            (void) QMediaDevices::audioInputs();
-            if (auto* app = QCoreApplication::instance()) {
-                QMetaObject::invokeMethod(
-                    app,
-                    [self] {
-                        if (!self || self->m_devices)
-                            return;
-                        self->m_devices = std::make_unique<QMediaDevices>();
-                        connect(self->m_devices.get(), &QMediaDevices::audioInputsChanged, self.data(), [self] {
-                            if (self)
-                                self->m_controls.refresh_devices();
-                        });
-                        connect(self->m_devices.get(), &QMediaDevices::audioOutputsChanged, self.data(), [self] {
-                            if (self)
-                                self->m_controls.refresh_devices();
-                        });
-                    },
-                    Qt::QueuedConnection);
-            }
-        });
+    // Defer QMediaDevices construction until after the first frame so Qt Multimedia
+    // does not load FFmpeg/PipeWire synchronously during Application construction,
+    // while still creating the platform device provider on the GUI thread.
+    QTimer::singleShot(50, this, [this] {
+        if (m_devices || QCoreApplication::closingDown())
+            return;
+        m_devices = std::make_unique<QMediaDevices>();
+        connect(m_devices.get(), &QMediaDevices::audioInputsChanged, this, [this] { m_controls.refresh_devices(); });
+        connect(m_devices.get(), &QMediaDevices::audioOutputsChanged, this, [this] { m_controls.refresh_devices(); });
+        m_controls.refresh_devices();
     });
 #if QT_CONFIG(permissions)
     // macOS feeds silence, with no error, to a capture it was never asked about.

@@ -646,7 +646,7 @@ int main(int argc, char* argv[]) {
             engine->loadFromModule("driscord", "Main");
             const auto benchQmlEnd = std::chrono::steady_clock::now();
             auto* window = qobject_cast<QQuickWindow*>(engine->rootObjects().value(0));
-            if (benchStartup && window) {
+            if (benchStartup && !smokeTest && window) {
                 auto printed = std::make_shared<bool>(false);
                 auto emitStartup = [printed,
                                     benchStartupT0,
@@ -656,7 +656,7 @@ int main(int argc, char* argv[]) {
                                     benchAppEnd,
                                     benchQmlStart,
                                     benchQmlEnd,
-                                    &app](const char* stage) {
+                                    &app](const char* stage, int exitCode) {
                     if (*printed)
                         return;
                     *printed = true;
@@ -673,15 +673,15 @@ int main(int argc, char* argv[]) {
                                 ms(benchStartupT0, now),
                                 static_cast<long long>(rss / 1024));
                     std::fflush(stdout);
-                    app.exit(0);
+                    app.exit(exitCode);
                 };
                 QObject::connect(
                     window,
                     &QQuickWindow::frameSwapped,
                     &app,
-                    [emitStartup] { emitStartup("frame_swapped"); },
+                    [emitStartup] { emitStartup("frame_swapped", 0); },
                     Qt::QueuedConnection);
-                QTimer::singleShot(15000, &app, [emitStartup] { emitStartup("timeout"); });
+                QTimer::singleShot(15000, &app, [emitStartup] { emitStartup("timeout", 1); });
             }
             if (window) {
 #ifdef Q_OS_WIN

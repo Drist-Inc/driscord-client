@@ -97,9 +97,9 @@ CameraController::CameraController(media::CameraCapture& capture,
             m_preview(QVideoFrame());
     });
     m_capture.set_source(this);
-    // Defer Qt Multimedia backend initialization off the synchronous cold-start path;
-    // refreshDevices() probes video inputs on QThreadPool and wires QMediaDevices on completion.
-    QTimer::singleShot(0, this, &CameraController::refreshDevices);
+    // Defer Qt Multimedia backend initialization until after the first frame so it does not
+    // block cold startup, while still constructing QMediaDevices on the GUI thread.
+    QTimer::singleShot(50, this, &CameraController::refreshDevices);
 }
 
 void CameraController::ensureCaptureSession() {
@@ -230,31 +230,24 @@ QString CameraController::device() const {
 }
 
 void CameraController::refreshDevices() {
+    if (QCoreApplication::closingDown())
+        return;
+    if (!m_devices) {
+        m_devices = std::make_unique<QMediaDevices>();
+        connect(m_devices.get(), &QMediaDevices::videoInputsChanged, this, &CameraController::refreshDevices);
+    }
     if (m_refreshInFlight) {
         m_refreshAgain = true;
         return;
     }
     m_refreshInFlight = true;
-    QThreadPool::globalInstance()->start([self = QPointer<CameraController>(this)] {
-        auto inputs = QMediaDevices::videoInputs();
-        auto fallback = QMediaDevices::defaultVideoInput();
-        if (auto* app = QCoreApplication::instance())
-            QMetaObject::invokeMethod(
-                app,
-                [self, inputs = std::move(inputs), fallback = std::move(fallback)]() mutable {
-                    if (self)
-                        self->finishRefresh(std::move(inputs), std::move(fallback));
-                },
-                Qt::QueuedConnection);
-    });
+    auto inputs = QMediaDevices::videoInputs();
+    auto fallback = QMediaDevices::defaultVideoInput();
+    finishRefresh(std::move(inputs), std::move(fallback));
 }
 
 void CameraController::finishRefresh(QList<QCameraDevice> inputs, QCameraDevice fallback) {
     m_refreshInFlight = false;
-    if (!m_devices) {
-        m_devices = std::make_unique<QMediaDevices>();
-        connect(m_devices.get(), &QMediaDevices::videoInputsChanged, this, &CameraController::refreshDevices);
-    }
     auto list = buildDeviceList(inputs, fallback);
     const bool changed = list != m_cachedDevices || fallback != m_cachedDefault;
     m_cachedInputs = std::move(inputs);

@@ -194,8 +194,9 @@ namespace {
     }
 
     void benchChatFeed(int rounds) {
-        RecordModel conversations({"key", "kind", "id", "name", "lastMessageAt", "unreadCount"});
-        RecordModel servers({"id", "name", "iconUrl"});
+        RecordModel conversations(
+            {"id", "groupId", "savedMessages", "displayName", "avatarUrl", "unread", "lastMessageId"});
+        RecordModel servers({"id", "name", "avatarUrl"});
         QVariantList convRows;
         QVariantList srvRows;
         QVariantMap previews;
@@ -203,26 +204,29 @@ namespace {
 
         for (int i = 0; i < 60; ++i) {
             convRows.push_back(QVariantMap{
-                {"key", QStringLiteral("dm:%1").arg(i + 1)},
-                {"kind", QStringLiteral("direct")},
                 {"id", i + 1},
-                {"name", QStringLiteral("User %1").arg(i + 1)},
-                {"lastMessageAt", QStringLiteral("2026-12-27T06:%1:00Z").arg(i % 60, 2, 10, QLatin1Char('0'))},
-                {"unreadCount", i % 4},
+                {"groupId", -1},
+                {"savedMessages", i == 0},
+                {"displayName", QStringLiteral("User %1").arg(i + 1)},
+                {"avatarUrl", QString()},
+                {"unread", (i % 4) != 0},
+                {"lastMessageId", static_cast<qlonglong>(10000 - i * 17)},
             });
         }
         for (int i = 0; i < 40; ++i) {
             srvRows.push_back(QVariantMap{
                 {"id", i + 1},
                 {"name", QStringLiteral("Server %1").arg(i + 1)},
-                {"iconUrl", QString()},
+                {"avatarUrl", QString()},
             });
             previews.insert(QString::number(i + 1),
                             QVariantMap{
                                 {"preview", QStringLiteral("Latest message in server %1").arg(i + 1)},
-                                {"at", QStringLiteral("2026-12-27T05:%1:00Z").arg(i % 60, 2, 10, QLatin1Char('0'))},
+                                {"author", QStringLiteral("Author %1").arg(i + 1)},
+                                {"timestamp", QStringLiteral("06:%1").arg(i % 60, 2, 10, QLatin1Char('0'))},
+                                {"lastMessageId", static_cast<qlonglong>(9000 - i * 23)},
                             });
-            unread.insert(QString::number(i + 1), i % 3);
+            unread.insert(QString::number(i + 1), (i % 3) != 0);
         }
 
         conversations.setRecords(convRows);

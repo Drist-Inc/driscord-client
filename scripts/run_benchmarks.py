@@ -156,7 +156,7 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
                     "suite": suite_hint,
                     "name": m.group("name").strip(),
                     "wall_us": float(m.group("wall")),
-                    "p95_us": float(m.group("max")),
+                    "p95_us": 0.0,
                     "cpu_us": float(m.group("cpu")),
                     "allocs": float(m.group("allocs")),
                     "bytes": float(m.group("bytes")),
@@ -171,7 +171,7 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
                     "name": m.group("name").strip(),
                     "wall_us": float(m.group("wall")),
                     "p95_us": float(m.group("p95")),
-                    "cpu_us": float(m.group("wall")),
+                    "cpu_us": 0.0,
                     "allocs": 0.0,
                     "bytes": 0.0,
                 }
@@ -180,6 +180,8 @@ def parse_output(suite_hint: str, text: str) -> list[dict[str, Any]]:
         m = STARTUP_RE.match(line)
         if m:
             kv = parse_kv(m.group(1))
+            if kv.get("stage") != "frame_swapped":
+                continue
             for field in ("prepare_graphics_ms", "app_ctor_ms", "qml_load_ms", "first_frame_ms", "total_ms"):
                 if field in kv:
                     rows.append(
@@ -331,12 +333,12 @@ def main() -> int:
             senv["DRISCORD_BENCH_STARTUP"] = "1"
             senv["DRISCORD_TEST_NO_INVITE_REGISTRATION"] = "1"
             rc, out = run_cmd([str(client_bin), "--disable-activities", "--profile", f"bench_startup_{run_idx}"], senv, timeout_s=30)
-            parsed = parse_output("startup", out)
-            if parsed:
+            parsed = parse_output("startup", out) if rc == 0 else []
+            if rc == 0 and parsed:
                 run_rows.extend(parsed)
                 print(f"  startup: {len(parsed)} metrics", file=sys.stderr, flush=True)
             else:
-                errors.append(f"startup probe produced no metrics (rc={rc}): {out[-400:]}")
+                errors.append(f"startup probe failed (rc={rc}): {out[-400:]}")
 
         all_runs.append(run_rows)
 

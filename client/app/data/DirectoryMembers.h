@@ -75,6 +75,9 @@ private:
     };
     std::optional<handlers::ServerId> m_cachedServerId;
     std::vector<handlers::ServerRole> m_cachedServerRoles;
+    QString m_cachedLabelOnline;
+    QString m_cachedLabelMembers;
+    QString m_cachedLabelOffline;
     QHash<qint64, MemberCacheEntry> m_memberCache;
     int m_voiceMemberCount = 0;
     bool m_ended = false;
