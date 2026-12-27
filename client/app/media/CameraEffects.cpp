@@ -809,9 +809,9 @@ void CameraEffects::prepare() {
             const auto bytes = model.readAll();
             dseg::Segmenter::Options segOptions{};
 #if defined(__x86_64__) && !defined(_MSC_VER) && (defined(__GNUC__) || defined(__clang__))
-            // dseg compiles AVX-512-VNNI INT8 kernels only in non-MSVC x86_64 builds;
-            // on AVX2-only CPUs FP32 remains faster.
-            segOptions.quantize_int8 = __builtin_cpu_supports("avx512vnni");
+            // dseg compiles AVX-512-VNNI and AVX2+FMA INT8 kernels in non-MSVC x86_64 builds.
+            segOptions.quantize_int8 = __builtin_cpu_supports("avx512vnni") ||
+                                       (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"));
 #endif
             auto created = dseg::Segmenter::create(std::as_bytes(std::span(bytes)), segOptions);
             if (!created) {

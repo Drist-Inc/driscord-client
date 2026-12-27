@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/../DriscordHelpers.cmake)
 
-driscord_cache_from_env(DRISCORD_WASM_IMAGE_DECODER_TAG STRING "67363cf6dd90ea6ba50feccceb925deb8b39c5cd" "Git tag or commit of Drist-Inc/wasm-image-decoder")
+driscord_cache_from_env(DRISCORD_WASM_IMAGE_DECODER_TAG STRING "v0.1.3" "Git tag or commit of Drist-Inc/wasm-image-decoder")
 driscord_cache_from_env(DRISCORD_WASM_IMAGE_DECODER_GIT_REPOSITORY STRING "" "Optional git repository URL override for Drist-Inc/wasm-image-decoder")
 
 set(WASM_IMG_BUILD_TESTS OFF CACHE BOOL "Build decoder validation tests" FORCE)
