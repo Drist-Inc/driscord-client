@@ -174,10 +174,6 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
     auto& audio = m_controller->media().audio();
     audio.load(audio_settings_store::load());
     m_audio = std::make_unique<AudioEngine>(audio);
-    QTimer::singleShot(0, this, [this] {
-        if (m_controller)
-            m_controller->media().audio().refresh_devices();
-    });
 
     auto& sharing = m_controller->media().sharing();
     m_controller->media().set_video_bitrate_mode(video_settings_store::loadBitrateMode());

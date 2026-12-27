@@ -114,6 +114,9 @@ namespace driscord::media {
         friend struct detail::WebRtcRuntimeTestAccess;
 
         struct Impl;
+        [[nodiscard]] static bool ensure_audio_device(Impl& impl);
+        [[nodiscard]] bool audio_device_initialized() const;
+
         std::shared_ptr<Impl> impl_;
     };
 

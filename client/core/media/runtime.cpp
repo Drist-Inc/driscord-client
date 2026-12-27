@@ -414,89 +414,20 @@ namespace driscord::media {
         , playback(std::make_shared<detail::PlaybackSelection>())
         , preferred_receive_codec(config.preferred_receive_codec) {
         try {
-#if defined(WEBRTC_WIN)
-            const bool helper_com_initialized = audio_helper_thread->BlockingCall([this] {
-                helper_com_initializer = std::make_unique<detail::ScopedComMta>();
-                return helper_com_initializer->succeeded();
-            });
-            if (!helper_com_initialized) {
-                throw std::runtime_error("Google WebRTC audio helper COM MTA initialization failed");
-            }
-#endif
-
-            if (config.injected_audio_device) {
-                const auto& injected = *config.injected_audio_device;
-                validate(injected);
-                injected_pcm_source = std::make_shared<InjectedPcmSource>(injected);
-                audio = RuntimeAudio::Injected;
-                if (injected.platform_playout) {
-                    audio_device = audio_helper_thread->BlockingCall([this] { return with_platform_playout(env); });
-                    if (audio_device) {
-                        audio = RuntimeAudio::InjectedPlatformPlayout;
-                    } else {
-                        LOG_WARNING() << "Injected audio has no platform output device; "
-                                         "what it plays goes nowhere";
-                        audio = RuntimeAudio::InjectedNoPlayout;
-                    }
-                }
-                if (!audio_device) {
-                    audio_device = audio_helper_thread->BlockingCall([this, &injected] {
-                        auto renderer = injected.on_rendered_audio
-                                            ? std::unique_ptr<webrtc::TestAudioDeviceModule::Renderer>(
-                                                  std::make_unique<CallbackPcmRenderer>(injected))
-                                            : webrtc::TestAudioDeviceModule::CreateDiscardRenderer(
-                                                  injected.sample_rate_hz,
-                                                  static_cast<int>(injected.channels));
-                        auto device = webrtc::TestAudioDeviceModule::Create(
-                            env,
-                            std::make_unique<QueuedPcmCapturer>(injected_pcm_source),
-                            std::move(renderer));
-                        if (device && !device->Initialized())
-                            (void) device->Init();
-                        return device;
-                    });
-                }
-                if (!audio_device) {
-                    throw std::runtime_error("Google WebRTC injected audio device creation failed");
-                }
-            } else {
-                audio_device = audio_helper_thread->BlockingCall([this] {
-                    return detail::guard_stream_starts(detail::open_platform_audio_device(env),
-                                                       audio_helper_thread.get());
-                });
-                if (!audio_device) {
-#if defined(__ANDROID__)
-                    throw std::runtime_error("Android audio device initialization failed");
-#else
-                    LOG_WARNING() << "Falling back to the silent dummy audio device - "
-                                     "sessions still connect, but nothing is captured "
-                                     "or played out";
-                    audio_device = audio_helper_thread->BlockingCall([] {
-                        auto device = detail::make_dummy_audio_device();
-                        if (device && !device->Initialized())
-                            (void) device->Init();
-                        return device;
-                    });
-                    if (!audio_device) {
-                        throw std::runtime_error("Google WebRTC dummy audio device creation failed");
-                    }
-                    audio = RuntimeAudio::Silent;
-#endif
-                }
-            }
             notifications = std::make_shared<NotificationPlayer>();
-            audio_helper_thread->BlockingCall([this] {
-                notification_playout = std::make_unique<detail::NotificationPlayout>(audio_device,
-                                                                                     audio_helper_thread.get(),
-                                                                                     notifications);
-                audio_device = notification_playout->device();
-            });
             if (microphone_gate) {
                 microphone_monitor = std::make_shared<MicrophoneMonitor>();
 #if !defined(__ANDROID__) && !defined(__APPLE__)
                 // Keep macOS on built-in AEC until the CoreAudio reference tap is validated on hardware.
                 echo_reference = std::make_shared<detail::EchoReference>();
 #endif
+                if (!config.injected_audio_device) {
+                    // The rig stores restored settings without opening its device until start().
+                    microphone_test = std::make_unique<detail::MicrophoneTestRig>(env,
+                                                                                  *audio_helper_thread,
+                                                                                  microphone_monitor,
+                                                                                  echo_reference);
+                }
             }
             if (audio_routing == WebRtcRuntimeConfig::AudioRouting::Tracks) {
                 microphone_source = webrtc::make_ref_counted<detail::AudioTrackSource>();
@@ -512,41 +443,104 @@ namespace driscord::media {
                                                                         std::make_shared<detail::CodecProbeCache>());
 #endif
             hardware_video->set_encoder(std::move(config.video_encoder));
+            if (!config.injected_audio_device)
+                return;
+
+            const auto& injected = *config.injected_audio_device;
+            validate(injected);
+            injected_pcm_source = std::make_shared<InjectedPcmSource>(injected);
+            audio = RuntimeAudio::Injected;
+            const bool ready = audio_helper_thread->BlockingCall([this, &injected] {
+#if defined(WEBRTC_WIN)
+                helper_com_initializer = std::make_unique<detail::ScopedComMta>();
+                if (!helper_com_initializer->succeeded())
+                    return false;
+#endif
+                if (injected.platform_playout) {
+                    audio_device = with_platform_playout(env);
+                    if (audio_device) {
+                        audio = RuntimeAudio::InjectedPlatformPlayout;
+                    } else {
+                        LOG_WARNING() << "Injected audio has no platform output device; "
+                                         "what it plays goes nowhere";
+                        audio = RuntimeAudio::InjectedNoPlayout;
+                    }
+                }
+                if (!audio_device) {
+                    auto renderer =
+                        injected.on_rendered_audio
+                            ? std::unique_ptr<webrtc::TestAudioDeviceModule::Renderer>(
+                                  std::make_unique<CallbackPcmRenderer>(injected))
+                            : webrtc::TestAudioDeviceModule::CreateDiscardRenderer(injected.sample_rate_hz,
+                                                                                   static_cast<int>(injected.channels));
+                    audio_device =
+                        webrtc::TestAudioDeviceModule::Create(env,
+                                                              std::make_unique<QueuedPcmCapturer>(injected_pcm_source),
+                                                              std::move(renderer));
+                    if (audio_device && !audio_device->Initialized())
+                        (void) audio_device->Init();
+                }
+                return audio_device && ensure_audio_device(*this);
+            });
+            if (!ready)
+                throw std::runtime_error("Google WebRTC injected audio device creation failed");
             if (audio == RuntimeAudio::InjectedPlatformPlayout && !set_audio_device(false, kDefaultAudioDeviceId)) {
                 LOG_WARNING() << "Injected audio could not select the default output";
             }
-            if (audio == RuntimeAudio::Platform && microphone_monitor) {
-#if defined(__APPLE__)
-                constexpr bool follows_output_changes = true;
-#else
-                constexpr bool follows_output_changes = false;
-#endif
-                if (echo_reference)
-                    audio_helper_thread->BlockingCall([this, follows_output_changes] {
-                        echo_capture =
-                            std::make_unique<detail::EchoReferenceCapture>(echo_reference, follows_output_changes);
-                    });
-                microphone_test = std::make_unique<detail::MicrophoneTestRig>(env,
-                                                                              *audio_helper_thread,
-                                                                              microphone_monitor,
-                                                                              echo_reference);
-            }
         } catch (...) {
             release_audio();
-            if (signaling_thread)
-                signaling_thread->Stop();
-            if (network_thread)
-                network_thread->Stop();
             audio_helper_thread->Stop();
-            if (ssl_initialized_)
-                webrtc::CleanupSSL();
             throw;
         }
+    }
+
+    // Only the audio helper creates or replaces the device. Publish it to the factory via BlockingCall.
+    bool WebRtcRuntime::ensure_audio_device(Impl& impl) {
+        if (impl.notification_playout)
+            return true;
+        if (impl.audio == RuntimeAudio::Silent)
+            return false;
+        if (!impl.audio_device) {
+#if defined(WEBRTC_WIN)
+            impl.helper_com_initializer = std::make_unique<detail::ScopedComMta>();
+            if (!impl.helper_com_initializer->succeeded()) {
+                LOG_ERROR() << "Google WebRTC audio helper COM MTA initialization failed";
+                impl.audio = RuntimeAudio::Silent;
+                return false;
+            }
+#endif
+            impl.audio_device = detail::guard_stream_starts(detail::open_platform_audio_device(impl.env),
+                                                            impl.audio_helper_thread.get());
+            if (!impl.audio_device) {
+                impl.audio = RuntimeAudio::Silent;
+#if defined(__ANDROID__)
+                LOG_ERROR() << "Android audio device initialization failed";
+                return false;
+#else
+                LOG_WARNING() << "Falling back to the silent dummy audio device - "
+                                 "sessions still connect, but nothing is captured "
+                                 "or played out";
+                impl.audio_device = detail::make_dummy_audio_device();
+                if (!impl.audio_device) {
+                    LOG_ERROR() << "Google WebRTC dummy audio device creation failed";
+                    return false;
+                }
+                if (!impl.audio_device->Initialized())
+                    (void) impl.audio_device->Init();
+#endif
+            }
+        }
+        impl.notification_playout = std::make_unique<detail::NotificationPlayout>(impl.audio_device,
+                                                                                  impl.audio_helper_thread.get(),
+                                                                                  impl.notifications);
+        impl.audio_device = impl.notification_playout->device();
+        return true;
     }
 
     void WebRtcRuntime::Impl::ensure_peer_connection_factory() {
         if (factory_ready_.load(std::memory_order_acquire))
             return;
+        const bool audio_ready = audio_helper_thread->BlockingCall([this] { return ensure_audio_device(*this); });
         std::scoped_lock lock(factory_mutex_);
         if (factory_ready_.load(std::memory_order_relaxed))
             return;
@@ -559,13 +553,11 @@ namespace driscord::media {
         if (!network_thread) {
             network_thread = make_thread("driscord-webrtc-network", true);
 #if defined(WEBRTC_WIN)
-            const bool com_initialized = network_thread->BlockingCall([this] {
+            network_thread->BlockingCall([this] {
                 com_initializer = std::make_unique<detail::ScopedComMta>();
-                return com_initializer->succeeded();
+                if (!com_initializer->succeeded())
+                    LOG_ERROR() << "Google WebRTC network COM MTA initialization failed";
             });
-            if (!com_initialized) {
-                throw std::runtime_error("Google WebRTC network COM MTA initialization failed");
-            }
 #endif
         }
         if (!signaling_thread) {
@@ -578,7 +570,9 @@ namespace driscord::media {
         dependencies.socket_factory = network_thread->socketserver();
         dependencies.env = env;
         dependencies.audio_mixer = detail::notification_mixer(notifications, playback);
-        dependencies.adm = detail::bind_audio_device_to_thread(audio_device, audio_helper_thread.get());
+        // LiveKit needs a usable factory even when platform audio initialization failed.
+        dependencies.adm = audio_ready ? detail::bind_audio_device_to_thread(audio_device, audio_helper_thread.get())
+                                       : detail::make_dummy_audio_device();
         if (microphone_gate) {
             auto builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
             if (echo_reference) {
@@ -667,10 +661,11 @@ namespace driscord::media {
     }
 
     std::optional<std::string> WebRtcRuntime::Impl::set_audio_device(bool recording, std::string_view id) {
-        if (!lists_devices(recording)) {
+        if (injected_pcm_source && !lists_devices(recording))
             return std::nullopt;
-        }
-        return audio_helper_thread->BlockingCall([this, recording, id] {
+        return audio_helper_thread->BlockingCall([this, recording, id]() -> std::optional<std::string> {
+            if (!ensure_audio_device(*this) || !lists_devices(recording))
+                return std::nullopt;
             LOG_INFO() << "[audio-context] context=device-choice direction=" << (recording ? "input" : "output")
                        << " desired=\"" << id << "\" sessions=" << sessions_.load()
                        << " mic_test=" << bool(microphone_test_monitor());
@@ -690,6 +685,8 @@ namespace driscord::media {
 
     void WebRtcRuntime::Impl::open_chosen_devices() {
         audio_helper_thread->BlockingCall([this] {
+            if (!ensure_audio_device(*this))
+                return;
             const auto input = select(true, chosen_input);
             // A ringing call can already own the current PulseAudio sink. Reselecting it stops the stream.
             const bool reuse = chosen_output == kDefaultAudioDeviceId && active_output == chosen_output &&
@@ -721,6 +718,7 @@ namespace driscord::media {
 
     void WebRtcRuntime::Impl::release_audio() {
         LOG_INFO() << "[audio-context] context=runtime event=release-audio sessions=" << sessions_.load();
+        // Drain queued first-use tasks before releasing the factory and its bound device.
         audio_helper_thread->BlockingCall([this] {
             echo_capture = nullptr;
             microphone_test = nullptr;
@@ -759,7 +757,16 @@ namespace driscord::media {
 
     WebRtcRuntime::~WebRtcRuntime() = default;
 
-    bool WebRtcRuntime::audio_device_degraded() const noexcept { return impl_->degraded(); }
+    bool WebRtcRuntime::audio_device_initialized() const {
+        return impl_->audio_helper_thread->BlockingCall([this] { return impl_->audio_device != nullptr; });
+    }
+
+    bool WebRtcRuntime::audio_device_degraded() const noexcept {
+        if (impl_->injected_pcm_source)
+            return impl_->degraded();
+        return impl_->audio_helper_thread->BlockingCall(
+            [this] { return !ensure_audio_device(*impl_) || impl_->degraded(); });
+    }
 
     bool WebRtcRuntime::submit_recorded_audio_10ms(std::span<const int16_t> interleaved_samples) {
         return impl_->submit_recorded_audio_10ms(interleaved_samples);
@@ -778,9 +785,21 @@ namespace driscord::media {
         return impl_->injected_pcm_source && impl_->echo_reference && impl_->echo_reference->submit(samples);
     }
 
-    std::vector<AudioDeviceInfo> WebRtcRuntime::recording_devices() const { return impl_->audio_devices(true); }
+    std::vector<AudioDeviceInfo> WebRtcRuntime::recording_devices() const {
+        if (impl_->injected_pcm_source)
+            return impl_->audio_devices(true);
+        return impl_->audio_helper_thread->BlockingCall([this] {
+            return ensure_audio_device(*impl_) ? impl_->audio_devices(true) : std::vector<AudioDeviceInfo>{};
+        });
+    }
 
-    std::vector<AudioDeviceInfo> WebRtcRuntime::playout_devices() const { return impl_->audio_devices(false); }
+    std::vector<AudioDeviceInfo> WebRtcRuntime::playout_devices() const {
+        if (impl_->injected_pcm_source)
+            return impl_->audio_devices(false);
+        return impl_->audio_helper_thread->BlockingCall([this] {
+            return ensure_audio_device(*impl_) ? impl_->audio_devices(false) : std::vector<AudioDeviceInfo>{};
+        });
+    }
 
     std::optional<std::string> WebRtcRuntime::set_recording_device(std::string_view id) {
         return impl_->set_audio_device(true, id);
@@ -825,10 +844,21 @@ namespace driscord::media {
     }
 
     void WebRtcRuntime::Impl::update_echo_reference(bool reopen) {
-        if (echo_capture)
-            echo_capture->update(echo_reference->enabled() && (sessions_open() || microphone_test_monitor()),
-                                 active_output,
-                                 reopen);
+        if (!echo_reference)
+            return;
+        // Restoring echo cancellation at startup needs no capture until a call or mic test is active.
+        const bool active = echo_reference->enabled() && (sessions_open() || microphone_test_monitor());
+        if (!echo_capture) {
+            if (!active || !ensure_audio_device(*this) || audio != RuntimeAudio::Platform)
+                return;
+#if defined(__APPLE__)
+            constexpr bool follows_output_changes = true;
+#else
+            constexpr bool follows_output_changes = false;
+#endif
+            echo_capture = std::make_unique<detail::EchoReferenceCapture>(echo_reference, follows_output_changes);
+        }
+        echo_capture->update(active, active_output, reopen);
     }
 
     void WebRtcRuntime::set_input_gain(float gain) {
@@ -893,6 +923,8 @@ namespace driscord::media {
         if (!std::isfinite(volume) || volume <= 0)
             return false;
         impl_->audio_helper_thread->PostTask([impl = impl_.get(), sound, volume] {
+            if (!ensure_audio_device(*impl))
+                return;
             const auto duration = impl->notifications->play(sound, volume);
             impl->notification_playout->play(duration, impl->chosen_output);
         });
@@ -902,7 +934,12 @@ namespace driscord::media {
     void WebRtcRuntime::ring(float volume, std::chrono::milliseconds duration, Ringtone tone) {
         impl_->audio_helper_thread->PostTask([impl = impl_.get(), volume, duration, tone] {
             const auto bounded = impl->notifications->ring(volume, duration, tone);
-            impl->notification_playout->play(bounded, impl->chosen_output);
+            if (bounded.count() <= 0)
+                return;
+            if (ensure_audio_device(*impl))
+                impl->notification_playout->play(bounded, impl->chosen_output);
+            else
+                impl->notifications->stop_ringing();
         });
     }
 
@@ -916,6 +953,8 @@ namespace driscord::media {
         impl_->audio_helper_thread->PostTask([impl = impl_.get(), samples = std::move(samples), volume]() mutable {
             const auto duration = std::chrono::milliseconds((samples.size() * 1000 + soundboard::kSampleRate - 1) /
                                                             soundboard::kSampleRate);
+            if (!ensure_audio_device(*impl))
+                return;
             impl->notifications->play_soundboard(std::move(samples), volume);
             impl->notification_playout->play(duration, impl->chosen_output);
         });
@@ -935,6 +974,8 @@ namespace driscord::media {
             return false;
         }
         return impl_->audio_helper_thread->BlockingCall([impl = impl_.get(), delay] {
+            if (!ensure_audio_device(*impl) || impl->audio != RuntimeAudio::Platform)
+                return false;
             const bool started = impl->microphone_test->start(delay, impl->chosen_input, impl->chosen_output);
             impl->update_echo_reference();
             return started;

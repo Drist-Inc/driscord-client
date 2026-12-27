@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -24,6 +25,12 @@
 #include <variant>
 #include <vector>
 
+namespace driscord::media::detail {
+    struct WebRtcRuntimeTestAccess {
+        static bool initialized(const WebRtcRuntime& runtime) { return runtime.audio_device_initialized(); }
+    };
+} // namespace driscord::media::detail
+
 namespace {
 
     using namespace std::chrono_literals;
@@ -32,6 +39,7 @@ namespace {
     using driscord::media::ScreenCapture;
     using driscord::media::WebRtcRuntime;
     using driscord::media::WebRtcRuntimeConfig;
+    using driscord::media::detail::WebRtcRuntimeTestAccess;
     using test_util::EventCollector;
 
     WebRtcRuntimeConfig injected_audio(int sample_rate_hz, size_t channels, size_t max_buffered_frames) {
@@ -45,8 +53,39 @@ namespace {
 
 } // namespace
 
+TEST(WebRtcRuntime, IdlePlatformAudioCanShutDownWithoutOpeningADevice) {
+    WebRtcRuntimeConfig config;
+    config.microphone_gate = true;
+    config.audio_routing = WebRtcRuntimeConfig::AudioRouting::Tracks;
+    {
+        WebRtcRuntime idle(config);
+        EXPECT_FALSE(WebRtcRuntimeTestAccess::initialized(idle));
+    }
+
+    WebRtcRuntime runtime(config);
+    runtime.set_echo_cancellation(true);
+    runtime.set_chosen_devices("saved-input", "saved-output");
+    runtime.set_microphone_test_processing({});
+    runtime.set_microphone_test_volume(0.5f);
+    runtime.stop_ringing();
+    runtime.stop_soundboard();
+    EXPECT_FALSE(runtime.microphone_test_active());
+    EXPECT_FALSE(WebRtcRuntimeTestAccess::initialized(runtime));
+}
+
+TEST(WebRtcRuntime, FirstNotificationInitializesPlatformAudioWithoutASession) {
+    WebRtcRuntime runtime;
+    EXPECT_FALSE(runtime.play_notification(driscord::media::NotificationSound::Message, 0));
+    EXPECT_FALSE(WebRtcRuntimeTestAccess::initialized(runtime));
+    // Exercise native playout below one PCM quantization step.
+    ASSERT_TRUE(runtime.play_notification(driscord::media::NotificationSound::Message, 1e-6f));
+    EXPECT_TRUE(WebRtcRuntimeTestAccess::initialized(runtime));
+    EXPECT_FALSE(runtime.sessions_open());
+}
+
 TEST(WebRtcRuntime, InjectedAudioValidatesFrameShapeAndBoundsQueue) {
     WebRtcRuntime runtime(injected_audio(48'000, 1, 1));
+    EXPECT_TRUE(WebRtcRuntimeTestAccess::initialized(runtime));
     std::vector<int16_t> short_frame(479, 1);
     std::vector<int16_t> frame(480, 1);
 
@@ -102,7 +141,9 @@ TEST(WebRtcRuntime, PlatformAudioRejectsInjectedFrames) {
 
 TEST(WebRtcRuntime, EnumeratesNativeAudioDevicesWithOpaqueUniqueIds) {
     WebRtcRuntime runtime;
+    EXPECT_FALSE(WebRtcRuntimeTestAccess::initialized(runtime));
     const auto inputs = runtime.recording_devices();
+    EXPECT_TRUE(WebRtcRuntimeTestAccess::initialized(runtime));
     const auto outputs = runtime.playout_devices();
     if (inputs.empty() || outputs.empty()) {
         GTEST_SKIP() << "No native audio service/devices in this environment";
@@ -144,6 +185,31 @@ TEST(WebRtcRuntime, InjectedAudioWithoutPlatformPlayoutChoosesNoDevice) {
     EXPECT_TRUE(runtime.playout_devices().empty());
     EXPECT_EQ(runtime.set_recording_device(kDefaultAudioDeviceId), std::nullopt);
     EXPECT_EQ(runtime.set_playout_device(kDefaultAudioDeviceId), std::nullopt);
+}
+
+TEST(WebRtcRuntime, UnsupportedInjectedDeviceQueriesDoNotWaitForPlayout) {
+    std::promise<void> rendering;
+    std::promise<void> queried;
+    auto done = queried.get_future();
+    auto config = injected_audio(48'000, 1, 10);
+    config.injected_audio_device->on_rendered_audio = [&](auto, int, size_t) {
+        if (!done.valid())
+            return;
+        rendering.set_value();
+        EXPECT_EQ(done.wait_for(3s), std::future_status::ready);
+        done = {};
+    };
+    WebRtcRuntime runtime(std::move(config));
+    ASSERT_TRUE(runtime.play_notification(driscord::media::NotificationSound::Message, 1));
+    ASSERT_EQ(rendering.get_future().wait_for(3s), std::future_status::ready);
+
+    // The helper must wait for the in-flight render before it can start the next playout.
+    EXPECT_TRUE(runtime.play_notification(driscord::media::NotificationSound::Message, 1));
+    EXPECT_TRUE(runtime.recording_devices().empty());
+    EXPECT_TRUE(runtime.playout_devices().empty());
+    EXPECT_FALSE(runtime.set_recording_device(kDefaultAudioDeviceId));
+    EXPECT_FALSE(runtime.set_playout_device(kDefaultAudioDeviceId));
+    queried.set_value();
 }
 
 TEST(WebRtcRuntime, PlatformPlayoutTakesInjectedFramesAndChoosesOnlyTheOutput) {
