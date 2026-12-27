@@ -13,6 +13,8 @@
 #include "media/video/gpu/linux/cuda_dmabuf_converter.hpp"
 #include "media/video/gpu/linux/cuda_frames.hpp"
 #include "media/video/gpu/linux/ffmpeg_frames.hpp"
+#include "media/video/gpu/linux/vaapi_dmabuf_converter.hpp"
+#include "media/video/gpu/linux/vaapi_frames.hpp"
 #include "media/video/screen/linux/pipewire_gpu_capture.hpp"
 
 #include <algorithm>
@@ -162,6 +164,13 @@ namespace {
             return std::unexpected("the CUDA driver is unavailable");
         return create_cuda_dmabuf_converter(driver, ordinal);
     }
+
+    std::optional<std::filesystem::path> vaapi_render_node_from_id(std::string_view id) {
+        constexpr std::string_view kPrefix = "vaapi:";
+        if (!id.starts_with(kPrefix) || id.size() <= kPrefix.size())
+            return std::nullopt;
+        return std::filesystem::path(id.substr(kPrefix.size()));
+    }
 } // namespace
 
 namespace driscord::media::detail {
@@ -181,9 +190,9 @@ namespace driscord::media::detail {
             max_size = {frame_.max_resolution.first, frame_.max_resolution.second};
         }
 
-        const auto nvenc_device = [this](GpuDeviceRequest request) -> std::optional<HardwareDevice> {
+        const auto linux_gpu_device = [this](GpuDeviceRequest request) -> std::optional<HardwareDevice> {
             auto device = gpu_device_ ? gpu_device_(request) : std::nullopt;
-            if (device && device->backend != HardwareBackend::Nvenc)
+            if (device && device->backend != HardwareBackend::Nvenc && device->backend != HardwareBackend::Vaapi)
                 return std::nullopt;
             return device;
         };
@@ -191,18 +200,41 @@ namespace driscord::media::detail {
         std::unique_ptr<DmaBufConverter> converter;
         std::shared_ptr<LinuxGpuMetrics> gpu_metrics;
         int64_t gpu_adapter = 0;
+        std::optional<HardwareBackend> active_gpu_backend;
+        std::string active_gpu_id;
         if (const auto device =
-                kind == DesktopCaptureKind::Portal ? nvenc_device(GpuDeviceRequest::Probe) : std::nullopt) {
-            const auto driver = load_cuda_driver();
-            auto created = create_linux_cuda_converter(driver, device->device.ordinal);
-            if (created) {
-                converter = std::move(*created);
-                gpu_metrics = std::make_shared<LinuxGpuMetrics>();
-                const auto node = cuda_render_node(*driver, device->device.ordinal);
-                gpu_adapter = node ? device_number(*node) : 0;
-                LOG_INFO() << "Screen capture: dcapture PipeWire DMA-BUF into CUDA NV12 on " << device->name;
-            } else {
-                LOG_INFO() << "Screen capture: CPU path, " << created.error();
+                kind == DesktopCaptureKind::Portal ? linux_gpu_device(GpuDeviceRequest::Probe) : std::nullopt) {
+            if (device->backend == HardwareBackend::Nvenc) {
+                const auto driver = load_cuda_driver();
+                auto created = create_linux_cuda_converter(driver, device->device.ordinal);
+                if (created) {
+                    converter = std::move(*created);
+                    gpu_metrics = std::make_shared<LinuxGpuMetrics>();
+                    const auto node = cuda_render_node(*driver, device->device.ordinal);
+                    gpu_adapter = node ? device_number(*node) : 0;
+                    active_gpu_backend = HardwareBackend::Nvenc;
+                    active_gpu_id = device->id;
+                    LOG_INFO() << "Screen capture: dcapture PipeWire DMA-BUF into CUDA NV12 on " << device->name;
+                } else {
+                    LOG_INFO() << "Screen capture: CPU path, " << created.error();
+                }
+            } else if (device->backend == HardwareBackend::Vaapi) {
+                const auto node = vaapi_render_node_from_id(device->id);
+                if (node) {
+                    auto created = create_vaapi_dmabuf_converter(*node);
+                    if (created) {
+                        converter = std::move(*created);
+                        gpu_metrics = std::make_shared<LinuxGpuMetrics>();
+                        gpu_adapter = device_number(*node);
+                        active_gpu_backend = HardwareBackend::Vaapi;
+                        active_gpu_id = device->id;
+                        LOG_INFO() << "Screen capture: dcapture PipeWire DMA-BUF into VA-API NV12 on " << device->name;
+                    } else {
+                        LOG_INFO() << "Screen capture: CPU path, " << created.error();
+                    }
+                } else {
+                    LOG_INFO() << "Screen capture: CPU path, invalid VA-API device id " << device->id;
+                }
             }
         }
 
@@ -413,7 +445,7 @@ namespace driscord::media::detail {
                             if (polled.frame->on_gpu_consumed)
                                 polled.frame->on_gpu_consumed(-1);
                             idle_frame_pending = false;
-                            if (!switch_to_shm_cpu("CUDA converter unavailable")) {
+                            if (!switch_to_shm_cpu("GPU DMA-BUF converter unavailable")) {
                                 mark_capture_ended("PipeWire CPU fallback failed");
                                 terminal = true;
                             }
@@ -664,14 +696,23 @@ namespace driscord::media::detail {
                 }
             }
 
-            if (converter && !readback_to_cpu && !nvenc_device(GpuDeviceRequest::Snapshot)) {
+            const auto active_gpu_available = [&] {
+                const auto snapshot = linux_gpu_device(GpuDeviceRequest::Snapshot);
+                if (!snapshot || !active_gpu_backend || snapshot->backend != *active_gpu_backend)
+                    return false;
+                if (*active_gpu_backend == HardwareBackend::Vaapi && snapshot->id != active_gpu_id)
+                    return false;
+                return true;
+            };
+            if (converter && !readback_to_cpu && !active_gpu_available()) {
                 if (!saved_restore_token.empty()) {
                     if (!switch_to_shm_cpu("hardware video encoding is off or lost")) {
                         mark_capture_ended("PipeWire CPU fallback failed");
                         break;
                     }
                 } else {
-                    LOG_INFO() << "Screen capture: NVENC is off or lost without restore token; reading back to CPU";
+                    LOG_INFO() << "Screen capture: hardware encoding is off or lost without restore token; reading "
+                                  "back to CPU";
                     readback_to_cpu = true;
                     if (latest_native_frame) {
                         const FrameSize sz{latest_native_frame->width(), latest_native_frame->height()};

@@ -1,10 +1,16 @@
 #include "media/media_config.hpp"
 #include "media/types.hpp"
+#include "media/video/codecs/platform_h264.hpp"
 #include "media/video/gpu/linux/cuda_dmabuf_converter.hpp"
 #include "media/video/gpu/linux/cuda_frames.hpp"
 #include "media/video/gpu/linux/ffmpeg_frames.hpp"
+#include "media/video/gpu/linux/vaapi_dmabuf_converter.hpp"
+#include "media/video/gpu/linux/vaapi_frames.hpp"
 
 #include "api/make_ref_counted.h"
+
+#include <chrono>
+#include <iostream>
 
 #define EGL_NO_X11
 #define MESA_EGL_NO_X11_HEADERS
@@ -371,6 +377,166 @@ namespace {
                       0)
                 << "chroma row " << y;
         }
+    }
+
+    class VaapiScreenGpuLinux : public testing::Test {
+    protected:
+        void SetUp() override {
+            const auto encoders = platform_h264_encoders();
+            for (const auto& info : encoders) {
+                if (info.id.starts_with("vaapi:/dev/dri/renderD")) {
+                    encoder_id = info.id;
+                    render_node = info.id.substr(6);
+                    break;
+                }
+            }
+            if (render_node.empty()) {
+                std::error_code ec;
+                for (const auto& entry : std::filesystem::directory_iterator("/dev/dri", ec)) {
+                    if (entry.path().filename().string().starts_with("renderD")) {
+                        render_node = entry.path().string();
+                        break;
+                    }
+                }
+            }
+            if (render_node.empty())
+                GTEST_SKIP() << "Linux GPU capture unavailable: no VA-API render node";
+            auto created = create_vaapi_dmabuf_converter(render_node);
+            if (!created)
+                GTEST_SKIP() << "Linux GPU capture unavailable: " << created.error();
+            converter = std::move(*created);
+            fd = open(render_node.c_str(), O_RDWR | O_CLOEXEC);
+            ASSERT_GE(fd, 0);
+            device = gbm_create_device(fd);
+            ASSERT_TRUE(device);
+            for (const auto flags : {GBM_BO_USE_LINEAR, GBM_BO_USE_RENDERING}) {
+                Bo probe(device, 64, 64, flags);
+                if (!probe.created() || !probe.fill([](int, int) { return 0U; }))
+                    continue;
+                const auto converted = converter->convert(probe.frame(PixelRect{0, 0, 64, 64}), {64, 64});
+                if (!converted)
+                    continue;
+                ASSERT_TRUE(*converted);
+                buffer_flags = flags;
+                return;
+            }
+            GTEST_SKIP() << "Linux GPU capture unavailable: no writable DMA-BUF supported by VA-API VPP";
+        }
+
+        void TearDown() override {
+            converter.reset();
+            if (device)
+                gbm_device_destroy(device);
+            if (fd >= 0)
+                close(fd);
+        }
+
+        std::string encoder_id;
+        std::string render_node;
+        std::unique_ptr<DmaBufConverter> converter;
+        int fd = -1;
+        gbm_device* device = nullptr;
+        uint32_t buffer_flags = GBM_BO_USE_LINEAR;
+    };
+
+    TEST_F(VaapiScreenGpuLinux, ConvertsColourBarsContentRectAndThumbnail) {
+        constexpr int kWidth = 1920;
+        constexpr int kHeight = 1080;
+        Bo bo(device, kWidth, kHeight, buffer_flags);
+        ASSERT_TRUE(bo.created());
+        ASSERT_TRUE(bo.fill([](int x, int) { return bar(x, kWidth); }));
+
+        BgraVideoFrameView thumbnail{};
+        auto converted = converter->convert(bo.frame(PixelRect{0, 0, kWidth, kHeight}), {kWidth, kHeight}, &thumbnail);
+        ASSERT_TRUE(converted) << converted.error();
+        ASSERT_TRUE(*converted);
+        const auto* vaapi = VaapiFrameBuffer::from(**converted);
+        ASSERT_NE(vaapi, nullptr);
+        EXPECT_TRUE(vaapi->whole());
+        EXPECT_TRUE(::hwvideo::valid_dmabuf_nv12_desc(vaapi->dmabuf_desc()));
+
+        const auto nv12 = map_nv12(*converted);
+        ASSERT_TRUE(nv12);
+        expect_bars(*nv12, 0, 8, kWidth, kHeight);
+
+        ASSERT_NE(thumbnail.data, nullptr);
+        ASSERT_TRUE(thumbnail.keep_alive);
+        EXPECT_EQ(thumbnail.width, kRemotePreviewMaxWidth);
+        EXPECT_EQ(thumbnail.height, kRemotePreviewMaxHeight);
+        EXPECT_EQ(thumbnail.stride, thumbnail.width * 4);
+
+        auto cropped = converter->convert(bo.frame(PixelRect{480, 270, 960, 540}), {960, 540}, nullptr);
+        ASSERT_TRUE(cropped) << cropped.error();
+        ASSERT_TRUE(*cropped);
+        const auto crop_nv12 = map_nv12(*cropped);
+        ASSERT_TRUE(crop_nv12);
+        expect_bars(*crop_nv12, 2, 4, 960, 540);
+    }
+
+    TEST_F(VaapiScreenGpuLinux, EncodesZeroCopyDmaBufWithVaapiH264) {
+        if (encoder_id.empty())
+            GTEST_SKIP() << "Linux GPU capture unavailable: no VA-API H.264 encoder (FFmpeg 7)";
+        constexpr int kWidth = 1920;
+        constexpr int kHeight = 1080;
+        constexpr int kFrames = 30;
+        Bo bo(device, kWidth, kHeight, buffer_flags);
+        ASSERT_TRUE(bo.created());
+        ASSERT_TRUE(bo.fill([](int x, int) { return bar(x, kWidth); }));
+
+        auto backend = create_platform_h264_backend(encoder_id);
+        ASSERT_TRUE(backend);
+
+        const EncoderSettings settings{
+            .codec = VideoCodec::H264,
+            .h264_main = true,
+            .width = kWidth,
+            .height = kHeight,
+            .bitrate = 4'000'000,
+            .fps = 60.0,
+            .colour = {},
+            .native = true,
+        };
+        auto opened = backend->open(settings);
+        ASSERT_TRUE(opened) << opened.error().message;
+
+        std::vector<double> vpp_ms;
+        std::vector<double> enc_ms;
+        vpp_ms.reserve(kFrames);
+        enc_ms.reserve(kFrames);
+        size_t total_bytes = 0;
+
+        for (int i = 0; i < kFrames; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto converted = converter->convert(bo.frame(PixelRect{0, 0, kWidth, kHeight}), {kWidth, kHeight}, nullptr);
+            const auto t1 = std::chrono::steady_clock::now();
+            ASSERT_TRUE(converted) << converted.error();
+            ASSERT_TRUE(*converted);
+            ASSERT_TRUE(backend->native_input(**converted));
+
+            auto encoded = backend->encode(**converted, static_cast<uint32_t>(i * 1500), i == 0);
+            const auto t2 = std::chrono::steady_clock::now();
+            ASSERT_TRUE(encoded) << encoded.error().message;
+            ASSERT_TRUE(encoded->data);
+            EXPECT_GT(encoded->data->size(), 0U);
+            if (i == 0)
+                EXPECT_TRUE(encoded->key);
+            total_bytes += encoded->data->size();
+            vpp_ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            enc_ms.push_back(std::chrono::duration<double, std::milli>(t2 - t1).count());
+        }
+
+        const auto avg = [](const std::vector<double>& v) {
+            double s = 0;
+            for (double x : v) s += x;
+            return s / static_cast<double>(v.size());
+        };
+        std::sort(vpp_ms.begin(), vpp_ms.end());
+        std::sort(enc_ms.begin(), enc_ms.end());
+        std::cout << "[VAAPI_DMABUF_BENCH] node=" << render_node << " frames=" << kFrames << " size=" << kWidth << "x"
+                  << kHeight << " total_bytes=" << total_bytes << " vpp_avg_ms=" << avg(vpp_ms)
+                  << " vpp_p50_ms=" << vpp_ms[kFrames / 2] << " vpp_p95_ms=" << vpp_ms[(kFrames * 95) / 100]
+                  << " enc_avg_ms=" << avg(enc_ms) << " enc_p50_ms=" << enc_ms[kFrames / 2]
+                  << " enc_p95_ms=" << enc_ms[(kFrames * 95) / 100] << "\n";
     }
 
 } // namespace

@@ -45,6 +45,8 @@ elseif(UNIX)
         media/video/codecs/ffmpeg_decoder.cpp
         media/video/gpu/linux/cuda_frames.cpp
         media/video/gpu/linux/cuda_dmabuf_converter.cpp
+        media/video/gpu/linux/vaapi_frames.cpp
+        media/video/gpu/linux/vaapi_dmabuf_converter.cpp
         media/video/screen/linux/pipewire_gpu_capture.cpp
     )
     set(SCREEN_CAPTURE_SOURCE media/video/screen/linux/capture.cpp)

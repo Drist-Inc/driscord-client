@@ -13,6 +13,7 @@
 #include "media/video/gpu/macos/cv_pixel_frame.hpp"
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include "media/video/gpu/linux/cuda_frames.hpp"
+#include "media/video/gpu/linux/vaapi_frames.hpp"
 #endif
 
 #include <cstring>
@@ -86,6 +87,8 @@ namespace driscord::media::detail {
                                                                             pool->ordinal(),
                                                                             pool->revision(),
                                                                             slot.index);
+            } else if (const auto* vaapi = VaapiFrameBuffer::from(buffer); vaapi && vaapi->whole()) {
+                input.native = ::hwvideo::NativeFrameHandle::from_dmabuf(vaapi->dmabuf_desc(), vaapi->slot_owner());
             }
 #endif
             return input;
@@ -195,17 +198,21 @@ namespace driscord::media::detail {
                         return std::unexpected(EncoderFault{"Not a whole CVPixelBuffer frame", false});
                     input.native = ::hwvideo::NativeFrameHandle::from_cv_pixel_buffer(cv->pixel_buffer());
 #elif defined(__linux__) && !defined(__ANDROID__)
-                    const auto* cuda = CudaFrameBuffer::from(buffer);
-                    if (!cuda || !cuda->whole())
-                        return std::unexpected(EncoderFault{"Not a whole CUDA NV12 frame", false});
-                    const auto& pool = cuda->pool();
-                    const auto& slot = cuda->slot();
-                    input.native = ::hwvideo::NativeFrameHandle::from_cuda_nv12(static_cast<uintptr_t>(slot.nv12),
-                                                                                static_cast<uint32_t>(slot.pitch),
-                                                                                pool->ordinal(),
-                                                                                pool->revision(),
-                                                                                slot.index,
-                                                                                pool);
+                    if (const auto* cuda = CudaFrameBuffer::from(buffer); cuda && cuda->whole()) {
+                        const auto& pool = cuda->pool();
+                        const auto& slot = cuda->slot();
+                        input.native = ::hwvideo::NativeFrameHandle::from_cuda_nv12(static_cast<uintptr_t>(slot.nv12),
+                                                                                    static_cast<uint32_t>(slot.pitch),
+                                                                                    pool->ordinal(),
+                                                                                    pool->revision(),
+                                                                                    slot.index,
+                                                                                    pool);
+                    } else if (const auto* vaapi = VaapiFrameBuffer::from(buffer); vaapi && vaapi->whole()) {
+                        input.native =
+                            ::hwvideo::NativeFrameHandle::from_dmabuf(vaapi->dmabuf_desc(), vaapi->slot_owner());
+                    } else {
+                        return std::unexpected(EncoderFault{"Not a whole CUDA or VA-API NV12 frame", false});
+                    }
 #else
                     return std::unexpected(EncoderFault{"Native frames unsupported on this platform", false});
 #endif

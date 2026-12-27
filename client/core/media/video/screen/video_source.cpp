@@ -11,6 +11,7 @@
 #include "libyuv/convert_argb.h"
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "media/video/gpu/linux/cuda_frames.hpp"
+#include "media/video/gpu/linux/vaapi_frames.hpp"
 #endif
 #include "libyuv/convert_from_argb.h"
 #include "libyuv/scale_argb.h"
@@ -546,6 +547,9 @@ namespace driscord::media::detail {
         if (const auto* cuda = CudaFrameBuffer::from(*frame)) {
             std::scoped_lock lock(mutex_);
             diagnostics_.gpu_pool_id = cuda->pool()->revision();
+        } else if (const auto* vaapi = VaapiFrameBuffer::from(*frame)) {
+            std::scoped_lock lock(mutex_);
+            diagnostics_.gpu_pool_id = vaapi->pool()->revision();
         }
 #endif
         std::pair<int, int> limits;

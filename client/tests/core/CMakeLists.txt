@@ -311,6 +311,9 @@ if(BUILD_CORE)
         driscord_add_test(test_cuda_frames ${media_unit_labels}
             LIBS driscord_webrtc_backend driscord::google_webrtc driscord_ffmpeg_headers driscord_nv_codec_headers
             COMPILE_OPTIONS -fno-rtti)
+        driscord_add_test(test_vaapi_frames ${media_unit_labels}
+            LIBS driscord_webrtc_backend driscord::google_webrtc driscord_ffmpeg_headers driscord_nv_codec_headers
+            COMPILE_OPTIONS -fno-rtti)
         find_package(OpenGL REQUIRED COMPONENTS EGL)
         driscord_add_test(test_screen_gpu_linux LABELS integration media gpu RUN_SERIAL TIMEOUT 180
             SOURCES integration/test_screen_gpu_linux.cpp integration/test_screen_capture_linux.cpp
