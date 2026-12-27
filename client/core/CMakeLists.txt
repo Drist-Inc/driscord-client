@@ -175,6 +175,7 @@ if(NOT ANDROID AND NOT IOS AND NOT EMSCRIPTEN)
         reflectcpp::reflectcpp
     )
     if(WIN32)
+        target_compile_definitions(driscord_codec_probe PRIVATE NOMINMAX)
         target_link_libraries(driscord_codec_probe PRIVATE
             mfplat mfuuid strmiids d3d11 dxgi ole32)
     elseif(APPLE)

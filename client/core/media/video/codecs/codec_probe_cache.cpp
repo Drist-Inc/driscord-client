@@ -140,7 +140,7 @@ namespace driscord::media::detail {
                 if (ec)
                     size = 0;
             }
-            const auto ticks = mtime.time_since_epoch().count();
+            const auto ticks = static_cast<int64_t>(mtime.time_since_epoch().count());
             return path.filename().string() + ":" + std::to_string(size) + ":" + std::to_string(ticks);
         }
 
