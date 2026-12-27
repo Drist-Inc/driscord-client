@@ -79,6 +79,8 @@ namespace {
             } else if (method == "removeEntry") {
                 walletRecord.clear();
                 reply << 0;
+            } else if (method == "close") {
+                reply << 0;
             } else if (method == "GetAll") {
                 reply << QVariantMap{};
             } else if (method == "OpenSession") {

@@ -26,7 +26,7 @@ namespace {
 
 void* operator new(std::size_t size) {
     if (void* ptr = std::malloc(size ? size : 1)) {
-        if (scratch_size && size == scratch_size) {
+        if (scratch_size && size >= scratch_size && size <= scratch_size + 256) {
             watched_scratch = ptr;
             scratch_size = 0;
         }
