@@ -179,6 +179,9 @@ namespace {
     class TestNv12 : public webrtc::NV12Buffer {
     public:
         bool invalid_plane = false;
+        bool invalid_uv = false;
+        int override_stride_y = 0;
+        int override_stride_uv = 0;
 
         explicit TestNv12(int width = 16, int height = 16)
             : NV12Buffer(width, height, width + 8, width + 16) {
@@ -196,6 +199,9 @@ namespace {
         }
 
         const uint8_t* DataY() const override { return invalid_plane ? nullptr : NV12Buffer::DataY(); }
+        const uint8_t* DataUV() const override { return invalid_uv ? nullptr : NV12Buffer::DataUV(); }
+        int StrideY() const override { return override_stride_y > 0 ? override_stride_y : NV12Buffer::StrideY(); }
+        int StrideUV() const override { return override_stride_uv > 0 ? override_stride_uv : NV12Buffer::StrideUV(); }
 
         webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
             ADD_FAILURE() << "Expected direct NV12 conversion";
@@ -240,7 +246,13 @@ namespace {
     };
 
     struct FakeH264 final : webrtc::VideoDecoder {
+        struct QueuedOutput {
+            uint32_t rtp_timestamp = 0;
+            webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer;
+        };
+
         webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer = webrtc::make_ref_counted<TestNv12>();
+        std::vector<QueuedOutput> queued_outputs;
         webrtc::DecodedImageCallback* callback = nullptr;
         int calls = 0;
         bool watch_scratch = false;
@@ -257,16 +269,24 @@ namespace {
         }
         int32_t Decode(const webrtc::EncodedImage& image, int64_t) override {
             ++calls;
-            auto builder =
-                webrtc::VideoFrame::Builder().set_video_frame_buffer(buffer).set_rtp_timestamp(image.RtpTimestamp());
-            if (reported_color_space)
-                builder.set_color_space(*reported_color_space);
-            auto frame = builder.build();
-            // Only observe the conversion, since tile references and output pixels can have the same size.
-            if (watch_scratch)
-                scratch_size = static_cast<size_t>(frame.width()) * frame.height() * 4;
-            callback->Decoded(frame, reported_decode_ms, reported_qp);
-            scratch_size = 0;
+            auto emit_one = [&](uint32_t ts, const webrtc::scoped_refptr<webrtc::VideoFrameBuffer>& buf) {
+                auto builder = webrtc::VideoFrame::Builder().set_video_frame_buffer(buf).set_rtp_timestamp(ts);
+                if (reported_color_space)
+                    builder.set_color_space(*reported_color_space);
+                auto frame = builder.build();
+                // Only observe the conversion, since tile references and output pixels can have the same size.
+                if (watch_scratch)
+                    scratch_size = static_cast<size_t>(frame.width()) * frame.height() * 4;
+                callback->Decoded(frame, reported_decode_ms, reported_qp);
+                scratch_size = 0;
+            };
+            if (!queued_outputs.empty()) {
+                auto outputs = std::move(queued_outputs);
+                queued_outputs.clear();
+                for (const auto& item : outputs) emit_one(item.rtp_timestamp, item.buffer);
+                return decode_return;
+            }
+            emit_one(image.RtpTimestamp(), buffer);
             return decode_return;
         }
         DecoderInfo GetDecoderInfo() const override { return {"FakeH264", hardware_accelerated}; }
@@ -849,6 +869,283 @@ namespace {
         EXPECT_EQ(ui_view.data[1], 0x20u);
         EXPECT_EQ(ui_view.data[2], 0x30u);
         EXPECT_EQ(ui_view.data[3], 0xFFu);
+
+        EXPECT_EQ(decoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+    }
+
+    TEST_F(HybridRtpDecoderTest, RejectsStaleAndAmbiguousBaseDecoderOutputs) {
+        const auto stale_gpu = std::make_shared<TestGpuFrame>();
+        stale_gpu->forbid_read_back = true;
+        auto stale_buf = webrtc::make_ref_counted<TestGpuBuffer>(stale_gpu, 16, 16);
+
+        const auto match_gpu = std::make_shared<TestGpuFrame>();
+        match_gpu->forbid_read_back = true;
+        auto match_buf = webrtc::make_ref_counted<TestGpuBuffer>(match_gpu, 16, 16);
+
+        // (a) Delayed output with stale RTP timestamp is rejected on zero-copy path.
+        base->queued_outputs = {{999u, stale_buf}};
+        EXPECT_EQ(decode(kReset, 1234u), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_TRUE(frames.empty());
+        EXPECT_EQ(stale_gpu->read_back_calls.load(), 0);
+
+        // (b) Delayed stale output followed by matching output in the same Decode() succeeds with the match.
+        base->queued_outputs = {{999u, stale_buf}, {1234u, match_buf}};
+        ASSERT_EQ(decode(kReset, 1234u), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(frames.back().video_frame_buffer().get(), match_buf.get());
+        EXPECT_EQ(frames.back().rtp_timestamp(), 1234u);
+        EXPECT_EQ(stale_gpu->read_back_calls.load(), 0);
+        EXPECT_EQ(match_gpu->read_back_calls.load(), 0);
+
+        // (c) Duplicate callbacks matching the same RTP timestamp are rejected as ambiguous and leak nothing.
+        std::weak_ptr<const GpuFrame> weak_dup;
+        {
+            auto dup_gpu = std::make_shared<TestGpuFrame>();
+            dup_gpu->forbid_read_back = true;
+            weak_dup = dup_gpu;
+            auto dup_buf = webrtc::make_ref_counted<TestGpuBuffer>(std::move(dup_gpu), 16, 16);
+            base->queued_outputs = {{2000u, dup_buf}, {2000u, dup_buf}};
+            const auto delta = make_htc2_au(16, 16, 2u, 1u, 2u, 1u, true, {}, 0u);
+            EXPECT_EQ(decode(delta, 2000u), WEBRTC_VIDEO_CODEC_ERROR);
+            EXPECT_EQ(frames.size(), 1u);
+        }
+        EXPECT_TRUE(weak_dup.expired());
+
+        // (d) Stale output on tiled composite path is ignored without performing GPU read_back().
+        const auto tiled_reset = make_video_tile_reset();
+        base->queued_outputs = {{888u, stale_buf}};
+        EXPECT_EQ(decode(tiled_reset, 3000u), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_EQ(stale_gpu->read_back_calls.load(), 0);
+        EXPECT_EQ(frames.size(), 1u);
+    }
+
+    TEST_F(HybridRtpDecoderTest, ZeroCopyRejectsInvalidPlanePointersAndStrides) {
+        auto nv12 = webrtc::make_ref_counted<TestNv12>();
+        base->buffer = nv12;
+        ASSERT_EQ(decode(kReset, 100u), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(frames.back().video_frame_buffer().get(), nv12.get());
+
+        nv12->invalid_plane = true;
+        EXPECT_EQ(decode(kReset, 101u), WEBRTC_VIDEO_CODEC_ERROR);
+        nv12->invalid_plane = false;
+
+        nv12->invalid_uv = true;
+        EXPECT_EQ(decode(kReset, 102u), WEBRTC_VIDEO_CODEC_ERROR);
+        nv12->invalid_uv = false;
+
+        nv12->override_stride_y = 8;
+        EXPECT_EQ(decode(kReset, 103u), WEBRTC_VIDEO_CODEC_ERROR);
+        nv12->override_stride_y = 0;
+
+        nv12->override_stride_uv = 8;
+        EXPECT_EQ(decode(kReset, 104u), WEBRTC_VIDEO_CODEC_ERROR);
+        nv12->override_stride_uv = 0;
+
+        base->buffer = webrtc::make_ref_counted<TestGpuBuffer>(nullptr, 16, 16);
+        EXPECT_EQ(decode(kReset, 105u), WEBRTC_VIDEO_CODEC_ERROR);
+
+        EXPECT_EQ(frames.size(), 1u);
+    }
+
+    TEST_F(HybridRtpDecoderTest, ZeroCopyResizeReleasesObsoleteScratchAndPoolBuffers) {
+        const auto reset_with_tile = make_video_tile_reset(16, 16);
+        base->watch_scratch = true;
+        ASSERT_EQ(decode(reset_with_tile, 100u), WEBRTC_VIDEO_CODEC_OK);
+        base->watch_scratch = false;
+        ASSERT_NE(watched_scratch, nullptr);
+        watched_pixels = view().data;
+        ASSERT_NE(watched_pixels, nullptr);
+        frames.clear();
+        // Both scratch and pooled 16x16 BGRA buffer are currently retained by the decoder.
+        EXPECT_NE(watched_scratch, nullptr);
+        EXPECT_NE(watched_pixels, nullptr);
+
+        // Resize to 32x16 zero-copy video RESET: obsolete 16x16 scratch and pool buffers must be freed immediately.
+        const auto gpu32 = std::make_shared<TestGpuFrame>(32, 16);
+        gpu32->forbid_read_back = true;
+        auto gpu32_buf = webrtc::make_ref_counted<TestGpuBuffer>(gpu32, 32, 16);
+        base->buffer = gpu32_buf;
+        auto wider_zero_copy = kReset;
+        wider_zero_copy[8] = 32;
+        ASSERT_EQ(decode(wider_zero_copy, 200u), WEBRTC_VIDEO_CODEC_OK);
+
+        EXPECT_EQ(gpu32->read_back_calls.load(), 0);
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(frames.back().video_frame_buffer().get(), gpu32_buf.get());
+        EXPECT_EQ(std::exchange(watched_scratch, nullptr), nullptr);
+        EXPECT_EQ(std::exchange(watched_pixels, nullptr), nullptr);
+    }
+
+    TEST(HybridRtpEncoderTest, DroppedMixedFrameFlushesDependentQueuedFramesAndForcesReset) {
+        struct ManualBaseEncoder final : webrtc::VideoEncoder {
+            struct Submitted {
+                uint32_t rtp_timestamp = 0;
+                bool key = false;
+            };
+            webrtc::EncodedImageCallback* callback = nullptr;
+            std::vector<Submitted> submitted;
+
+            int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+            int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
+                callback = cb;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>* types) override {
+                const bool key =
+                    types && std::ranges::find(*types, webrtc::VideoFrameType::kVideoFrameKey) != types->end();
+                submitted.push_back({frame.rtp_timestamp(), key});
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            void complete(uint32_t rtp_ts, bool key) {
+                const uint8_t payload = key ? 0x65u : 0x41u;
+                webrtc::EncodedImage image;
+                image.SetEncodedData(webrtc::EncodedImageBuffer::Create(&payload, 1));
+                image.SetRtpTimestamp(rtp_ts);
+                image._frameType =
+                    key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta;
+                callback->OnEncodedImage(image, nullptr);
+            }
+            void drop(uint32_t rtp_ts) { callback->OnFrameDropped(rtp_ts, 0, true); }
+            void SetRates(const RateControlParameters&) override {}
+            EncoderInfo GetEncoderInfo() const override { return {}; }
+            int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        };
+
+        struct CaptureSink final : webrtc::EncodedImageCallback {
+            std::vector<std::vector<uint8_t>> aus;
+            std::vector<uint32_t> timestamps;
+            std::vector<uint32_t> dropped;
+            Result OnEncodedImage(const webrtc::EncodedImage& image, const webrtc::CodecSpecificInfo*) override {
+                aus.emplace_back(image.data(), image.data() + image.size());
+                timestamps.push_back(image.RtpTimestamp());
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t rtp_timestamp, int, bool) override { dropped.push_back(rtp_timestamp); }
+        } enc_sink;
+
+        constexpr uint32_t kW = 384;
+        constexpr uint32_t kH = 256;
+
+        auto inner = std::make_unique<ManualBaseEncoder>();
+        auto* base_enc = inner.get();
+        auto encoder = rdp::createHybridRtpEncoder(std::move(inner));
+        webrtc::VideoCodec codec{};
+        codec.width = kW;
+        codec.height = kH;
+        codec.maxFramerate = 60;
+        codec.startBitrate = 20000;
+        ASSERT_EQ(encoder->InitEncode(&codec, {webrtc::VideoEncoder::Capabilities(false), 1, 1200}),
+                  WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(&enc_sink);
+
+        auto make_solid_frame = [&](uint8_t b, uint8_t g, uint8_t r, uint32_t ts) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kW) * kH * 4u);
+            for (size_t i = 0; i < pixels->size(); i += 4) {
+                (*pixels)[i + 0] = b;
+                (*pixels)[i + 1] = g;
+                (*pixels)[i + 2] = r;
+                (*pixels)[i + 3] = 255u;
+            }
+            return webrtc::VideoFrame::Builder()
+                .set_video_frame_buffer(rdp::makeBgraFrameBuffer(std::move(pixels), kW, kH, kW * 4u))
+                .set_rtp_timestamp(ts)
+                .build();
+        };
+
+        // Half video gradient (triggers MIXED with VIDEO_RECT + UI_444) so tc_enc advances state before base completes.
+        auto make_mixed_frame = [&](uint32_t phase, uint32_t ts) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kW) * kH * 4u);
+            for (uint32_t y = 0; y < kH; ++y) {
+                for (uint32_t x = 0; x < kW; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+                    if (x < kW / 2u) {
+                        (*pixels)[idx + 0] = static_cast<uint8_t>((x * 3u + y + phase * 11u) & 0xFFu);
+                        (*pixels)[idx + 1] = static_cast<uint8_t>((x * 5u + y * 2u + phase * 17u) & 0xFFu);
+                        (*pixels)[idx + 2] = static_cast<uint8_t>((x * 7u + y * 3u + phase * 23u) & 0xFFu);
+                        (*pixels)[idx + 3] = 255u;
+                    } else {
+                        (*pixels)[idx + 0] = 0x50u;
+                        (*pixels)[idx + 1] = 0x60u;
+                        (*pixels)[idx + 2] = 0x70u;
+                        (*pixels)[idx + 3] = 255u;
+                    }
+                }
+            }
+            return webrtc::VideoFrame::Builder()
+                .set_video_frame_buffer(rdp::makeBgraFrameBuffer(std::move(pixels), kW, kH, kW * 4u))
+                .set_rtp_timestamp(ts)
+                .build();
+        };
+
+        // Frame 1 (RESET): submit and complete cleanly.
+        ASSERT_EQ(encoder->Encode(make_solid_frame(0x10, 0x20, 0x30, 1000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(base_enc->submitted.size(), 1u);
+        base_enc->complete(1000u, true);
+        ASSERT_EQ(enc_sink.aus.size(), 1u);
+        EXPECT_NE(enc_sink.aus[0][5] & 1u, 0u); // kHtcFlagReset
+
+        // Frame 2 (MIXED): stays in-flight inside base_enc.
+        ASSERT_EQ(encoder->Encode(make_mixed_frame(1u, 2000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(base_enc->submitted.size(), 2u);
+        EXPECT_EQ(base_enc->submitted.back().rtp_timestamp, 2000u);
+
+        // Frame 3 (BGRA UI delta): queued in pending_frames behind in-flight Frame 2.
+        ASSERT_EQ(encoder->Encode(make_solid_frame(0x11, 0x22, 0x33, 3000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(enc_sink.aus.size(), 1u);
+
+        // Base encoder drops Frame 2: dependent Frame 3 must also be flushed, never emitted as a broken delta.
+        base_enc->drop(2000u);
+        EXPECT_EQ(enc_sink.aus.size(), 1u);
+        ASSERT_EQ(enc_sink.dropped.size(), 2u);
+        EXPECT_EQ(enc_sink.dropped[0], 2000u);
+        EXPECT_EQ(enc_sink.dropped[1], 3000u);
+
+        // Frame 4: must emit a clean RESET keyframe (new epoch, fid=1, ref=0, BASE_KEY) after the drop.
+        ASSERT_EQ(encoder->Encode(make_solid_frame(0xAA, 0xBB, 0xCC, 4000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(base_enc->submitted.size(), 3u);
+        EXPECT_EQ(base_enc->submitted.back().rtp_timestamp, 4000u);
+        EXPECT_TRUE(base_enc->submitted.back().key);
+        base_enc->complete(4000u, true);
+
+        ASSERT_EQ(enc_sink.aus.size(), 2u);
+        const auto& reset_au = enc_sink.aus[1];
+        ASSERT_GE(reset_au.size(), 36u);
+        EXPECT_EQ(reset_au[5], 7u); // RESET | BASE | BASE_KEY
+        EXPECT_EQ(read_u32(reset_au.data() + 16), 1u);
+        EXPECT_EQ(read_u32(reset_au.data() + 20), 0u);
+        EXPECT_GT(read_u32(reset_au.data() + 24), 0u);
+        EXPECT_GT(read_u32(reset_au.data() + 28), 0u);
+        EXPECT_EQ(read_u32(reset_au.data() + 32), 24u);
+
+        // Verify the recovery RESET decodes cleanly in HybridRtpDecoder.
+        auto inner_dec = std::make_unique<FakeH264>();
+        inner_dec->buffer = webrtc::make_ref_counted<TestNv12>(static_cast<int>(kW), static_cast<int>(kH));
+        struct DecSink final : webrtc::DecodedImageCallback {
+            std::vector<webrtc::VideoFrame> frames;
+            int32_t Decoded(webrtc::VideoFrame& frame) override {
+                frames.push_back(frame);
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+        } dec_sink;
+        auto decoder = rdp::createHybridRtpDecoder(std::move(inner_dec));
+        ASSERT_TRUE(decoder->Configure({}));
+        ASSERT_EQ(decoder->RegisterDecodeCompleteCallback(&dec_sink), WEBRTC_VIDEO_CODEC_OK);
+
+        for (const size_t idx : {0u, 1u}) {
+            webrtc::EncodedImage img;
+            img.SetEncodedData(webrtc::EncodedImageBuffer::Create(enc_sink.aus[idx].data(), enc_sink.aus[idx].size()));
+            img.SetRtpTimestamp(enc_sink.timestamps[idx]);
+            ASSERT_EQ(decoder->Decode(img, 0), WEBRTC_VIDEO_CODEC_OK);
+        }
+        ASSERT_EQ(dec_sink.frames.size(), 2u);
+        rdp::BgraFrameView recovered{};
+        ASSERT_TRUE(rdp::getBgraFrameView(*dec_sink.frames.back().video_frame_buffer(), recovered));
+        EXPECT_EQ(recovered.data[0], 0xAAu);
+        EXPECT_EQ(recovered.data[1], 0xBBu);
+        EXPECT_EQ(recovered.data[2], 0xCCu);
+        EXPECT_EQ(recovered.data[3], 0xFFu);
 
         EXPECT_EQ(decoder->Release(), WEBRTC_VIDEO_CODEC_OK);
         EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);

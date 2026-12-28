@@ -42,7 +42,8 @@ namespace rdp {
     /*
  * Unified RTP VideoDecoder for HYBRIDTILE1/90000 (kVideoCodecGeneric).
  * Decodes HTC2 access units, runs inner H.264 decoder when BASE_PRESENT,
- * atomically composites TC44 4:4:4 tiles, and outputs exact BGRA8 VideoFrameBuffers.
+ * forwards native base VideoFrameBuffers zero-copy when tile_bytes == 0,
+ * and atomically composites TC44 4:4:4 tiles into BGRA8 VideoFrameBuffers when tile_bytes > 0.
  */
     std::unique_ptr<webrtc::VideoDecoder> createHybridRtpDecoder(std::unique_ptr<webrtc::VideoDecoder> baseH264Decoder);
 

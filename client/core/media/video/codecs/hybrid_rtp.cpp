@@ -551,13 +551,11 @@ namespace rdp {
                                     return f.generation == gen && f.rtp_timestamp == ts;
                                 });
                             if (it != pending_frames.end()) {
-                                pending_frames.erase(it);
+                                // Flush all dependent queued frames and reset tc_enc so no stale delta can emit.
+                                flushPendingFramesLocked();
                                 force_reset_next = true;
                                 base_needs_idr = true;
-                                if (sink)
-                                    sink->OnFrameDropped(ts, 0, true);
                             }
-                            drainReadyFramesLocked();
                         }
                     }
                 }
@@ -591,12 +589,10 @@ namespace rdp {
                 });
                 if (it == pending_frames.end())
                     return;
-                pending_frames.erase(it);
+                // Invalidate all dependent queued frames and reset tc_enc so no frame emits on a dropped reference.
+                flushPendingFramesLocked();
                 force_reset_next = true;
                 base_needs_idr = true;
-                if (sink)
-                    sink->OnFrameDropped(rtp_timestamp, 0, true);
-                drainReadyFramesLocked();
             }
 
         public:
@@ -918,10 +914,10 @@ namespace rdp {
                             });
                         if (it != pending_frames.end()) {
                             pending_frames.erase(it);
+                            flushPendingFramesLocked();
                             force_reset_next = true;
                             base_needs_idr = true;
                         }
-                        drainReadyFramesLocked();
                         return rc;
                     }
                 }
@@ -950,7 +946,12 @@ namespace rdp {
             uint32_t last_fid = 0;
             bool base_configured = false;
             bool tc_reset_pending = false;
+            bool expecting_base_decode = false;
             bool capture_base_zerocopy = false;
+            uint32_t expected_base_rtp_ts = 0;
+            uint32_t expected_base_w = 0;
+            uint32_t expected_base_h = 0;
+            uint32_t matched_base_callbacks = 0;
 
             struct BgraBufferPool : std::enable_shared_from_this<BgraBufferPool> {
                 static constexpr size_t kMaxPooled = 4;
@@ -991,6 +992,13 @@ namespace rdp {
                     std::lock_guard<std::mutex> lock(mu);
                     free_list.clear();
                     expected_bytes = 0;
+                }
+                void clear_if_size_mismatch(size_t bytes) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (expected_bytes != 0 && expected_bytes != bytes) {
+                        free_list.clear();
+                        expected_bytes = 0;
+                    }
                 }
             };
 
@@ -1035,17 +1043,54 @@ namespace rdp {
                 return 0;
             }
             void Decoded(VideoFrame& frame, std::optional<int32_t> decode_time_ms, std::optional<uint8_t> qp) override {
+                if (!expecting_base_decode || frame.rtp_timestamp() != expected_base_rtp_ts)
+                    return;
+                ++matched_base_callbacks;
+                if (matched_base_callbacks > 1u) {
+                    // Reject ambiguous multiple outputs for the same RTP timestamp.
+                    clearDecodedBase();
+                    return;
+                }
                 clearDecodedBase();
                 auto buf = frame.video_frame_buffer();
                 if (!buf)
                     return;
+                if (buf->width() <= 0 || buf->height() <= 0 || static_cast<uint32_t>(buf->width()) != expected_base_w ||
+                    static_cast<uint32_t>(buf->height()) != expected_base_h) {
+                    return;
+                }
                 decoded_base_decode_ms = decode_time_ms;
                 decoded_base_qp = qp;
                 if (capture_base_zerocopy) {
-                    if (buf->width() <= 0 || buf->height() <= 0)
-                        return;
-                    decoded_base_w = static_cast<uint32_t>(buf->width());
-                    decoded_base_h = static_cast<uint32_t>(buf->height());
+                    const int w = buf->width();
+                    const int h = buf->height();
+                    const int chroma_w = (w + 1) / 2;
+                    if (const auto* gpu = driscord::media::detail::GpuFrameBuffer::from(*buf)) {
+                        if (!gpu->frame())
+                            return;
+                    } else if (buf->type() == VideoFrameBuffer::Type::kNV12) {
+                        const auto* nv12 = buf->GetNV12();
+                        if (!nv12 || !nv12->DataY() || !nv12->DataUV() || nv12->StrideY() < w ||
+                            nv12->StrideUV() < chroma_w * 2) {
+                            return;
+                        }
+                    } else if (buf->type() == VideoFrameBuffer::Type::kI420) {
+                        const auto* i420 = buf->GetI420();
+                        if (!i420 || !i420->DataY() || !i420->DataU() || !i420->DataV() || i420->StrideY() < w ||
+                            i420->StrideU() < chroma_w || i420->StrideV() < chroma_w) {
+                            return;
+                        }
+                    } else {
+                        auto i420 = buf->ToI420();
+                        if (!i420 || i420->width() != w || i420->height() != h || !i420->DataY() || !i420->DataU() ||
+                            !i420->DataV() || i420->StrideY() < w || i420->StrideU() < chroma_w ||
+                            i420->StrideV() < chroma_w) {
+                            return;
+                        }
+                        buf = std::move(i420);
+                    }
+                    decoded_base_w = static_cast<uint32_t>(w);
+                    decoded_base_h = static_cast<uint32_t>(h);
                     decoded_base_buffer = std::move(buf);
                     decoded_base_color_space = frame.color_space();
                     return;
@@ -1161,7 +1206,12 @@ namespace rdp {
                 tc_dec = nullptr;
                 cur_w = cur_h = 0;
                 tc_reset_pending = false;
+                expecting_base_decode = false;
                 capture_base_zerocopy = false;
+                expected_base_rtp_ts = 0;
+                expected_base_w = 0;
+                expected_base_h = 0;
+                matched_base_callbacks = 0;
                 clearDecodedBase();
                 std::vector<uint8_t>().swap(decoded_base_bgra);
                 bgra_pool->clear();
@@ -1241,13 +1291,23 @@ namespace rdp {
                     struct BaseCleanup {
                         HybridRtpDecoder& self;
                         ~BaseCleanup() {
+                            self.expecting_base_decode = false;
                             self.capture_base_zerocopy = false;
+                            self.expected_base_rtp_ts = 0;
+                            self.expected_base_w = 0;
+                            self.expected_base_h = 0;
+                            self.matched_base_callbacks = 0;
                             self.clearDecodedBase();
                         }
                     } cleanup{*this};
 
                     clearDecodedBase();
+                    expecting_base_decode = true;
                     capture_base_zerocopy = true;
+                    expected_base_rtp_ts = image.RtpTimestamp();
+                    expected_base_w = w;
+                    expected_base_h = h;
+                    matched_base_callbacks = 0;
                     const int32_t base_rc = decodeBaseFrame(image,
                                                             p + kHtcHeaderSize,
                                                             base_bytes,
@@ -1261,9 +1321,21 @@ namespace rdp {
                     const auto base_qp = decoded_base_qp;
                     const uint32_t base_w = decoded_base_w;
                     const uint32_t base_h = decoded_base_h;
+                    const uint32_t matched = matched_base_callbacks;
 
-                    if (base_rc != WEBRTC_VIDEO_CODEC_OK || !base_buf || base_w != w || base_h != h)
+                    if (base_rc != WEBRTC_VIDEO_CODEC_OK || matched != 1u || !base_buf || base_w != w || base_h != h)
                         return WEBRTC_VIDEO_CODEC_ERROR;
+
+                    // Release obsolete tile/BGRA/pool memory when transitioning to or resizing video-only frames.
+                    const size_t expected_bgra_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+                    if (tc_dec && (cur_w != w || cur_h != h)) {
+                        tc_decoder_destroy(tc_dec);
+                        tc_dec = nullptr;
+                        cur_w = cur_h = 0;
+                    }
+                    if (!decoded_base_bgra.empty())
+                        std::vector<uint8_t>().swap(decoded_base_bgra);
+                    bgra_pool->clear_if_size_mismatch(expected_bgra_bytes);
 
                     // Tile state is now behind the displayed video frame; reset lazily on next tile_bytes > 0.
                     tc_reset_pending = true;
@@ -1296,13 +1368,23 @@ namespace rdp {
                     struct BaseCleanup {
                         HybridRtpDecoder& self;
                         ~BaseCleanup() {
+                            self.expecting_base_decode = false;
                             self.capture_base_zerocopy = false;
+                            self.expected_base_rtp_ts = 0;
+                            self.expected_base_w = 0;
+                            self.expected_base_h = 0;
+                            self.matched_base_callbacks = 0;
                             self.clearDecodedBase();
                         }
                     } cleanup{*this};
 
                     clearDecodedBase();
+                    expecting_base_decode = true;
                     capture_base_zerocopy = false;
+                    expected_base_rtp_ts = image.RtpTimestamp();
+                    expected_base_w = w;
+                    expected_base_h = h;
+                    matched_base_callbacks = 0;
                     if (decodeBaseFrame(image,
                                         p + kHtcHeaderSize,
                                         base_bytes,
@@ -1310,7 +1392,7 @@ namespace rdp {
                                         h,
                                         (flags & kHtcFlagBaseKey) != 0,
                                         render_time_ms) == WEBRTC_VIDEO_CODEC_OK &&
-                        decoded_base_w == w && decoded_base_h == h) {
+                        matched_base_callbacks == 1u && decoded_base_w == w && decoded_base_h == h) {
                         have_base = true;
                     }
                 }
