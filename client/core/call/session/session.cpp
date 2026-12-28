@@ -142,6 +142,7 @@ namespace driscord::call {
         SessionPreviews previews;
         std::unique_ptr<Client> client;
         std::unique_ptr<Client> previous_client;
+        uint64_t previous_attempt = 0;
         bool retry_standby = false;
         bool avoid_hybrid_tile = false;
         struct Migration {
@@ -638,12 +639,18 @@ namespace driscord::call {
             .on_hybrid_tile_fallback =
                 [this, inbox = inbox, expected] {
                     inbox->post([this, expected] {
-                        if ((active_attempt == expected || (migration && migration->attempt == expected)) &&
-                            state != State::Closed) {
-                            avoid_hybrid_tile = true;
-                            if (migration && migration->attempt != expected)
-                                migration->client->set_avoid_hybrid_tile(true);
-                        }
+                        if (state == State::Closed || disconnected)
+                            return;
+                        const bool is_active = active_attempt == expected;
+                        const bool is_standby = migration && migration->attempt == expected;
+                        const bool is_previous = previous_client && previous_attempt == expected;
+                        if (!is_active && !is_standby && !is_previous)
+                            return;
+                        avoid_hybrid_tile = true;
+                        if (client && !is_active)
+                            client->set_avoid_hybrid_tile(true);
+                        if (migration && !is_standby)
+                            migration->client->set_avoid_hybrid_tile(true);
                     });
                 },
             .attempt = expected,
@@ -887,6 +894,7 @@ namespace driscord::call {
     }
 
     void Session::Impl::drain_previous() {
+        previous_attempt = 0;
         if (!previous_client)
             return;
         const auto started = Clock::now();
@@ -904,6 +912,7 @@ namespace driscord::call {
         migration.reset();
         client = std::move(next.client);
         const auto previous = active_attempt.exchange(expected);
+        previous_attempt = previous_client ? previous : 0;
         access = std::move(next.access);
         const auto still_active = [this, expected] {
             return active_attempt == expected && client && state != State::Closed;

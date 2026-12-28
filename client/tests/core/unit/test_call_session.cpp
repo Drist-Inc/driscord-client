@@ -5866,4 +5866,90 @@ namespace {
         EXPECT_FALSE(fresh->saw("avoid-hybrid-tile:1"));
         controller.shutdown();
     }
+
+    TEST(CallSession, PrimaryFallbackDuringMigrationReconcilesStandbyAndPromotedClient) {
+        std::mutex ports_mutex;
+        std::vector<std::shared_ptr<PortState>> ports;
+        std::atomic<uint64_t> token_req{0};
+        std::atomic<call::CallId> token_call{0};
+
+        call::CallController controller(
+            [&](media::WebRtcRuntime&, media::LiveKitPort::Callbacks cb) {
+                auto state = std::make_shared<PortState>();
+                state->callbacks = std::move(cb);
+                std::scoped_lock lock(ports_mutex);
+                ports.push_back(state);
+                return std::make_unique<Port>(std::move(state));
+            },
+            call::CallController::Callbacks{
+                .on_token_needed =
+                    [&](call::CallId call, uint64_t req, api::Freshness) {
+                        token_call = call;
+                        token_req = req;
+                    },
+            });
+
+        auto wait_port = [&](const std::string& url) {
+            std::shared_ptr<PortState> found;
+            EXPECT_TRUE(test_util::wait_until(
+                [&] {
+                    std::scoped_lock lock(ports_mutex);
+                    for (const auto& p : ports) {
+                        if (p->saw(url)) {
+                            found = p;
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                3s));
+            return found;
+        };
+
+        auto make_join = [](const char* room_sid, const char* participant_sid, bool with_peer) {
+            livekit::JoinResponse join;
+            join.mutable_room()->set_sid(room_sid);
+            join.mutable_participant()->set_identity("1");
+            join.mutable_participant()->set_sid(participant_sid);
+            join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
+            if (with_peer) {
+                auto* peer = join.add_other_participants();
+                peer->set_identity("2");
+                peer->set_sid("PA_peer");
+                peer->set_state(livekit::ParticipantInfo::ACTIVE);
+            }
+            return join;
+        };
+
+        const auto call_id =
+            controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
+        ASSERT_TRUE(test_util::wait_until([&] { return token_call.load() == call_id && token_req.load() == 1; }, 3s));
+        controller.provide_token(call_id, 1, handlers::LiveKitToken{.url = "ws://primary", .token = "t1"});
+        auto primary = wait_port("ws://primary");
+        ASSERT_NE(primary, nullptr);
+        primary->complete_join(make_join("RM_1", "PA_1", true));
+
+        // Start migration BEFORE primary settles on H.264.
+        livekit::LeaveRequest migration_leave;
+        migration_leave.set_reason(livekit::MIGRATION);
+        migration_leave.set_action(livekit::LeaveRequest::RECONNECT);
+        primary->callbacks.on_leave(migration_leave);
+        ASSERT_TRUE(test_util::wait_until([&] { return token_req.load() == 2; }, 3s));
+        controller.provide_token(call_id, 2, handlers::LiveKitToken{.url = "ws://standby", .token = "t2"});
+        auto standby = wait_port("ws://standby");
+        ASSERT_NE(standby, nullptr);
+        EXPECT_FALSE(standby->saw("avoid-hybrid-tile:1"));
+
+        // Promote standby while primary stays alive briefly in previous_client (had_peers == true).
+        standby->callbacks.on_joined(make_join("RM_2", "PA_2", true));
+        standby->microphone_negotiated();
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("playback-unmuted"); }, 3s));
+        EXPECT_FALSE(primary->saw("disconnect"));
+
+        // Primary settles on H.264 right after standby promotion -> must still reconcile active standby client.
+        ASSERT_TRUE(primary->callbacks.on_hybrid_tile_fallback);
+        primary->callbacks.on_hybrid_tile_fallback();
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("avoid-hybrid-tile:1"); }, 3s));
+        controller.shutdown();
+    }
 } // namespace

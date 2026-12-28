@@ -122,6 +122,41 @@ namespace {
         EXPECT_FALSE(network_drain.sample(0.25, 15.0, 120, 0, 72));
     }
 
+    TEST(ScreenPlayout, DetectsTwoKFortyAndTwentyFpsOverloadAndSuppressesFastDrain) {
+        // 40 FPS @ 21ms/frame on 60 FPS source: 80 frames in 2s -> busy = 1.68s (84%), RTP = 1.333s.
+        DecodeLoad slow_40fps;
+        EXPECT_FALSE(slow_40fps.sample(1.68, 0.4, 60, 2000, 80));
+        EXPECT_TRUE(slow_40fps.sample(1.68, 0.4, 60, 2000, 80));
+
+        // 20 FPS @ 40ms/frame on 60 FPS source: 40 frames in 2s -> busy = 1.60s (80%), RTP = 0.667s.
+        DecodeLoad slow_20fps;
+        EXPECT_FALSE(slow_20fps.sample(1.60, 0.4, 60, 2000, 40));
+        EXPECT_TRUE(slow_20fps.sample(1.60, 0.4, 60, 2000, 40));
+
+        // 60 FPS @ 16ms/frame keeping pace while draining a 600ms zero-packet network backlog must NOT trigger.
+        DecodeLoad fast_drain;
+        EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 2000, 120));
+        EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 0, 120));
+        EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 0, 120));
+    }
+
+    TEST(ScreenPlayout, CodecChangeAndTargetCounterResetDoNotTriggerOverload) {
+        // Same-ID codec change must reset baseline and clear any prior overload streak.
+        DecodeLoad switched;
+        switched.stream.codec = "video/HYBRIDTILE1";
+        EXPECT_FALSE(switched.sample());
+        switched.stream.codec = "video/H264";
+        EXPECT_FALSE(switched.sample());
+        EXPECT_FALSE(switched.sample());
+        EXPECT_TRUE(switched.sample());
+
+        // An independently reset target delay counter must not fabricate fake excess delay.
+        DecodeLoad target_reset;
+        EXPECT_FALSE(target_reset.sample(1.92, 0.6, 60));
+        target_reset.stream.jitter_buffer_target_delay_seconds = 0.0;
+        EXPECT_FALSE(target_reset.sample(1.92, 0.0, 60));
+    }
+
     struct ScreenRepair {
         InboundRtpStream stream = screen(120);
         ScreenPlayout playout;

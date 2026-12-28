@@ -530,6 +530,114 @@ namespace {
         }
     }
 
+    TEST(ScreenCodecSwitch, CodecRejectionBeforeReceiverCreationRollsBackImmediately) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{};
+        // Overload switch after removal answer, rejected before a replacement receiver exists.
+        Switch switched(start);
+        switched.receiver_removed();
+        ASSERT_TRUE(switched.answered(start));
+        ASSERT_TRUE(switched.reject_h264(start, /*has_receiver=*/false));
+        EXPECT_FALSE(switched.removing());
+        EXPECT_FALSE(switched.use_h264());
+        EXPECT_TRUE(switched.settled());
+
+        // Inherited H.264 subscription rejected before receiver creation rolls back immediately.
+        Switch inherited = Switch::inherited_h264(start);
+        EXPECT_FALSE(inherited.removing());
+        EXPECT_TRUE(inherited.use_h264());
+        EXPECT_FALSE(inherited.settled());
+        ASSERT_TRUE(inherited.reject_h264(start, /*has_receiver=*/false));
+        EXPECT_FALSE(inherited.removing());
+        EXPECT_FALSE(inherited.use_h264());
+        EXPECT_TRUE(inherited.settled());
+    }
+
+    TEST(ScreenCodecSwitch, StaleOrUnconfirmedFramesCannotSettleH264) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{10s};
+        const auto timeout = livekit_config::kNegotiationTimeout;
+        Switch fallback(start);
+        fallback.receiver_removed();
+        ASSERT_TRUE(fallback.answered(start + 1s));
+        EXPECT_FALSE(fallback.frame_after_start(start));
+        EXPECT_TRUE(fallback.frame_after_start(start + 1s));
+        EXPECT_TRUE(fallback.frame_after_start(start + 2s));
+        // Unconfirmed HYBRIDTILE1 frames must never settle H.264; timeout rolls back.
+        EXPECT_FALSE(fallback.update(start + 1s + timeout / 2, true, /*confirmed_h264=*/false, true));
+        EXPECT_FALSE(fallback.settled());
+        EXPECT_TRUE(fallback.update(start + 1s + timeout, true, /*confirmed_h264=*/false, true));
+        EXPECT_TRUE(fallback.removing());
+        EXPECT_FALSE(fallback.use_h264());
+    }
+
+    TEST(ReceiveCodecPolicy, AvoidHybridTileIsolatesHybridScreensHonorsRollbackAndGuardsModeZeroH264) {
+        auto make_codec = [](const char* name, int pt, std::map<std::string, std::string> params = {}) {
+            webrtc::RtpCodecCapability codec;
+            codec.kind = webrtc::MediaType::VIDEO;
+            codec.name = name;
+            codec.preferred_payload_type = pt;
+            codec.parameters = std::move(params);
+            return codec;
+        };
+        auto make_screen = [](const char* sid, std::initializer_list<const char*> mimes) {
+            LiveKitTrack track;
+            track.participant_sid = "PA_alice";
+            track.identity = "alice";
+            track.info.set_sid(sid);
+            track.info.set_type(livekit::VIDEO);
+            track.info.set_source(livekit::SCREEN_SHARE);
+            for (const char* mime : mimes) track.info.add_codecs()->set_mime_type(mime);
+            return track;
+        };
+
+        const std::vector<webrtc::RtpCodecCapability> caps{
+            make_codec("AV1", 96),
+            make_codec("H264", 98, {{"packetization-mode", "1"}, {"profile-level-id", "42e01f"}}),
+            make_codec("rtx", 99, {{"apt", "98"}}),
+            make_codec("HYBRIDTILE1", 102),
+        };
+        const detail::ReceiveCodecPolicy policy{
+            .preferred_receive_codec = std::nullopt,
+            .prefer_h264_for_av1 = false,
+            .can_hybrid_tile = true,
+            .avoid_hybrid_tile = true,
+        };
+
+        // Screen B (HYBRIDTILE1 + H264) inherits H.264 while avoid_hybrid_tile is true.
+        const auto screen_b = make_screen("TR_B", {"video/HYBRIDTILE1", "video/H264"});
+        auto inherited = detail::ScreenCodecSwitch::inherited_h264({});
+        const auto b_h264 = detail::select_receive_video_codecs(caps, &screen_b, &inherited, policy);
+        ASSERT_FALSE(b_h264.empty());
+        EXPECT_EQ(b_h264.front().name, "H264");
+        EXPECT_TRUE(std::ranges::none_of(b_h264, [](const auto& c) { return c.name == "HYBRIDTILE1"; }));
+
+        // Per-publication rollback on Screen B overrides call-wide avoid_hybrid_tile.
+        ASSERT_TRUE(inherited.reject_h264({}, /*has_receiver=*/false));
+        const auto b_rolled_back = detail::select_receive_video_codecs(caps, &screen_b, &inherited, policy);
+        ASSERT_FALSE(b_rolled_back.empty());
+        EXPECT_EQ(b_rolled_back.front().name, "HYBRIDTILE1");
+
+        // Unrelated AV1 + H264 Screen C is NOT forced to H.264 by avoid_hybrid_tile.
+        const auto screen_c = make_screen("TR_C", {"video/AV1", "video/H264"});
+        const auto c_codecs = detail::select_receive_video_codecs(caps, &screen_c, nullptr, policy);
+        ASSERT_FALSE(c_codecs.empty());
+        EXPECT_EQ(c_codecs.front().name, "AV1");
+
+        // Mode-0-only H.264 capabilities are stripped by order_video_codecs; never emit an H.264-less filtered list.
+        const std::vector<webrtc::RtpCodecCapability> mode0_only_caps{
+            make_codec("H264", 98, {{"packetization-mode", "0"}, {"profile-level-id", "42e01f"}}),
+            make_codec("rtx", 99, {{"apt", "98"}}),
+            make_codec("red", 100),
+            make_codec("HYBRIDTILE1", 102),
+        };
+        auto active_switch = detail::ScreenCodecSwitch::inherited_h264({});
+        const auto fallback_caps =
+            detail::select_receive_video_codecs(mode0_only_caps, &screen_b, &active_switch, policy);
+        ASSERT_FALSE(fallback_caps.empty());
+        EXPECT_EQ(fallback_caps.front().name, "HYBRIDTILE1");
+    }
+
     TEST(LiveKitTracks, WatchFollowsTheIdentityAcrossConnectionsAndIncludesFutureScreenAudio) {
         detail::LiveKitTracks tracks;
         tracks.watch("alice", true);
@@ -4364,6 +4472,74 @@ namespace {
         }
 
         signaling->Stop();
+    }
+
+    TEST(LiveKitMedia, InheritedAvoidHybridTileRollsBackImmediatelyOnUnsupportedCodecWithoutDroppingAudio) {
+        auto config = test_util::headless_audio_runtime();
+        config.audio_routing = WebRtcRuntimeConfig::AudioRouting::Tracks;
+        WebRtcRuntime runtime(config);
+        auto socket = std::make_shared<Socket>();
+        std::atomic<int> subscription_failures{0};
+        LiveKitClient::Callbacks callbacks;
+        callbacks.on_subscription_failed = [&](const LiveKitTrack&) { ++subscription_failures; };
+        LiveKitClient client(runtime, socket, std::move(callbacks));
+        client.set_avoid_hybrid_tile(true);
+        client.watch("bob", true);
+        client.connect("ws://localhost:7880", "token");
+        ASSERT_TRUE(socket->wait_open(1));
+
+        // Peer "bob" shares a HYBRIDTILE1 + H264 screen and screen audio.
+        livekit::ParticipantInfo bob;
+        bob.set_sid("PA_bob");
+        bob.set_identity("bob");
+        bob.set_state(livekit::ParticipantInfo::ACTIVE);
+        auto* screen_video = bob.add_tracks();
+        screen_video->set_sid("TR_bob_screen");
+        screen_video->set_type(livekit::VIDEO);
+        screen_video->set_source(livekit::SCREEN_SHARE);
+        screen_video->add_codecs()->set_mime_type("video/HYBRIDTILE1");
+        screen_video->add_codecs()->set_mime_type("video/H264");
+        auto* screen_audio = bob.add_tracks();
+        screen_audio->set_sid("TR_bob_audio");
+        screen_audio->set_type(livekit::AUDIO);
+        screen_audio->set_source(livekit::SCREEN_SHARE_AUDIO);
+
+        livekit::SignalResponse response;
+        auto* join = response.mutable_join();
+        join->mutable_participant()->set_sid("PA_me");
+        join->set_subscriber_primary(true);
+        *join->add_other_participants() = bob;
+        socket->receive(response);
+
+        const auto sub_count = [&](const std::string& sid, bool subscribe) {
+            int count = 0;
+            for (const auto& req : socket->requests()) {
+                if (!req.has_subscription() || req.subscription().subscribe() != subscribe)
+                    continue;
+                for (const auto& item : req.subscription().track_sids()) {
+                    if (item == sid)
+                        ++count;
+                }
+            }
+            return count;
+        };
+
+        ASSERT_TRUE(test_util::wait_until(
+            [&] { return sub_count("TR_bob_screen", true) == 1 && sub_count("TR_bob_audio", true) == 1; }));
+
+        // SFU rejects H.264 before any receiver exists -> must roll back and immediately re-subscribe TR_bob_screen
+        // without notifying on_subscription_failed or unsubscribing TR_bob_audio.
+        response.Clear();
+        auto* sub_resp = response.mutable_subscription_response();
+        sub_resp->set_track_sid("TR_bob_screen");
+        sub_resp->set_err(livekit::SE_CODEC_UNSUPPORTED);
+        socket->receive(response);
+
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", true) == 2; }));
+        EXPECT_EQ(sub_count("TR_bob_screen", false), 0);
+        EXPECT_EQ(sub_count("TR_bob_audio", false), 0);
+        EXPECT_EQ(subscription_failures.load(), 0);
+        client.disconnect();
     }
 
 } // namespace

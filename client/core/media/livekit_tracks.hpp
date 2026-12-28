@@ -209,14 +209,16 @@ namespace driscord::media { namespace detail {
     public:
         using Clock = utils::MetricsClock;
         explicit ScreenCodecSwitch(Clock::time_point now);
+        [[nodiscard]] static ScreenCodecSwitch inherited_h264(Clock::time_point now);
         [[nodiscard]] bool removing() const;
         [[nodiscard]] bool use_h264() const;
         [[nodiscard]] bool settled() const;
+        [[nodiscard]] bool frame_after_start(Clock::time_point at) const;
         void receiver_removed();
         bool answered(Clock::time_point now);
-        bool reject_h264(Clock::time_point now);
+        bool reject_h264(Clock::time_point now, bool has_receiver = true);
         void resumed(Clock::time_point now);
-        bool update(Clock::time_point now, bool visible, bool decoded);
+        bool update(Clock::time_point now, bool visible, bool confirmed_h264, bool has_receiver = true);
 
     private:
         enum class Phase
@@ -226,10 +228,27 @@ namespace driscord::media { namespace detail {
             Starting,
             Settled
         };
+        ScreenCodecSwitch(Phase phase, VideoCodec target, Clock::time_point now);
         Phase phase_ = Phase::Removing;
         VideoCodec target_ = VideoCodec::H264;
+        Clock::time_point started_at_{};
         Clock::time_point deadline_;
     };
+
+    struct ReceiveCodecPolicy {
+        std::optional<VideoCodec> preferred_receive_codec;
+        bool prefer_h264_for_av1 = false;
+        bool can_hybrid_tile = false;
+        bool avoid_hybrid_tile = false;
+    };
+
+    [[nodiscard]] bool same_mime_type(std::string_view a, std::string_view b);
+    [[nodiscard]] bool screen_advertises_codec(const LiveKitTrack* track, std::string_view mime);
+    [[nodiscard]] std::vector<webrtc::RtpCodecCapability>
+    select_receive_video_codecs(const std::vector<webrtc::RtpCodecCapability>& capabilities,
+                                const LiveKitTrack* track,
+                                const ScreenCodecSwitch* fallback,
+                                const ReceiveCodecPolicy& policy);
 
     class LiveKitTracks final {
     public:

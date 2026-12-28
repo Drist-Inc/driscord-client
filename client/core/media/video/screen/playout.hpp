@@ -34,13 +34,15 @@ namespace driscord::media {
             struct Baseline {
                 Clock::time_point at;
                 std::string id;
+                std::string codec;
                 uint64_t received;
                 uint32_t dropped;
                 uint32_t freezes;
                 std::optional<int64_t> lost;
                 std::optional<uint32_t> nacks;
                 std::optional<double> decode_seconds;
-                std::optional<double> buffer_seconds;
+                std::optional<double> jitter_delay_seconds;
+                std::optional<double> jitter_target_seconds;
                 uint64_t emitted = 0;
                 bool overloaded = false;
             };

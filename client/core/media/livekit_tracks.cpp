@@ -1,8 +1,10 @@
 #include "media/livekit_tracks.hpp"
+#include "media/peer_connection.hpp"
 
 #include "api/rtp_receiver_interface.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -599,11 +601,24 @@ namespace driscord::media::detail {
     const livekit::SessionDescription& SubscriberNegotiation::last_answer() const { return last_answer_; }
 
     ScreenCodecSwitch::ScreenCodecSwitch(Clock::time_point now)
-        : deadline_(now + livekit_config::kNegotiationTimeout) {}
+        : ScreenCodecSwitch(Phase::Removing, VideoCodec::H264, now) {}
+
+    ScreenCodecSwitch::ScreenCodecSwitch(Phase phase, VideoCodec target, Clock::time_point now)
+        : phase_(phase)
+        , target_(target)
+        , started_at_(now)
+        , deadline_(now + livekit_config::kNegotiationTimeout) {}
+
+    ScreenCodecSwitch ScreenCodecSwitch::inherited_h264(Clock::time_point now) {
+        return ScreenCodecSwitch(Phase::Starting, VideoCodec::H264, now);
+    }
 
     bool ScreenCodecSwitch::removing() const { return phase_ == Phase::Removing || phase_ == Phase::Removed; }
     bool ScreenCodecSwitch::use_h264() const { return !removing() && target_ == VideoCodec::H264; }
     bool ScreenCodecSwitch::settled() const { return phase_ == Phase::Settled; }
+    bool ScreenCodecSwitch::frame_after_start(Clock::time_point at) const {
+        return phase_ == Phase::Starting && at >= started_at_;
+    }
 
     void ScreenCodecSwitch::receiver_removed() {
         if (phase_ == Phase::Removing)
@@ -613,16 +628,21 @@ namespace driscord::media::detail {
     bool ScreenCodecSwitch::answered(Clock::time_point now) {
         if (phase_ != Phase::Removed)
             return false;
-        phase_ = target_ == VideoCodec::H264 ? Phase::Starting : Phase::Settled;
+        if (target_ == VideoCodec::H264) {
+            phase_ = Phase::Starting;
+            started_at_ = now;
+        } else {
+            phase_ = Phase::Settled;
+        }
         deadline_ = now + livekit_config::kNegotiationTimeout;
         return true;
     }
 
-    bool ScreenCodecSwitch::reject_h264(Clock::time_point now) {
+    bool ScreenCodecSwitch::reject_h264(Clock::time_point now, bool has_receiver) {
         if (!use_h264())
             return false;
         target_ = VideoCodec::HybridTile;
-        phase_ = Phase::Removing;
+        phase_ = has_receiver ? Phase::Removing : Phase::Settled;
         deadline_ = now + livekit_config::kNegotiationTimeout;
         return true;
     }
@@ -635,23 +655,66 @@ namespace driscord::media::detail {
         deadline_ = now + livekit_config::kNegotiationTimeout;
     }
 
-    bool ScreenCodecSwitch::update(Clock::time_point now, bool visible, bool decoded) {
+    bool ScreenCodecSwitch::update(Clock::time_point now, bool visible, bool confirmed_h264, bool has_receiver) {
         if (settled())
             return false;
         if (phase_ == Phase::Starting) {
-            if (decoded) {
+            if (confirmed_h264) {
                 phase_ = Phase::Settled;
                 return false;
             }
             if (!visible)
                 deadline_ = now + livekit_config::kNegotiationTimeout;
-            return now >= deadline_ && reject_h264(now);
+            return now >= deadline_ && reject_h264(now, has_receiver);
         }
         if (now < deadline_)
             return false;
         // A missing removal notification must never leave the screen unsubscribed.
         resumed(now);
         return true;
+    }
+
+    bool same_mime_type(std::string_view a, std::string_view b) {
+        return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
+            return std::tolower(x) == std::tolower(y);
+        });
+    }
+
+    bool screen_advertises_codec(const LiveKitTrack* track, std::string_view mime) {
+        return track && track->info.source() == livekit::SCREEN_SHARE &&
+               std::ranges::any_of(track->info.codecs(),
+                                   [&](const auto& codec) { return same_mime_type(codec.mime_type(), mime); });
+    }
+
+    std::vector<webrtc::RtpCodecCapability>
+    select_receive_video_codecs(const std::vector<webrtc::RtpCodecCapability>& capabilities,
+                                const LiveKitTrack* track,
+                                const ScreenCodecSwitch* fallback,
+                                const ReceiveCodecPolicy& policy) {
+        const bool force_h264 = policy.preferred_receive_codec && *policy.preferred_receive_codec == VideoCodec::H264;
+        const bool advertises_h264 = screen_advertises_codec(track, "video/H264");
+        const bool advertises_hybrid = screen_advertises_codec(track, "video/HYBRIDTILE1");
+        const bool advertises_av1 = screen_advertises_codec(track, "video/AV1");
+        const bool fallback_h264 = fallback && fallback->use_h264();
+        const bool inherited_h264 =
+            !fallback && !policy.preferred_receive_codec && policy.avoid_hybrid_tile && advertises_hybrid;
+        const bool want_h264 = force_h264 || (!policy.preferred_receive_codec && (fallback_h264 || inherited_h264)) ||
+                               (!policy.preferred_receive_codec && policy.prefer_h264_for_av1 && advertises_av1);
+
+        if (want_h264 && advertises_h264) {
+            auto filtered = capabilities;
+            std::erase_if(filtered, [](const auto& codec) {
+                return codec.name != "H264" && codec.name != "rtx" && codec.name != "red" && codec.name != "ulpfec" &&
+                       codec.name != "flexfec-03";
+            });
+            filtered = order_video_codecs(std::move(filtered), std::array<std::string_view, 1>{"H264"});
+            if (std::ranges::any_of(filtered, [](const auto& codec) { return codec.name == "H264"; }))
+                return filtered;
+        }
+        if (!force_h264 && policy.can_hybrid_tile && advertises_hybrid) {
+            return order_video_codecs(capabilities, std::array<std::string_view, 2>{"HYBRIDTILE1", "H264"});
+        }
+        return order_video_codecs(capabilities, {});
     }
 
     bool LiveKitTracks::update(const livekit::ParticipantInfo& participant, std::string_view self_sid) {

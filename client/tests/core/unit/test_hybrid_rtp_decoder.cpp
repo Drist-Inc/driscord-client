@@ -261,6 +261,8 @@ namespace {
         std::optional<int32_t> reported_decode_ms;
         std::optional<uint8_t> reported_qp;
         std::optional<webrtc::ColorSpace> reported_color_space;
+        bool check_input_padding = false;
+        bool input_padding_zeroed = false;
 
         bool Configure(const Settings& settings) override { return settings.codec_type() == webrtc::kVideoCodecH264; }
         int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* sink) override {
@@ -269,6 +271,15 @@ namespace {
         }
         int32_t Decode(const webrtc::EncodedImage& image, int64_t) override {
             ++calls;
+            if (check_input_padding && image.data()) {
+                input_padding_zeroed = true;
+                for (size_t i = 0; i < 64u; ++i) {
+                    if (image.data()[image.size() + i] != 0u) {
+                        input_padding_zeroed = false;
+                        break;
+                    }
+                }
+            }
             auto emit_one = [&](uint32_t ts, const webrtc::scoped_refptr<webrtc::VideoFrameBuffer>& buf) {
                 auto builder = webrtc::VideoFrame::Builder().set_video_frame_buffer(buf).set_rtp_timestamp(ts);
                 if (reported_color_space)
@@ -1335,6 +1346,104 @@ namespace {
         ASSERT_EQ(enc_sink.aus.size(), 3u);
         EXPECT_EQ(enc_sink.aus[2][5], 7u);
 
+        EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+    }
+
+    TEST_F(HybridRtpDecoderTest, BaseDecoderReceivesSixtyFourByteZeroPadding) {
+        base->check_input_padding = true;
+        ASSERT_EQ(decode(kReset, 100u), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_TRUE(base->input_padding_zeroed);
+    }
+
+    TEST_F(HybridRtpDecoderTest, FailedBaseDecodeWithUiTilesReturnsErrorWithoutAdvancingChain) {
+        ASSERT_EQ(decode(kReset, 100u), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(frames.size(), 1u);
+
+        // Delta AU carrying both BASE flag and a pure UI_444 TC44 tile payload: base failure must fail Decode()
+        // and must NOT fall through to tc_decode_frame() or advance last_fid.
+        const auto ui_tc = make_single_solid_ui_tc44(16, 16, {0x10u, 0x20u, 0x30u, 0xFFu}, 1u);
+        const auto mixed_delta = make_htc2_au(16, 16, 2u, 1u, 2u, 1u, true, ui_tc, 1u);
+        base->decode_return = WEBRTC_VIDEO_CODEC_ERROR;
+        EXPECT_EQ(decode(mixed_delta, 200u), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_EQ(frames.size(), 1u);
+
+        // Because the failed AU did not advance last_fid, a valid fid=2/ref=1 delta still decodes cleanly.
+        base->decode_return = WEBRTC_VIDEO_CODEC_OK;
+        const auto valid_delta = make_htc2_au(16, 16, 2u, 1u, 2u, 1u, true, {}, 0u);
+        ASSERT_EQ(decode(valid_delta, 300u), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(frames.size(), 2u);
+    }
+
+    TEST(HybridRtpEncoderTest, ReentrantSetRatesInsideOnEncodedImageDoesNotDeadlock) {
+        struct SyncBaseEncoder final : webrtc::VideoEncoder {
+            webrtc::EncodedImageCallback* callback = nullptr;
+            int set_rates_calls = 0;
+
+            int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+            int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
+                callback = cb;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>* types) override {
+                const bool key =
+                    types && std::ranges::find(*types, webrtc::VideoFrameType::kVideoFrameKey) != types->end();
+                const uint8_t payload = key ? 0x65u : 0x41u;
+                webrtc::EncodedImage image;
+                image.SetEncodedData(webrtc::EncodedImageBuffer::Create(&payload, 1));
+                image.SetRtpTimestamp(frame.rtp_timestamp());
+                image._frameType =
+                    key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta;
+                callback->OnEncodedImage(image, nullptr);
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            void SetRates(const RateControlParameters&) override { ++set_rates_calls; }
+            EncoderInfo GetEncoderInfo() const override { return {}; }
+            int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        };
+
+        struct ReentrantSink final : webrtc::EncodedImageCallback {
+            webrtc::VideoEncoder* encoder = nullptr;
+            int emitted = 0;
+
+            Result OnEncodedImage(const webrtc::EncodedImage&, const webrtc::CodecSpecificInfo*) override {
+                ++emitted;
+                webrtc::VideoEncoder::RateControlParameters params;
+                params.bitrate.SetBitrate(0, 0, 8'000'000);
+                params.framerate_fps = 60.0;
+                encoder->SetRates(params);
+                encoder->RegisterEncodeCompleteCallback(this);
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t, int, bool) override { ADD_FAILURE(); }
+        } enc_sink;
+
+        auto inner = std::make_unique<SyncBaseEncoder>();
+        auto* base_enc = inner.get();
+        auto encoder = rdp::createHybridRtpEncoder(std::move(inner));
+        enc_sink.encoder = encoder.get();
+        webrtc::VideoCodec codec{};
+        codec.width = 128;
+        codec.height = 128;
+        codec.maxFramerate = 60;
+        codec.startBitrate = 8000;
+        ASSERT_EQ(encoder->InitEncode(&codec, {webrtc::VideoEncoder::Capabilities(false), 1, 1200}),
+                  WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(&enc_sink);
+
+        auto make_solid_frame = [](uint8_t v, uint32_t ts) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>(128u * 128u * 4u, v);
+            return webrtc::VideoFrame::Builder()
+                .set_video_frame_buffer(rdp::makeBgraFrameBuffer(std::move(pixels), 128u, 128u, 128u * 4u))
+                .set_rtp_timestamp(ts)
+                .build();
+        };
+
+        // Frame 1 (RESET via SyncBaseEncoder -> OnEncodedImage -> reentrant SetRates).
+        ASSERT_EQ(encoder->Encode(make_solid_frame(0x10u, 1000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        // Frame 2 (UI_ONLY immediate emit inside Encode -> reentrant SetRates).
+        ASSERT_EQ(encoder->Encode(make_solid_frame(0x20u, 2000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(enc_sink.emitted, 2);
+        EXPECT_EQ(base_enc->set_rates_calls, 2);
         EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
     }
 } // namespace
