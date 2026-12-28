@@ -58,6 +58,31 @@ namespace rdp {
             return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
         }
 
+        const libyuv::YuvConstants* yuvConstantsForColorSpace(const std::optional<ColorSpace>& space) {
+            const bool full = space && space->range() == ColorSpace::RangeID::kFull;
+            const auto matrix = space ? space->matrix() : ColorSpace::MatrixID::kBT709;
+            switch (matrix) {
+                case ColorSpace::MatrixID::kSMPTE170M:
+                case ColorSpace::MatrixID::kBT470BG:
+                case ColorSpace::MatrixID::kSMPTE240M:
+                    return full ? &libyuv::kYuvJPEGConstants : &libyuv::kYuvI601Constants;
+                case ColorSpace::MatrixID::kBT2020_NCL:
+                case ColorSpace::MatrixID::kBT2020_CL:
+                    return full ? &libyuv::kYuvV2020Constants : &libyuv::kYuv2020Constants;
+                case ColorSpace::MatrixID::kRGB:
+                case ColorSpace::MatrixID::kBT709:
+                case ColorSpace::MatrixID::kFCC:
+                case ColorSpace::MatrixID::kYCOCG:
+                case ColorSpace::MatrixID::kSMPTE2085:
+                case ColorSpace::MatrixID::kCDNCLS:
+                case ColorSpace::MatrixID::kCDCLS:
+                case ColorSpace::MatrixID::kBT2100_ICTCP:
+                case ColorSpace::MatrixID::kUnspecified:
+                    return full ? &libyuv::kYuvF709Constants : &libyuv::kYuvH709Constants;
+            }
+            return full ? &libyuv::kYuvF709Constants : &libyuv::kYuvH709Constants;
+        }
+
         class BgraBuffer : public VideoFrameBuffer {
         public:
             std::shared_ptr<const std::vector<uint8_t>> pixels;
@@ -277,6 +302,7 @@ namespace rdp {
                     force_reset_next = true;
                     base_needs_idr = true;
                     sink->OnFrameDropped(rtp_ts, 0, true);
+                    flushPendingFramesLocked();
                     return;
                 }
 
@@ -333,6 +359,7 @@ namespace rdp {
                 if (res.error != Result::OK) {
                     force_reset_next = true;
                     base_needs_idr = true;
+                    flushPendingFramesLocked();
                 }
             }
 
@@ -413,7 +440,8 @@ namespace rdp {
                             base_needs_idr = true;
                             if (sink)
                                 sink->OnFrameDropped(pf.rtp_timestamp, 0, true);
-                            continue;
+                            flushPendingFramesLocked();
+                            break;
                         }
                         if (!pf.is_reset) {
                             ema_base_bytes =
@@ -1095,6 +1123,7 @@ namespace rdp {
                     decoded_base_color_space = frame.color_space();
                     return;
                 }
+                const libyuv::YuvConstants* yuv_constants = yuvConstantsForColorSpace(frame.color_space());
                 auto convert_nv12 =
                     [&](const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int w, int h) {
                         if (w <= 0 || h <= 0)
@@ -1106,7 +1135,7 @@ namespace rdp {
                                                      uv_stride,
                                                      decoded_base_bgra.data(),
                                                      w * 4,
-                                                     &libyuv::kYuvH709Constants,
+                                                     yuv_constants,
                                                      w,
                                                      h) != 0)
                             return;
@@ -1149,7 +1178,7 @@ namespace rdp {
                                              i420->StrideV(),
                                              decoded_base_bgra.data(),
                                              w * 4,
-                                             &libyuv::kYuvH709Constants,
+                                             yuv_constants,
                                              w,
                                              h) != 0)
                     return;
