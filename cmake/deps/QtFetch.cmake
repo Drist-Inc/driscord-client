@@ -23,6 +23,8 @@ set(_DRISCORD_QT_REQUIRED_MODULES
     "Multimedia"
     "MultimediaPrivate"
     "WebSockets"
+)
+set(_DRISCORD_QT_LINUX_REQUIRED_MODULES
     "Test"
     "QuickTest"
 )
@@ -125,7 +127,11 @@ function(driscord_verify_qt_kit kit_dir target pin_json out_ok_var out_err_var)
         return()
     endif()
 
-    foreach(_module IN LISTS _DRISCORD_QT_REQUIRED_MODULES)
+    set(_required_modules ${_DRISCORD_QT_REQUIRED_MODULES})
+    if(target STREQUAL "linux")
+        list(APPEND _required_modules ${_DRISCORD_QT_LINUX_REQUIRED_MODULES})
+    endif()
+    foreach(_module IN LISTS _required_modules)
         set(_mod_cfg "${kit_dir}/lib/cmake/Qt6${_module}/Qt6${_module}Config.cmake")
         if(NOT EXISTS "${_mod_cfg}")
             set(${out_ok_var} FALSE PARENT_SCOPE)

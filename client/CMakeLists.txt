@@ -1182,18 +1182,15 @@ if(WIN32 AND DRISCORD_ENABLE_PACKAGING)
         QtQml
         QtQml/Base
         QtQml/Models
-        QtQml/WorkerScript
         QtQuick
         QtQuick/Controls
         QtQuick/Controls/Basic
         QtQuick/Controls/Basic/impl
-        QtQuick/Controls/Windows
         QtQuick/Controls/impl
         QtQuick/Dialogs
         QtQuick/Dialogs/quickimpl
         QtQuick/Effects
         QtQuick/Layouts
-        QtQuick/NativeStyle
         QtQuick/Shapes
         QtQuick/Templates
         QtQuick/Window)
@@ -1424,7 +1421,6 @@ if(APPLE AND DRISCORD_ENABLE_PACKAGING)
         QtQml
         QtQml/Base
         QtQml/Models
-        QtQml/WorkerScript
         QtQuick
         QtQuick/Controls
         QtQuick/Controls/Basic
