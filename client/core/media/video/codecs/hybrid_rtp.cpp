@@ -385,10 +385,17 @@ namespace rdp {
                         head.base_ready = false;
                         head.include_tiles = false;
                         head.deferred_submit_pending = true;
-                        if (rc == TC_OK && tc_written > 0) {
-                            head.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
-                            head.pre_encoded_records =
+                        if (rc == TC_OK && !fstats.bypass_video && tc_written > 0) {
+                            const uint32_t recs =
                                 fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                            if (recs > 0) {
+                                head.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
+                                head.pre_encoded_records = recs;
+                            } else if (tc_enc) {
+                                tc_encoder_reset(tc_enc);
+                            }
+                        } else if (rc != TC_OK && tc_enc) {
+                            tc_encoder_reset(tc_enc);
                         }
                         deferred_needed = true;
                         deferred_cv.notify_one();
@@ -459,19 +466,29 @@ namespace rdp {
                                 tc_encoder_reset(tc_enc);
                             size_t tc_written = 0;
                             tc_frame_stats_t fstats{};
-                            if (tc_encode_frame(tc_enc,
-                                                pf.bgra_pixels->data(),
-                                                pf.bgra_stride,
-                                                tc_scratch.data(),
-                                                std::min<size_t>(tc_scratch.size(), enc_budget),
-                                                &tc_written,
-                                                &fstats,
-                                                nullptr) == TC_OK &&
-                                tc_written <= hard_rem) {
-                                tile_ptr = tc_scratch.data();
-                                tile_bytes = static_cast<uint32_t>(tc_written);
-                                record_count = fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                            const int rc = tc_encode_frame(tc_enc,
+                                                           pf.bgra_pixels->data(),
+                                                           pf.bgra_stride,
+                                                           tc_scratch.data(),
+                                                           std::min<size_t>(tc_scratch.size(), enc_budget),
+                                                           &tc_written,
+                                                           &fstats,
+                                                           nullptr);
+                            if (rc == TC_OK && tc_written <= hard_rem) {
+                                const uint32_t recs =
+                                    fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                                if (!fstats.bypass_video && (!pf.needs_base || recs > 0)) {
+                                    tile_ptr = tc_scratch.data();
+                                    tile_bytes = static_cast<uint32_t>(tc_written);
+                                    record_count = recs;
+                                } else if (!fstats.bypass_video && tc_enc) {
+                                    tc_encoder_reset(tc_enc);
+                                }
+                            } else if (tc_enc) {
+                                tc_encoder_reset(tc_enc);
                             }
+                        } else if (tc_enc) {
+                            tc_encoder_reset(tc_enc);
                         }
                     }
 
@@ -852,10 +869,17 @@ namespace rdp {
                         pf.base_ready = false;
                         pf.include_tiles = false;
                         pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
-                        if (rc == TC_OK) {
-                            pf.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
-                            pf.pre_encoded_records =
+                        if (rc == TC_OK && !fstats.bypass_video && tc_written > 0) {
+                            const uint32_t recs =
                                 fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                            if (recs > 0) {
+                                pf.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
+                                pf.pre_encoded_records = recs;
+                            } else if (tc_enc) {
+                                tc_encoder_reset(tc_enc);
+                            }
+                        } else if (rc != TC_OK && tc_enc) {
+                            tc_encoder_reset(tc_enc);
                         }
                         pending_frames.push_back(std::move(pf));
                         need_base_encode = true;
@@ -925,6 +949,8 @@ namespace rdp {
             uint32_t cur_epoch = 0;
             uint32_t last_fid = 0;
             bool base_configured = false;
+            bool tc_reset_pending = false;
+            bool capture_base_zerocopy = false;
 
             struct BgraBufferPool : std::enable_shared_from_this<BgraBufferPool> {
                 static constexpr size_t kMaxPooled = 4;
@@ -971,15 +997,59 @@ namespace rdp {
             std::shared_ptr<BgraBufferPool> bgra_pool = std::make_shared<BgraBufferPool>();
             std::vector<uint8_t> decoded_base_bgra;
             uint32_t decoded_base_w = 0, decoded_base_h = 0;
+            scoped_refptr<VideoFrameBuffer> decoded_base_buffer;
+            std::optional<ColorSpace> decoded_base_color_space;
+            std::optional<int32_t> decoded_base_decode_ms;
+            std::optional<uint8_t> decoded_base_qp;
+
+            void clearDecodedBase() {
+                decoded_base_w = decoded_base_h = 0;
+                decoded_base_buffer = nullptr;
+                decoded_base_color_space.reset();
+                decoded_base_decode_ms.reset();
+                decoded_base_qp.reset();
+            }
+
+            int32_t decodeBaseFrame(const EncodedImage& image,
+                                    const uint8_t* base_ptr,
+                                    uint32_t base_bytes,
+                                    uint32_t w,
+                                    uint32_t h,
+                                    bool base_key,
+                                    int64_t render_time_ms) {
+                EncodedImage base_img;
+                std::vector<uint8_t> base_copy(base_ptr, base_ptr + base_bytes);
+                base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(base_copy)));
+                base_img.SetRtpTimestamp(image.RtpTimestamp());
+                base_img.ntp_time_ms_ = image.ntp_time_ms_;
+                if (const auto* cs = image.ColorSpace())
+                    base_img.SetColorSpace(*cs);
+                base_img._encodedWidth = w;
+                base_img._encodedHeight = h;
+                base_img._frameType = base_key ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
+                return base_dec->Decode(base_img, render_time_ms);
+            }
 
             int32_t Decoded(VideoFrame& frame) override {
                 Decoded(frame, std::nullopt, std::nullopt);
                 return 0;
             }
-            void Decoded(VideoFrame& frame, std::optional<int32_t>, std::optional<uint8_t>) override {
+            void Decoded(VideoFrame& frame, std::optional<int32_t> decode_time_ms, std::optional<uint8_t> qp) override {
+                clearDecodedBase();
                 auto buf = frame.video_frame_buffer();
                 if (!buf)
                     return;
+                decoded_base_decode_ms = decode_time_ms;
+                decoded_base_qp = qp;
+                if (capture_base_zerocopy) {
+                    if (buf->width() <= 0 || buf->height() <= 0)
+                        return;
+                    decoded_base_w = static_cast<uint32_t>(buf->width());
+                    decoded_base_h = static_cast<uint32_t>(buf->height());
+                    decoded_base_buffer = std::move(buf);
+                    decoded_base_color_space = frame.color_space();
+                    return;
+                }
                 auto convert_nv12 =
                     [&](const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int w, int h) {
                         if (w <= 0 || h <= 0)
@@ -1058,7 +1128,7 @@ namespace rdp {
             explicit HybridRtpDecoder(std::unique_ptr<VideoDecoder> h264)
                 : base_dec(std::move(h264)) {}
 
-            ~HybridRtpDecoder() override { tc_decoder_destroy(tc_dec); }
+            ~HybridRtpDecoder() override { Release(); }
 
             bool Configure(const Settings& settings) override {
                 if (!base_dec)
@@ -1069,8 +1139,10 @@ namespace rdp {
                 if (!base_configured)
                     return false;
                 base_dec->RegisterDecodeCompleteCallback(this);
+                clearDecodedBase();
                 cur_epoch = 0;
                 last_fid = 0;
+                tc_reset_pending = true;
                 return true;
             }
 
@@ -1088,7 +1160,9 @@ namespace rdp {
                 tc_decoder_destroy(tc_dec);
                 tc_dec = nullptr;
                 cur_w = cur_h = 0;
-                decoded_base_w = decoded_base_h = 0;
+                tc_reset_pending = false;
+                capture_base_zerocopy = false;
+                clearDecodedBase();
                 std::vector<uint8_t>().swap(decoded_base_bgra);
                 bgra_pool->clear();
                 return WEBRTC_VIDEO_CODEC_OK;
@@ -1159,48 +1233,102 @@ namespace rdp {
                     return WEBRTC_VIDEO_CODEC_ERROR;
                 }
 
+                // Pure video/bypass AU (tile_bytes == 0): zero-copy fast path.
+                if (tile_bytes == 0) {
+                    if (!has_base_flag || !base_dec || !base_configured)
+                        return WEBRTC_VIDEO_CODEC_ERROR;
+
+                    struct BaseCleanup {
+                        HybridRtpDecoder& self;
+                        ~BaseCleanup() {
+                            self.capture_base_zerocopy = false;
+                            self.clearDecodedBase();
+                        }
+                    } cleanup{*this};
+
+                    clearDecodedBase();
+                    capture_base_zerocopy = true;
+                    const int32_t base_rc = decodeBaseFrame(image,
+                                                            p + kHtcHeaderSize,
+                                                            base_bytes,
+                                                            w,
+                                                            h,
+                                                            (flags & kHtcFlagBaseKey) != 0,
+                                                            render_time_ms);
+                    auto base_buf = std::move(decoded_base_buffer);
+                    const auto base_color = decoded_base_color_space;
+                    const auto base_decode_ms = decoded_base_decode_ms;
+                    const auto base_qp = decoded_base_qp;
+                    const uint32_t base_w = decoded_base_w;
+                    const uint32_t base_h = decoded_base_h;
+
+                    if (base_rc != WEBRTC_VIDEO_CODEC_OK || !base_buf || base_w != w || base_h != h)
+                        return WEBRTC_VIDEO_CODEC_ERROR;
+
+                    // Tile state is now behind the displayed video frame; reset lazily on next tile_bytes > 0.
+                    tc_reset_pending = true;
+                    cur_epoch = ep;
+                    last_fid = fid;
+
+                    auto builder = VideoFrame::Builder()
+                                       .set_video_frame_buffer(std::move(base_buf))
+                                       .set_rtp_timestamp(image.RtpTimestamp())
+                                       .set_ntp_time_ms(image.ntp_time_ms_);
+                    if (base_color)
+                        builder.set_color_space(*base_color);
+                    auto frame = builder.build();
+                    sink->Decoded(frame, base_decode_ms, base_qp);
+                    return WEBRTC_VIDEO_CODEC_OK;
+                }
+
+                const bool created_tc = (!tc_dec || cur_w != w || cur_h != h);
                 if (!ensureTileDecoder(w, h))
                     return WEBRTC_VIDEO_CODEC_MEMORY;
-                if (is_reset)
+                if (created_tc) {
+                    tc_reset_pending = false;
+                } else if (is_reset || tc_reset_pending) {
                     tc_decoder_reset(tc_dec);
+                    tc_reset_pending = false;
+                }
 
                 bool have_base = false;
                 if (has_base_flag && base_dec && base_configured) {
-                    decoded_base_w = decoded_base_h = 0;
-                    EncodedImage base_img;
-                    std::vector<uint8_t> base_copy(p + kHtcHeaderSize, p + kHtcHeaderSize + base_bytes);
-                    base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(base_copy)));
-                    base_img.SetRtpTimestamp(image.RtpTimestamp());
-                    base_img._encodedWidth = w;
-                    base_img._encodedHeight = h;
-                    base_img._frameType =
-                        (flags & kHtcFlagBaseKey) ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
-                    if (base_dec->Decode(base_img, render_time_ms) == WEBRTC_VIDEO_CODEC_OK && decoded_base_w == w &&
-                        decoded_base_h == h) {
+                    struct BaseCleanup {
+                        HybridRtpDecoder& self;
+                        ~BaseCleanup() {
+                            self.capture_base_zerocopy = false;
+                            self.clearDecodedBase();
+                        }
+                    } cleanup{*this};
+
+                    clearDecodedBase();
+                    capture_base_zerocopy = false;
+                    if (decodeBaseFrame(image,
+                                        p + kHtcHeaderSize,
+                                        base_bytes,
+                                        w,
+                                        h,
+                                        (flags & kHtcFlagBaseKey) != 0,
+                                        render_time_ms) == WEBRTC_VIDEO_CODEC_OK &&
+                        decoded_base_w == w && decoded_base_h == h) {
                         have_base = true;
                     }
                 }
 
                 auto out_pixels = bgra_pool->acquire(static_cast<size_t>(w) * h * 4u);
-                if (tile_bytes > 0) {
-                    const uint8_t* tc_ptr = p + kHtcHeaderSize + base_bytes;
-                    const int rc =
-                        have_base ? tc_composite_over_base(tc_dec,
-                                                           tc_ptr,
-                                                           tile_bytes,
-                                                           decoded_base_bgra.data(),
-                                                           w * 4u,
-                                                           out_pixels->data(),
-                                                           w * 4u,
-                                                           nullptr)
-                                  : tc_decode_frame(tc_dec, tc_ptr, tile_bytes, out_pixels->data(), w * 4u, nullptr);
-                    if (rc != TC_OK)
-                        return WEBRTC_VIDEO_CODEC_ERROR; /* Triggers PLI */
-                } else if (have_base) {
-                    std::memcpy(out_pixels->data(), decoded_base_bgra.data(), out_pixels->size());
-                } else {
-                    return WEBRTC_VIDEO_CODEC_ERROR;
-                }
+                const uint8_t* tc_ptr = p + kHtcHeaderSize + base_bytes;
+                const int rc = have_base
+                                   ? tc_composite_over_base(tc_dec,
+                                                            tc_ptr,
+                                                            tile_bytes,
+                                                            decoded_base_bgra.data(),
+                                                            w * 4u,
+                                                            out_pixels->data(),
+                                                            w * 4u,
+                                                            nullptr)
+                                   : tc_decode_frame(tc_dec, tc_ptr, tile_bytes, out_pixels->data(), w * 4u, nullptr);
+                if (rc != TC_OK)
+                    return WEBRTC_VIDEO_CODEC_ERROR; /* Triggers PLI */
 
                 cur_epoch = ep;
                 last_fid = fid;
@@ -1214,7 +1342,9 @@ namespace rdp {
                 return WEBRTC_VIDEO_CODEC_OK;
             }
 
-            DecoderInfo GetDecoderInfo() const override { return {"HybridTile444", false}; }
+            DecoderInfo GetDecoderInfo() const override {
+                return {"HybridTile444", base_dec ? base_dec->GetDecoderInfo().is_hardware_accelerated : false};
+            }
             const char* ImplementationName() const override { return "HybridTile444"; }
         };
 
