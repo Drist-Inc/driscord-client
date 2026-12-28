@@ -22,6 +22,106 @@ namespace {
         return stream;
     }
 
+    struct DecodeLoad {
+        InboundRtpStream stream = screen();
+        ScreenPlayout playout;
+        ScreenPlayout::Clock::time_point now{};
+        uint32_t timestamp = 0;
+
+        DecodeLoad() {
+            std::get<InboundVideo>(stream.media).total_decode_time_seconds = 0.0;
+            stream.jitter_buffer_delay_available = true;
+            stream.jitter_buffer_target_delay_available = true;
+            stream.jitter_buffer_emitted_count_available = true;
+            (void) playout.update(&stream, 0.010, now);
+            playout.observe(timestamp, now);
+        }
+
+        bool sample(double busy = 1.92,
+                    double excess = 0.6,
+                    int source_fps = 60,
+                    uint64_t packets_delta = 2000,
+                    uint64_t emitted_delta = 64,
+                    bool observe_frames = true) {
+            if (observe_frames && emitted_delta > 0) {
+                for (uint64_t i = 1; i <= emitted_delta; ++i) {
+                    timestamp += kVideoRtpClockHz / source_fps;
+                    playout.observe(timestamp, now + std::chrono::microseconds(2'000'000 * i / emitted_delta));
+                }
+            }
+            now += 2s;
+            stream.packets_received += packets_delta;
+            stream.jitter_buffer_emitted_count += emitted_delta;
+            stream.jitter_buffer_delay_seconds += double(emitted_delta) * (0.020 + excess);
+            stream.jitter_buffer_target_delay_seconds += double(emitted_delta) * 0.020;
+            auto& video = std::get<InboundVideo>(stream.media);
+            video.frames_decoded += static_cast<uint32_t>(emitted_delta);
+            if (auto& decode = video.total_decode_time_seconds)
+                *decode += busy;
+            (void) playout.update(&stream, 0.010, now);
+            return playout.decode_overloaded();
+        }
+    };
+
+    TEST(ScreenPlayout, SustainedDecodeBacklogRequiresConsecutiveSamples) {
+        DecodeLoad load;
+        EXPECT_FALSE(load.sample());
+        EXPECT_FALSE(load.sample(0.2, 0.0));
+        EXPECT_FALSE(load.sample());
+        EXPECT_TRUE(load.sample());
+        EXPECT_FALSE(load.sample(1.92, 0.01));
+        EXPECT_FALSE(load.sample());
+        load.stream.id = "replacement";
+        EXPECT_FALSE(load.sample());
+        EXPECT_FALSE(load.sample());
+        EXPECT_TRUE(load.sample());
+        (void) load.playout.update(nullptr, std::nullopt, load.now + 1s);
+        EXPECT_FALSE(load.playout.decode_overloaded());
+        EXPECT_FALSE(load.sample());
+    }
+
+    TEST(ScreenPlayout, SlowNetworkOrBusyDecoderKeepingPaceDoNotTriggerFallback) {
+        DecodeLoad network;
+        DecodeLoad realtime;
+        DecodeLoad missing;
+        missing.stream.jitter_buffer_target_delay_available = false;
+        DecodeLoad reset;
+        for (int i = 0; i < 3; ++i) {
+            network.stream.packets_lost += 80;
+            EXPECT_FALSE(network.sample(0.25, 1.0));
+            EXPECT_FALSE(realtime.sample(1.92, 0.5, 32));
+            EXPECT_FALSE(missing.sample());
+            reset.stream.jitter_buffer_emitted_count = 0;
+            EXPECT_FALSE(reset.sample());
+        }
+    }
+
+    TEST(ScreenPlayout, BacklogDrainDuringZeroPacketStallStillTriggersDecodeOverload) {
+        // Real 2K@120fps slow-mo backlog drain: packets_received stalls while the decoder
+        // keeps churning through queued frames at ~36 fps with multi-second buffer delay.
+        DecodeLoad stall;
+        EXPECT_FALSE(stall.sample(1.90, 12.0, 120, 2000, 72));
+        EXPECT_TRUE(stall.sample(1.90, 15.0, 120, 0, 72));
+        EXPECT_TRUE(stall.sample(1.90, 18.0, 120, 0, 72, false));
+
+        // Two consecutive zero-packet draining intervals alone must also trigger overload.
+        DecodeLoad pure_drain;
+        EXPECT_FALSE(pure_drain.sample(1.90, 0.25, 60, 0, 64));
+        EXPECT_TRUE(pure_drain.sample(1.90, 0.25, 60, 0, 64));
+
+        // Genuine idle poll (no new packets and no emitted frames) resets the streak.
+        EXPECT_FALSE(pure_drain.sample(0.0, 0.0, 60, 0, 0, false));
+        // The first active poll after an idle gap spans 4s (2s idle + 2s active), re-anchoring baseline.
+        EXPECT_FALSE(pure_drain.sample(1.90, 15.0, 120, 0, 72));
+        EXPECT_FALSE(pure_drain.sample(1.90, 15.0, 120, 0, 72));
+        EXPECT_TRUE(pure_drain.sample(1.90, 15.0, 120, 2000, 72));
+
+        // Zero-packet drain with a fast/idle decoder does not trigger overload.
+        DecodeLoad network_drain;
+        EXPECT_FALSE(network_drain.sample(1.90, 15.0, 120, 2000, 72));
+        EXPECT_FALSE(network_drain.sample(0.25, 15.0, 120, 0, 72));
+    }
+
     struct ScreenRepair {
         InboundRtpStream stream = screen(120);
         ScreenPlayout playout;

@@ -455,6 +455,8 @@ namespace driscord::media {
         struct Remote {
             webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver;
             std::optional<LiveKitTrack> track;
+            // Local detach can precede WebRTC's removal notification.
+            std::string screen_sid;
             std::unique_ptr<detail::RemoteVideoSink> video;
             std::shared_ptr<detail::RemoteAudioSink> audio;
             std::shared_ptr<ObservedFrame> frame;
@@ -564,6 +566,8 @@ namespace driscord::media {
         void update_participants(const google::protobuf::RepeatedPtrField<livekit::ParticipantInfo>& participants,
                                  google::protobuf::RepeatedPtrField<livekit::ParticipantInfo>* accepted);
         void reconcile_subscriptions();
+        void retry_screen_with_h264(std::string sid);
+        void set_avoid_hybrid_tile(bool avoid);
         void watch(std::string identity, bool enabled);
         void watch_video(std::string identity, bool enabled);
         void set_camera_disabled(std::string identity, bool disabled);
@@ -629,6 +633,8 @@ namespace driscord::media {
         Publications publications;
 
         detail::LiveKitTracks tracks;
+        std::map<std::string, detail::ScreenCodecSwitch> screen_fallbacks;
+        bool avoid_hybrid_tile = false;
         std::set<std::string> subscriptions;
         std::string announced_watching;
         std::map<std::string, livekit::UpdateTrackSettings> settings;

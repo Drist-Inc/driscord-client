@@ -21,6 +21,7 @@ namespace driscord::media {
             [[nodiscard]] std::chrono::milliseconds
             update(const InboundRtpStream* stream, std::optional<double> rtt_seconds, Clock::time_point now);
             [[nodiscard]] std::chrono::milliseconds delay() const;
+            [[nodiscard]] bool decode_overloaded() const;
 
         private:
             struct Cadence {
@@ -38,6 +39,10 @@ namespace driscord::media {
                 uint32_t freezes;
                 std::optional<int64_t> lost;
                 std::optional<uint32_t> nacks;
+                std::optional<double> decode_seconds;
+                std::optional<double> buffer_seconds;
+                uint64_t emitted = 0;
+                bool overloaded = false;
             };
             std::mutex mutex_;
             std::optional<Clock::time_point> last_frame_;
@@ -45,6 +50,7 @@ namespace driscord::media {
             Cadence cadence_;
 
             std::optional<Baseline> previous_;
+            bool decode_overloaded_ = false;
             Clock::time_point hold_until_{};
             std::chrono::milliseconds delay_{};
         };

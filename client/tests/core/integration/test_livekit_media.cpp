@@ -9,6 +9,7 @@
 #include "livekit_server.hpp"
 #include "media/context.hpp"
 #include "media/livekit_client.hpp"
+#include "media/livekit_client_internal.hpp"
 #include "media/media_config.hpp"
 #include "media/sandboxed_image_decoder.hpp"
 #include "media/video/camera/capture.hpp"
@@ -53,6 +54,14 @@
 #include <set>
 #include <string_view>
 #include <thread>
+
+namespace driscord::media::detail {
+    struct LiveKitClientTestAccess {
+        static void retry_screen_with_h264(LiveKitClient& client, const std::string& sid) {
+            client.impl_->post(&LiveKitClient::Impl::retry_screen_with_h264, sid);
+        }
+    };
+} // namespace driscord::media::detail
 
 namespace {
     using namespace driscord::media;
@@ -3988,6 +3997,81 @@ namespace {
 
         frames.request_stop();
         frames.join();
+        publisher.disconnect();
+        viewer.disconnect();
+        ASSERT_TRUE(test_util::wait_until(
+            [&] { return !publisher_runtime.sessions_open() && !viewer_runtime.sessions_open(); }));
+    }
+
+    TEST(LiveKitIntegration, HybridTileOverloadedViewerSwitchesOnlyScreenVideoToH264) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent, received;
+        WebRtcRuntime publisher_runtime(test_util::livekit_runtime_config());
+        WebRtcRuntime viewer_runtime(test_util::livekit_runtime_config());
+        ScreenCapture capture(publisher_runtime, {}, 20);
+        LiveKitClient publisher(publisher_runtime, std::make_shared<TestSignalingSocket>(), sent.callbacks());
+        std::atomic<int> fallback_notified{0};
+        auto viewer_callbacks = received.callbacks();
+        viewer_callbacks.on_hybrid_tile_fallback = [&] { fallback_notified.fetch_add(1, std::memory_order_relaxed); };
+        LiveKitClient viewer(viewer_runtime, std::make_shared<TestSignalingSocket>(), std::move(viewer_callbacks));
+        publisher.connect(server.url(), server.token("alice"));
+        viewer.connect(server.url(), server.token("bob"));
+        ASSERT_TRUE(test_util::wait_until([&] { return sent.counts().joins && received.counts().joins; }))
+            << sent.errors() << received.errors() << server.log();
+        if (!server_advertises_hybrid_tile(sent))
+            GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+
+        viewer.watch("alice", true);
+        publisher.publish_screen(capture, VideoCodec::HybridTile);
+        publisher.publish_screen_audio();
+        test_util::PacedFeed frames(50ms, [&](size_t i) {
+            const auto frame = test_util::make_bgra_frame(640, 360, 70, i);
+            (void) capture.submit_bgra_frame(frame, 640, 360, 640 * 4, (i + 1) * 50'000);
+        });
+        test_util::PacedFeed tones(10ms, [&](size_t i) {
+            const auto tone = test_util::make_tone_frame(440, i);
+            publisher_runtime.submit_system_audio_10ms(test_util::interleave_stereo(tone, tone));
+        });
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return !sent.sid(livekit::SCREEN_SHARE).empty() && !sent.sid(livekit::SCREEN_SHARE_AUDIO).empty();
+        })) << sent.errors()
+            << server.log();
+        const auto sid = sent.sid(livekit::SCREEN_SHARE);
+        const auto audio_sid = sent.sid(livekit::SCREEN_SHARE_AUDIO);
+        ASSERT_TRUE(test_util::wait_until([&] { return decoded_screen(stats(viewer), sid, "video/HYBRIDTILE1"); }, 30s))
+            << sent.errors() << received.errors() << server.log();
+        ASSERT_TRUE(received.audio.wait_for_frames(20, 10s)) << received.errors() << server.log();
+        EXPECT_EQ(fallback_notified.load(), 0);
+
+        // Inject the overload decision, keeping both WebRTC peers and all signaling real.
+        detail::LiveKitClientTestAccess::retry_screen_with_h264(viewer, sid);
+        ASSERT_TRUE(test_util::wait_until([&] { return decoded_screen(stats(viewer), sid, "video/H264"); }, 30s))
+            << sent.errors() << received.errors() << server.log();
+        EXPECT_TRUE(received.removed(sid));
+        const auto switched_at = received.frame_count(livekit::SCREEN_SHARE);
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return received.frame_count(livekit::SCREEN_SHARE) >= switched_at + 5;
+        })) << received.errors()
+            << server.log();
+        ASSERT_TRUE(test_util::wait_until([&] { return fallback_notified.load() == 1; }, 10s))
+            << received.errors() << server.log();
+        EXPECT_TRUE(received.audio.wait_for_frames(received.audio.total().frames + 20, 10s));
+        EXPECT_FALSE(received.removed(audio_sid));
+        EXPECT_EQ(received.counts().joins, 1U);
+        EXPECT_EQ(received.counts().resumed, 0U);
+        EXPECT_TRUE(received.errors().empty()) << received.errors();
+        EXPECT_TRUE(sent.errors().empty()) << sent.errors();
+
+        frames.stop();
+        tones.stop();
         publisher.disconnect();
         viewer.disconnect();
         ASSERT_TRUE(test_util::wait_until(

@@ -22,6 +22,9 @@ namespace driscord::media {
 
     class ScreenCapture;
     class CameraCapture;
+    namespace detail {
+        struct LiveKitClientTestAccess;
+    }
 
     enum class PublicationProfile
     {
@@ -91,6 +94,7 @@ namespace driscord::media {
                 on_activity_preview_frame;
             std::function<void(const LiveKitTrack&, VideoFrameView)> on_video;
             std::function<void(const LiveKitTrack&, DecodedAudioFrameView)> on_audio;
+            std::function<void()> on_hybrid_tile_fallback;
             uint64_t attempt = 0;
         };
 
@@ -121,6 +125,7 @@ namespace driscord::media {
         virtual void set_voice_mode(handlers::VoiceMode mode) = 0;
         virtual void set_audio_processing(AudioProcessingSettings settings) = 0;
         virtual void set_video_bitrate_mode(VideoBitrateMode mode) = 0;
+        virtual void set_avoid_hybrid_tile(bool) {}
         virtual void set_channel_media(handlers::ChannelMedia media) = 0;
         virtual void watch(std::string identity, bool enabled) = 0;
         virtual void watch_video(std::string, bool) {}
@@ -167,6 +172,7 @@ namespace driscord::media {
         void set_voice_mode(handlers::VoiceMode mode) override;
         void set_audio_processing(AudioProcessingSettings settings) override;
         void set_video_bitrate_mode(VideoBitrateMode mode) override;
+        void set_avoid_hybrid_tile(bool avoid) override;
         void set_channel_media(handlers::ChannelMedia media) override;
         void watch(std::string identity, bool enabled) override;
         void watch_video(std::string identity, bool enabled) override;
@@ -183,6 +189,7 @@ namespace driscord::media {
         void get_stats(std::function<void(Stats)> callback);
 
     private:
+        friend struct detail::LiveKitClientTestAccess;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

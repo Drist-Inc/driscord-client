@@ -53,6 +53,9 @@ namespace driscord::media {
     inline constexpr auto kScreenPlayoutSampleMin = std::chrono::milliseconds(500);
     inline constexpr auto kScreenPlayoutDeadband = std::chrono::milliseconds(3);
     inline constexpr auto kScreenCadenceTolerance = std::chrono::milliseconds(4);
+    inline constexpr double kScreenDecodeBusyFraction = 0.85;
+    inline constexpr auto kScreenDecodeExcessDelay = std::chrono::milliseconds(150);
+    inline constexpr auto kScreenDecodeSevereExcessDelay = std::chrono::milliseconds(500);
     inline constexpr double kScreenLateFrameFraction = 0.05;
     inline constexpr double kScreenModerateLossFraction = 0.001;
     inline constexpr double kScreenUnstableLossFraction = 0.005;

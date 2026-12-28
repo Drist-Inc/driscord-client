@@ -598,6 +598,62 @@ namespace driscord::media::detail {
 
     const livekit::SessionDescription& SubscriberNegotiation::last_answer() const { return last_answer_; }
 
+    ScreenCodecSwitch::ScreenCodecSwitch(Clock::time_point now)
+        : deadline_(now + livekit_config::kNegotiationTimeout) {}
+
+    bool ScreenCodecSwitch::removing() const { return phase_ == Phase::Removing || phase_ == Phase::Removed; }
+    bool ScreenCodecSwitch::use_h264() const { return !removing() && target_ == VideoCodec::H264; }
+    bool ScreenCodecSwitch::settled() const { return phase_ == Phase::Settled; }
+
+    void ScreenCodecSwitch::receiver_removed() {
+        if (phase_ == Phase::Removing)
+            phase_ = Phase::Removed;
+    }
+
+    bool ScreenCodecSwitch::answered(Clock::time_point now) {
+        if (phase_ != Phase::Removed)
+            return false;
+        phase_ = target_ == VideoCodec::H264 ? Phase::Starting : Phase::Settled;
+        deadline_ = now + livekit_config::kNegotiationTimeout;
+        return true;
+    }
+
+    bool ScreenCodecSwitch::reject_h264(Clock::time_point now) {
+        if (!use_h264())
+            return false;
+        target_ = VideoCodec::HybridTile;
+        phase_ = Phase::Removing;
+        deadline_ = now + livekit_config::kNegotiationTimeout;
+        return true;
+    }
+
+    void ScreenCodecSwitch::resumed(Clock::time_point now) {
+        if (removing()) {
+            target_ = VideoCodec::HybridTile;
+            phase_ = Phase::Settled;
+        }
+        deadline_ = now + livekit_config::kNegotiationTimeout;
+    }
+
+    bool ScreenCodecSwitch::update(Clock::time_point now, bool visible, bool decoded) {
+        if (settled())
+            return false;
+        if (phase_ == Phase::Starting) {
+            if (decoded) {
+                phase_ = Phase::Settled;
+                return false;
+            }
+            if (!visible)
+                deadline_ = now + livekit_config::kNegotiationTimeout;
+            return now >= deadline_ && reject_h264(now);
+        }
+        if (now < deadline_)
+            return false;
+        // A missing removal notification must never leave the screen unsubscribed.
+        resumed(now);
+        return true;
+    }
+
     bool LiveKitTracks::update(const livekit::ParticipantInfo& participant, std::string_view self_sid) {
         if (participant.sid().empty() || participant.identity().empty() ||
             is_preview_identity(participant.identity())) {

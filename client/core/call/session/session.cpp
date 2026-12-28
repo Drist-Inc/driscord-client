@@ -143,6 +143,7 @@ namespace driscord::call {
         std::unique_ptr<Client> client;
         std::unique_ptr<Client> previous_client;
         bool retry_standby = false;
+        bool avoid_hybrid_tile = false;
         struct Migration {
             uint64_t attempt;
             Clock::time_point peer_deadline;
@@ -377,6 +378,8 @@ namespace driscord::call {
         if (apply_subscriptions)
             target.set_audio_processing(context->audio().settings().processing);
         target.set_video_bitrate_mode(context->video_bitrate_mode());
+        if (avoid_hybrid_tile)
+            target.set_avoid_hybrid_tile(true);
         target.set_channel_media(channel_media);
         target.set_voice_mode(context->audio().local_voice_state().announced());
         target.publish_microphone();
@@ -632,6 +635,17 @@ namespace driscord::call {
                 },
             .on_audio = [this, expected](const media::LiveKitTrack& track,
                                          media::DecodedAudioFrameView frame) { decoded_audio(expected, track, frame); },
+            .on_hybrid_tile_fallback =
+                [this, inbox = inbox, expected] {
+                    inbox->post([this, expected] {
+                        if ((active_attempt == expected || (migration && migration->attempt == expected)) &&
+                            state != State::Closed) {
+                            avoid_hybrid_tile = true;
+                            if (migration && migration->attempt != expected)
+                                migration->client->set_avoid_hybrid_tile(true);
+                        }
+                    });
+                },
             .attempt = expected,
         };
     }
@@ -953,6 +967,7 @@ namespace driscord::call {
         if (disconnected && !client && !migration && state == State::Closed)
             return;
         disconnected = true;
+        avoid_hybrid_tile = false;
         report_pending = false;
         report_pending_announce = false;
         const bool announce_leave = std::exchange(announced_connection, false);

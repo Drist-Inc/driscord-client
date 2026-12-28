@@ -204,6 +204,33 @@ namespace driscord::media { namespace detail {
                         std::vector<webrtc::RtpEncodingParameters>& encodings,
                         std::string_view codec = {});
 
+    // At most one H.264 attempt per publication. A silent backup returns to HybridTile.
+    class ScreenCodecSwitch final {
+    public:
+        using Clock = utils::MetricsClock;
+        explicit ScreenCodecSwitch(Clock::time_point now);
+        [[nodiscard]] bool removing() const;
+        [[nodiscard]] bool use_h264() const;
+        [[nodiscard]] bool settled() const;
+        void receiver_removed();
+        bool answered(Clock::time_point now);
+        bool reject_h264(Clock::time_point now);
+        void resumed(Clock::time_point now);
+        bool update(Clock::time_point now, bool visible, bool decoded);
+
+    private:
+        enum class Phase
+        {
+            Removing,
+            Removed,
+            Starting,
+            Settled
+        };
+        Phase phase_ = Phase::Removing;
+        VideoCodec target_ = VideoCodec::H264;
+        Clock::time_point deadline_;
+    };
+
     class LiveKitTracks final {
     public:
         bool update(const livekit::ParticipantInfo& participant, std::string_view self_sid);

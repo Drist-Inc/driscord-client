@@ -241,6 +241,10 @@ namespace {
             if (!state->is_closed())
                 state->record(mode == media::VideoBitrateMode::Static ? "static" : "adaptive");
         }
+        void set_avoid_hybrid_tile(bool avoid) override {
+            if (!state->is_closed())
+                state->record(avoid ? "avoid-hybrid-tile:1" : "avoid-hybrid-tile:0");
+        }
         void watch(std::string identity, bool on) override {
             if (!state->is_closed())
                 state->record(identity + (on ? ":watch" : ":unwatch"));
@@ -5758,6 +5762,108 @@ namespace {
             for (const auto& [phase, _] : states) EXPECT_FALSE(std::holds_alternative<call::Reconnecting>(phase));
         }
         EXPECT_EQ(ended_started, initial_started);
+        controller.shutdown();
+    }
+
+    TEST(CallSession, HybridTileFallbackPersistsAcrossMigrationAndReconnectUntilDisconnect) {
+        std::mutex ports_mutex;
+        std::vector<std::shared_ptr<PortState>> ports;
+        std::atomic<uint64_t> token_req{0};
+        std::atomic<call::CallId> token_call{0};
+
+        call::CallController controller(
+            [&](media::WebRtcRuntime&, media::LiveKitPort::Callbacks cb) {
+                auto state = std::make_shared<PortState>();
+                state->callbacks = std::move(cb);
+                std::scoped_lock lock(ports_mutex);
+                ports.push_back(state);
+                return std::make_unique<Port>(std::move(state));
+            },
+            call::CallController::Callbacks{
+                .on_token_needed =
+                    [&](call::CallId call, uint64_t req, api::Freshness) {
+                        token_call = call;
+                        token_req = req;
+                    },
+            });
+
+        auto wait_port = [&](const std::string& url) {
+            std::shared_ptr<PortState> found;
+            EXPECT_TRUE(test_util::wait_until(
+                [&] {
+                    std::scoped_lock lock(ports_mutex);
+                    for (const auto& p : ports) {
+                        if (p->saw(url)) {
+                            found = p;
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                3s));
+            return found;
+        };
+
+        auto make_join = [](const char* room_sid, const char* participant_sid) {
+            livekit::JoinResponse join;
+            join.mutable_room()->set_sid(room_sid);
+            join.mutable_participant()->set_identity("1");
+            join.mutable_participant()->set_sid(participant_sid);
+            join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
+            return join;
+        };
+
+        const auto call1 = controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
+        ASSERT_TRUE(test_util::wait_until([&] { return token_call.load() == call1 && token_req.load() == 1; }, 3s));
+        controller.provide_token(call1, 1, handlers::LiveKitToken{.url = "ws://primary", .token = "t1"});
+        auto primary = wait_port("ws://primary");
+        ASSERT_NE(primary, nullptr);
+        EXPECT_FALSE(primary->saw("avoid-hybrid-tile:1"));
+        primary->complete_join(make_join("RM_1", "PA_1"));
+
+        // Settled H.264 fallback on primary latches avoid_hybrid_tile in Session.
+        ASSERT_TRUE(primary->callbacks.on_hybrid_tile_fallback);
+        primary->callbacks.on_hybrid_tile_fallback();
+
+        // 1) Make-before-break migration carries avoid_hybrid_tile to the standby client.
+        livekit::LeaveRequest migration_leave;
+        migration_leave.set_reason(livekit::MIGRATION);
+        migration_leave.set_action(livekit::LeaveRequest::RECONNECT);
+        primary->callbacks.on_leave(migration_leave);
+
+        ASSERT_TRUE(test_util::wait_until([&] { return token_req.load() == 2; }, 3s));
+        controller.provide_token(call1, 2, handlers::LiveKitToken{.url = "ws://standby", .token = "t2"});
+        auto standby = wait_port("ws://standby");
+        ASSERT_NE(standby, nullptr);
+        EXPECT_TRUE(standby->saw("avoid-hybrid-tile:1"));
+        standby->callbacks.on_joined(make_join("RM_2", "PA_2"));
+        standby->microphone_negotiated();
+        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("disconnect"); }, 3s));
+
+        // 2) Full reconnect during the same call preserves avoid_hybrid_tile.
+        livekit::LeaveRequest reconnect_leave;
+        reconnect_leave.set_action(livekit::LeaveRequest::RECONNECT);
+        standby->callbacks.on_leave(reconnect_leave);
+        ASSERT_TRUE(test_util::wait_until([&] { return token_req.load() >= 3; }, 5s));
+        const auto reconnect_req = token_req.load();
+        controller.provide_token(call1,
+                                 reconnect_req,
+                                 handlers::LiveKitToken{.url = "ws://reconnected", .token = "t3"});
+        auto reconnected = wait_port("ws://reconnected");
+        ASSERT_NE(reconnected, nullptr);
+        EXPECT_TRUE(reconnected->saw("avoid-hybrid-tile:1"));
+        reconnected->complete_join(make_join("RM_2", "PA_3"));
+
+        // 3) Leaving the call resets avoid_hybrid_tile cleanly for the next call.
+        controller.leave(call1);
+        ASSERT_TRUE(test_util::wait_until([&] { return reconnected->saw("disconnect"); }, 3s));
+
+        const auto call2 = controller.join(handlers::ServerId{1}, handlers::ChannelId{42}, {.id = handlers::UserId{1}});
+        ASSERT_TRUE(test_util::wait_until([&] { return token_call.load() == call2 && token_req.load() == 1; }, 3s));
+        controller.provide_token(call2, 1, handlers::LiveKitToken{.url = "ws://fresh-call", .token = "t4"});
+        auto fresh = wait_port("ws://fresh-call");
+        ASSERT_NE(fresh, nullptr);
+        EXPECT_FALSE(fresh->saw("avoid-hybrid-tile:1"));
         controller.shutdown();
     }
 } // namespace

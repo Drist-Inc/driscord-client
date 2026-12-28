@@ -1126,7 +1126,7 @@ namespace rdp {
                 const libyuv::YuvConstants* yuv_constants = yuvConstantsForColorSpace(frame.color_space());
                 auto convert_nv12 =
                     [&](const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int w, int h) {
-                        if (w <= 0 || h <= 0)
+                        if (w <= 0 || h <= 0 || !y || !uv || y_stride < w || uv_stride < (w + 1) / 2 * 2)
                             return;
                         decoded_base_bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
                         if (libyuv::NV12ToARGBMatrix(y,
@@ -1143,9 +1143,13 @@ namespace rdp {
                         decoded_base_h = static_cast<uint32_t>(h);
                     };
                 if (const auto* gpu = driscord::media::detail::GpuFrameBuffer::from(*buf)) {
+                    if (!gpu->frame())
+                        return;
                     const auto pixels = driscord::media::read_back(
                         {.frame = gpu->frame(), .width = gpu->width(), .height = gpu->height()});
-                    if (pixels)
+                    // Hardware textures can include alignment padding outside the visible frame.
+                    if (pixels && pixels->format == driscord::media::DecodedVideoFormat::Nv12 &&
+                        pixels->width >= gpu->width() && pixels->height >= gpu->height())
                         convert_nv12(pixels->y,
                                      pixels->y_stride,
                                      pixels->u,
@@ -1165,10 +1169,14 @@ namespace rdp {
                     return;
                 }
                 auto i420 = buf->ToI420();
-                if (!i420 || i420->width() <= 0 || i420->height() <= 0)
+                if (!i420 || i420->width() != static_cast<int>(expected_base_w) ||
+                    i420->height() != static_cast<int>(expected_base_h))
                     return;
                 const int w = i420->width();
                 const int h = i420->height();
+                if (!i420->DataY() || !i420->DataU() || !i420->DataV() || i420->StrideY() < w ||
+                    i420->StrideU() < (w + 1) / 2 || i420->StrideV() < (w + 1) / 2)
+                    return;
                 decoded_base_bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
                 if (libyuv::I420ToARGBMatrix(i420->DataY(),
                                              i420->StrideY(),

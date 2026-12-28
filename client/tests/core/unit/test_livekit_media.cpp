@@ -463,6 +463,73 @@ namespace {
         EXPECT_FALSE(tracks.active("alice", "PA_alice"));
     }
 
+    TEST(ScreenCodecSwitch, OnlyTheRemovalAnswerStartsH264AndOneFrameConfirmsIt) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{};
+        Switch fallback(start);
+        EXPECT_TRUE(fallback.removing());
+        EXPECT_FALSE(fallback.answered(start));
+        EXPECT_FALSE(fallback.use_h264());
+        fallback.receiver_removed();
+        EXPECT_TRUE(fallback.removing());
+        EXPECT_TRUE(fallback.answered(start));
+        EXPECT_FALSE(fallback.removing());
+        EXPECT_TRUE(fallback.use_h264());
+        EXPECT_FALSE(fallback.update(start, true, true));
+        EXPECT_TRUE(fallback.settled());
+        EXPECT_FALSE(fallback.update(start + 2 * livekit_config::kNegotiationTimeout, true, false));
+        EXPECT_TRUE(fallback.use_h264());
+    }
+
+    TEST(ScreenCodecSwitch, SilentBackupReturnsToHybridOnceAndIgnoresHiddenTime) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{};
+        const auto timeout = livekit_config::kNegotiationTimeout;
+        Switch fallback(start);
+        fallback.receiver_removed();
+        ASSERT_TRUE(fallback.answered(start));
+        EXPECT_FALSE(fallback.update(start + timeout, false, false));
+        EXPECT_FALSE(fallback.update(start + timeout, true, false));
+        EXPECT_TRUE(fallback.update(start + 2 * timeout, true, false));
+        EXPECT_TRUE(fallback.removing());
+        fallback.receiver_removed();
+        EXPECT_TRUE(fallback.answered(start + 2 * timeout));
+        EXPECT_FALSE(fallback.use_h264());
+        EXPECT_TRUE(fallback.settled());
+        EXPECT_FALSE(fallback.update(start + 4 * timeout, true, false));
+    }
+
+    TEST(ScreenCodecSwitch, CodecRejectionRetriesOnlyTheBackupSubscription) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{};
+        Switch fallback(start);
+        EXPECT_FALSE(fallback.reject_h264(start));
+        fallback.receiver_removed();
+        ASSERT_TRUE(fallback.answered(start));
+        ASSERT_TRUE(fallback.reject_h264(start));
+        EXPECT_TRUE(fallback.removing());
+        fallback.receiver_removed();
+        EXPECT_TRUE(fallback.answered(start));
+        EXPECT_FALSE(fallback.use_h264());
+        EXPECT_FALSE(fallback.reject_h264(start));
+    }
+
+    TEST(ScreenCodecSwitch, MissingRemovalOrResumeCannotBlockSubscription) {
+        using Switch = detail::ScreenCodecSwitch;
+        const Switch::Clock::time_point start{};
+        for (const bool resume : {true, false}) {
+            Switch fallback(start);
+            if (resume)
+                fallback.resumed(start);
+            else
+                EXPECT_TRUE(fallback.update(start + livekit_config::kNegotiationTimeout, false, false));
+            EXPECT_FALSE(fallback.removing());
+            EXPECT_FALSE(fallback.use_h264());
+            fallback.receiver_removed();
+            EXPECT_FALSE(fallback.answered(start));
+        }
+    }
+
     TEST(LiveKitTracks, WatchFollowsTheIdentityAcrossConnectionsAndIncludesFutureScreenAudio) {
         detail::LiveKitTracks tracks;
         tracks.watch("alice", true);

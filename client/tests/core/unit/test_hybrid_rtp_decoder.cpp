@@ -450,14 +450,18 @@ namespace {
         const auto reset_with_tile = make_video_tile_reset();
         const auto gpu = std::make_shared<TestGpuFrame>();
         base->buffer = webrtc::make_ref_counted<TestGpuBuffer>(gpu, 16, 16);
+        gpu->pixels = webrtc::make_ref_counted<TestNv12>(32, 16); // Padded texture, 16 visible pixels.
         ASSERT_EQ(decode(reset_with_tile), WEBRTC_VIDEO_CODEC_OK);
         check_pixels();
         gpu->pixels->invalid_plane = true;
         EXPECT_EQ(decode(reset_with_tile), WEBRTC_VIDEO_CODEC_ERROR);
+        gpu->pixels = webrtc::make_ref_counted<TestNv12>(8, 16);
+        EXPECT_EQ(decode(reset_with_tile), WEBRTC_VIDEO_CODEC_ERROR);
         gpu->pixels = nullptr;
         EXPECT_EQ(decode(reset_with_tile), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_EQ(gpu->read_back_calls.load(), 4);
         EXPECT_EQ(frames.size(), 1u);
-        EXPECT_EQ(base->calls, 3);
+        EXPECT_EQ(base->calls, 4);
     }
 
     TEST_F(HybridRtpDecoderTest, PoolReusesOnlyTheFirstFourReturnedBuffers) {
