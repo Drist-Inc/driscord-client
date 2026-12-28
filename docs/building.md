@@ -46,7 +46,7 @@ Official release builds use the following pinned toolchain versions:
 | CMake | 3.31.6 | All targets |
 | Ninja | Debian 12 `ninja-build` | All targets |
 | Protobuf (`protoc`) | 3.21.12 (protobuf v21.12) | All targets |
-| Qt | 6.11.3 (`Drist-Inc/qt` `v6.11.3-driscord.1`) | Linux, Windows, macOS, Android |
+| Qt | 6.11.3 (`Drist-Inc/qt` `v6.11.3-driscord.2`) | Linux, Windows, macOS, Android |
 | WebRTC | M160 (`Drist-Inc/webrtc` `v160-driscord.10`) | Linux, Windows, macOS, Android |
 | macOS SDK | MacOSX 15.5 SDK (`arm64-apple-macos13`) | macOS cross-build |
 | Android NDK / SDK | NDK 27.2.12479018, API 36, Build-Tools 36.0.0, OpenJDK 21.0.2 | Android |

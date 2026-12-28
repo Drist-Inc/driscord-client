@@ -1,20 +1,20 @@
 {
   "repository": "Drist-Inc/qt",
-  "release": "v6.11.3-driscord.1",
-  "revision": "9937c0e452b444773169419977982638e2dffa11",
+  "release": "v6.11.3-driscord.2",
+  "revision": "fec24ee13b6464cc418aa5bccd10c94708745aa3",
   "version": "6.11.3",
   "targets": {
     "linux": {
-      "sha256": "4fbc451b4873a3335d4433ecd85ecf78f429dd856ffbb988353a833148bd4d96"
+      "sha256": "864e53dd6b957d23008f06820965f5f371138548f52e1b4b39c4dc89fac1bb49"
     },
     "windows": {
-      "sha256": "589c3a14a79a31e3c39603289a09271d438395fc99515a9414855acab72a32c3"
+      "sha256": "353cf86f8ab3448e5f6139b6e4129aa2075aad19f0f49ecd08b4597f699e4155"
     },
     "mac": {
-      "sha256": "972cf2c716d5f329b89f6eea77ae69f7600e011408208cabe9f7252b6791300c"
+      "sha256": "e7a917f2e095ff19edcb9f4ed36ef49ad3a9053c1e8aabda7aad73f432e5990b"
     },
     "android": {
-      "sha256": "e8354fd7b424d6011fa7be38d3138c34956a03e327033ae7c5b0c98e0a45675f"
+      "sha256": "a90b092cb6b3497bf16a2e9ec38850401ec4c2b934b39928956c8fe41872f63f"
     }
   }
 }
