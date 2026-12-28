@@ -927,6 +927,7 @@ int main(int argc, char* argv[]) {
         for (auto& fn : shardArgsStorage) effectiveArgv.push_back(fn.data());
     }
 
+    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     QuickTestSetup setup;
     int effectiveArgc = static_cast<int>(effectiveArgv.size());
     return quick_test_main_with_setup(effectiveArgc,
