@@ -381,7 +381,8 @@ if(BUILD_CORE)
     if(UNIX AND NOT APPLE AND PULSE AND PULSE_SIMPLE)
     driscord_add_test(test_system_audio_capture_linux
             SOURCES integration/test_system_audio_capture_linux.cpp
-            LIBS driscord_core ${PULSE_SIMPLE} ${PULSE}
+            LIBS driscord_core driscord::google_webrtc ${PULSE_SIMPLE} ${PULSE}
+            COMPILE_OPTIONS -fno-rtti
             LABELS integration media RUN_SERIAL TIMEOUT 120)
     endif()
     driscord_add_test(test_audio_devices ${media_unit_labels} COST 10

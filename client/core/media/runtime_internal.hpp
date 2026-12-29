@@ -110,6 +110,8 @@ namespace driscord::media {
         void session_closed();
         [[nodiscard]] bool sessions_open() const noexcept;
         [[nodiscard]] std::shared_ptr<MicrophoneMonitor> microphone_test_monitor() const;
+        void set_echo_cancellation(bool enabled);
+        [[nodiscard]] std::optional<std::string> echo_output() const;
         void update_echo_reference(bool reopen = false);
 
         template<typename Change>

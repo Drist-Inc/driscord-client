@@ -1,6 +1,9 @@
 #include "media/audio/format.hpp"
+#include "media/audio/microphone/echo_reference.hpp"
 #include "media/audio/system/capture.hpp"
+#include "media/runtime_internal.hpp"
 #include "media/types.hpp"
+#include "wait_helpers.hpp"
 
 #include <gtest/gtest.h>
 
@@ -26,6 +29,12 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+namespace driscord::media::detail {
+    struct WebRtcRuntimeTestAccess {
+        static auto& impl(WebRtcRuntime& runtime) { return *runtime.impl_; }
+    };
+} // namespace driscord::media::detail
 
 namespace {
 
@@ -420,6 +429,49 @@ namespace {
         ASSERT_TRUE(modules.set_default_sink(kThirdSink));
         ASSERT_TRUE(modules.move_application(kOwnApplication, kSink));
         EXPECT_FALSE(pulse_playout_on_default_sink());
+    }
+
+    TEST(SystemAudioCaptureLinux, CallEchoReferenceHearsTheExplicitOutputAcrossAecToggle) {
+        PulseModules modules;
+        if (!modules.ready())
+            GTEST_SKIP() << "no PulseAudio server";
+        ASSERT_NE(modules.load_null_sink(kSink), PA_INVALID_INDEX);
+        ASSERT_NE(modules.load_null_sink(kThirdSink), PA_INVALID_INDEX);
+        ASSERT_TRUE(modules.wait_for_sink(kSink));
+        ASSERT_TRUE(modules.wait_for_sink(kThirdSink));
+        ASSERT_TRUE(modules.set_default_sink(kSink));
+        driscord::media::WebRtcRuntimeConfig config;
+        config.microphone_gate = true;
+        driscord::media::WebRtcRuntime runtime(config);
+        auto& impl = driscord::media::detail::WebRtcRuntimeTestAccess::impl(runtime);
+        ASSERT_TRUE(impl.echo_reference);
+        runtime.set_chosen_devices("default", std::string("guid:") + kThirdSink);
+        impl.session_opened();
+        std::jthread tone([](std::stop_token stop) {
+            std::atomic<bool> cancelled{false};
+            std::stop_callback on_stop(stop, [&] { cancelled = true; });
+            play_tone(kThirdApplication, kThirdSink, kThirdHz, kPlayTime, &cancelled);
+        });
+        driscord::media::detail::EchoReference::Snapshot snapshot;
+        std::vector<float> samples(driscord::media::kFramesPer10ms * kChannels);
+        const auto hears_tone = [&] {
+            impl.echo_reference->read(snapshot);
+            for (const auto& frame : snapshot.frames) {
+                std::ranges::transform(frame, samples.begin(), [](int16_t sample) { return sample / 32768.0f; });
+                if (power_at(samples, kThirdHz) > 1e-3)
+                    return true;
+            }
+            return false;
+        };
+        EXPECT_TRUE(test_util::wait_until(hears_tone, std::chrono::seconds(5)));
+        runtime.set_echo_cancellation(false);
+        // Let the device owner process the stop before requesting a fresh capture.
+        impl.audio_helper_thread->BlockingCall([] {});
+        impl.echo_reference->read(snapshot);
+        EXPECT_FALSE(snapshot.available);
+        runtime.set_echo_cancellation(true);
+        EXPECT_TRUE(test_util::wait_until(hears_tone, std::chrono::seconds(5)));
+        impl.session_closed();
     }
 
     TEST(SystemAudioCaptureLinux, EchoReferenceFollowsDefaultOutputAndIncludesOwnPlayback) {

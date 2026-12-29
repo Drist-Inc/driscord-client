@@ -1303,8 +1303,7 @@ namespace driscord::media {
     }
 
     void LiveKitClient::Impl::set_audio_processing(AudioProcessingSettings settings_value) {
-        if (runtime->echo_reference)
-            runtime->echo_reference->set_enabled(settings_value.echo_cancellation);
+        runtime->set_echo_cancellation(settings_value.echo_cancellation);
         runtime->ensure_peer_connection_factory();
         runtime->factory->CreateAudioSource(detail::to_audio_options(settings_value));
     }

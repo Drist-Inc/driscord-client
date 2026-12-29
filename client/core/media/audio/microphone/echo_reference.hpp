@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -38,7 +39,7 @@ namespace driscord::media::detail {
         bool submit(std::span<const int16_t> samples, Clock::time_point now = Clock::now());
         void read(Snapshot& snapshot, Clock::time_point now = Clock::now()) const;
         void reset();
-        void set_enabled(bool enabled);
+        bool set_enabled(bool enabled);
         void set_muted(bool muted);
         bool enabled() const;
 
@@ -66,8 +67,8 @@ namespace driscord::media::detail {
                              bool follows_output_changes,
                              std::function<std::unique_ptr<SystemAudioCapture>()> capture_factory = {});
         ~EchoReferenceCapture();
-        void update(bool active, std::string output_device, bool reopen = false);
-        void refresh();
+        void update(std::optional<std::string> output_device, bool reopen = false);
+        void refresh(std::optional<std::string> output_device);
 
     private:
         void open(uint64_t request, const std::string& output_device);
@@ -81,8 +82,7 @@ namespace driscord::media::detail {
         const std::function<std::unique_ptr<SystemAudioCapture>()> capture_factory_;
         utils::DelayedWorker worker_;
         std::unique_ptr<SystemAudioCapture> capture_;
-        bool active_ = false;
-        std::string output_device_;
+        std::optional<std::string> output_device_;
     };
 
 } // namespace driscord::media::detail

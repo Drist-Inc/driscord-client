@@ -50,7 +50,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Driscord sends your camera to the voice channel when you turn it on.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Driscord shares system audio together with your screen when you ask it to.</string>
+	<string>Driscord uses system audio locally to cancel speaker echo in calls and microphone tests. It shares system audio only when you choose to share it.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Driscord streams the screen or window you choose to share.</string>
 </dict>

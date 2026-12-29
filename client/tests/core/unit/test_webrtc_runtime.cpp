@@ -94,6 +94,22 @@ TEST(WebRtcRuntime, InjectedAudioValidatesFrameShapeAndBoundsQueue) {
     EXPECT_FALSE(runtime.submit_recorded_audio_10ms(frame));
 }
 
+TEST(WebRtcRuntime, SystemEchoReferenceIsIndependentOfNoiseSuppression) {
+    auto config = injected_audio(48'000, 1, 1);
+    config.microphone_gate = true;
+    WebRtcRuntime runtime(config);
+    const std::vector<int16_t> reference(driscord::media::kFramesPer10ms * driscord::media::kSystemAudioChannels, 1234);
+    using driscord::media::NoiseSuppression;
+    for (const auto mode : {NoiseSuppression::WebRtc, NoiseSuppression::Rnnoise, NoiseSuppression::Off}) {
+        runtime.set_noise_suppression(mode);
+        EXPECT_TRUE(runtime.submit_echo_reference_10ms(reference));
+        runtime.set_echo_cancellation(false);
+        EXPECT_FALSE(runtime.submit_echo_reference_10ms(reference));
+        runtime.set_echo_cancellation(true);
+        EXPECT_TRUE(runtime.submit_echo_reference_10ms(reference));
+    }
+}
+
 TEST(WebRtcRuntime, NotificationsPlayWithoutAConnectedRoom) {
     std::atomic<size_t> audible{0};
     std::atomic<size_t> silent_after{0};

@@ -1036,6 +1036,24 @@ namespace {
     }
 #endif
 
+    TEST(AudioDeviceSelection, EchoReferenceTargetsTheSelectedOutputWithDuplicateNames) {
+        using driscord::media::detail::echo_output_id;
+        auto adm = webrtc::make_ref_counted<FakeAdm>();
+        adm->output.names = {"Speakers", "Speakers", "Speakers"};
+        adm->output.guids = {"", "first", "second"};
+        EXPECT_EQ(echo_output_id(*adm, kDefaultAudioDeviceId), "default");
+#if defined(WEBRTC_WIN)
+        EXPECT_EQ(echo_output_id(*adm, "guid:second"), "guid:second");
+#else
+        EXPECT_EQ(echo_output_id(*adm, "guid:first"), "name:Speakers#0");
+        EXPECT_EQ(echo_output_id(*adm, "guid:second"), "name:Speakers#1");
+        adm->output.names.erase(adm->output.names.begin() + 1);
+        adm->output.guids.erase(adm->output.guids.begin() + 1);
+        EXPECT_EQ(echo_output_id(*adm, "guid:second"), "name:Speakers#0");
+        EXPECT_FALSE(echo_output_id(*adm, "guid:first"));
+#endif
+    }
+
     TEST(AudioDeviceSelection, ListedIdsKeepGuidsDuplicateOrdinalsAndFallbackNames) {
         auto adm = webrtc::make_ref_counted<FakeAdm>();
         adm->input.names = {"System default", "USB Mic #2", "USB Mic #2", "", "Headset"};

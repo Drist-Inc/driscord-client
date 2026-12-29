@@ -35,9 +35,27 @@ export function createMicrophoneProcessor(sampleRate, settings, reportUnavailabl
         try {
             const desired = settings.browserAudioProcessing(mode);
             const capabilities = track.getCapabilities?.();
-            const captured = track.getSettings();
-            const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) =>
-                captured[key] !== value && capabilities?.[key]?.includes(value)));
+            let captured = track.getSettings();
+            // Boolean AEC may cover only remote voices. Keep the ordinary constraints
+            // independent so a rejected system-wide mode cannot disable them.
+            if (desired.echoCancellation && captured.echoCancellation !== "all" &&
+                capabilities?.echoCancellation?.includes("all")) {
+                try {
+                    await track.applyConstraints({ ...track.getConstraints(), echoCancellation: "all" });
+                } catch {
+                    // Some devices advertise the mode but reject it on a live track.
+                }
+                if (graph !== current || current.track !== track) return;
+                captured = track.getSettings();
+            }
+            if (desired.echoCancellation && captured.echoCancellation === "all")
+                desired.echoCancellation = "all";
+            const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => {
+                if (captured[key] === value) return false;
+                if (key === "echoCancellation" && !capabilities?.echoCancellation)
+                    return typeof captured.echoCancellation === "boolean";
+                return capabilities?.[key]?.includes(value);
+            }));
             if (!Object.keys(changes).length) return;
             try {
                 await track.applyConstraints({ ...track.getConstraints(), ...changes });

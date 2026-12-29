@@ -32,6 +32,7 @@ namespace {
     struct EnumeratedAudioDevice {
         AudioDeviceInfo info;
         std::optional<uint16_t> index;
+        size_t name_ordinal = 0;
     };
 
     bool uses_adm2(const webrtc::AudioDeviceModule& adm) {
@@ -97,6 +98,7 @@ namespace {
                         .name = std::move(display_name),
                     },
                 .index = static_cast<uint16_t>(index),
+                .name_ordinal = ordinal,
             });
         }
         return result;
@@ -193,6 +195,22 @@ namespace driscord::media::detail {
         }
         return result;
 #endif
+    }
+
+    std::optional<std::string> echo_output_id(webrtc::AudioDeviceModule& adm, std::string_view id) {
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+        // Core Audio and PulseAudio taps use the name and its ordinal even when playout has a stable UID.
+        if (id.starts_with("guid:")) {
+            for (const auto& device : enumerate_audio_devices(adm, false)) {
+                if (device.info.id == id)
+                    return make_audio_device_id({}, device.info.name, device.name_ordinal);
+            }
+            return std::nullopt;
+        }
+#else
+        (void) adm;
+#endif
+        return std::string(id);
     }
 
     std::optional<std::string>

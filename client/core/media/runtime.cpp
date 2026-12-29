@@ -53,6 +53,18 @@
 namespace driscord::media {
 
     namespace {
+        bool supports_system_echo_reference() {
+#if defined(__ANDROID__)
+            return false;
+#elif defined(__APPLE__)
+            if (__builtin_available(macOS 14.2, *))
+                return true;
+            return false;
+#else
+            return true;
+#endif
+        }
+
         std::atomic<int> g_active_webrtc_log_sinks{0};
         std::mutex g_webrtc_log_mutex;
         const webrtc::LogSink* g_primary_log_sink = nullptr;
@@ -417,10 +429,8 @@ namespace driscord::media {
             notifications = std::make_shared<NotificationPlayer>();
             if (microphone_gate) {
                 microphone_monitor = std::make_shared<MicrophoneMonitor>();
-#if !defined(__ANDROID__) && !defined(__APPLE__)
-                // Keep macOS on built-in AEC until the CoreAudio reference tap is validated on hardware.
-                echo_reference = std::make_shared<detail::EchoReference>();
-#endif
+                if (config.injected_audio_device || supports_system_echo_reference())
+                    echo_reference = std::make_shared<detail::EchoReference>();
                 if (!config.injected_audio_device) {
                     // The rig stores restored settings without opening its device until start().
                     microphone_test = std::make_unique<detail::MicrophoneTestRig>(env,
@@ -829,27 +839,34 @@ namespace driscord::media {
         impl_->update_monitors([percent](MicrophoneMonitor& monitor) { monitor.set_rnnoise_threshold(percent); });
     }
 
-    void WebRtcRuntime::set_echo_cancellation(bool enabled) {
-        if (impl_->echo_reference) {
-            impl_->echo_reference->set_enabled(enabled);
-            impl_->audio_helper_thread->PostTask([impl = impl_.get()] { impl->update_echo_reference(); });
-        }
+    void WebRtcRuntime::set_echo_cancellation(bool enabled) { impl_->set_echo_cancellation(enabled); }
+
+    void WebRtcRuntime::Impl::set_echo_cancellation(bool enabled) {
+        if (echo_reference && echo_reference->set_enabled(enabled))
+            audio_helper_thread->PostTask([this] { update_echo_reference(); });
     }
 
     void WebRtcRuntime::refresh_echo_reference() {
         impl_->audio_helper_thread->PostTask([impl = impl_.get()] {
             if (impl->echo_capture)
-                impl->echo_capture->refresh();
+                impl->echo_capture->refresh(impl->echo_output());
+            else
+                impl->update_echo_reference();
         });
     }
 
+    std::optional<std::string> WebRtcRuntime::Impl::echo_output() const {
+        if (!echo_reference || !echo_reference->enabled() || audio != RuntimeAudio::Platform || !audio_device)
+            return std::nullopt;
+        if (sessions_open())
+            return detail::echo_output_id(*audio_device, active_output);
+        return microphone_test ? microphone_test->echo_output() : std::nullopt;
+    }
+
     void WebRtcRuntime::Impl::update_echo_reference(bool reopen) {
-        if (!echo_reference)
-            return;
-        // Restoring echo cancellation at startup needs no capture until a call or mic test is active.
-        const bool active = echo_reference->enabled() && (sessions_open() || microphone_test_monitor());
+        auto output = echo_output();
         if (!echo_capture) {
-            if (!active || !ensure_audio_device(*this) || audio != RuntimeAudio::Platform)
+            if (!output)
                 return;
 #if defined(__APPLE__)
             constexpr bool follows_output_changes = true;
@@ -858,7 +875,7 @@ namespace driscord::media {
 #endif
             echo_capture = std::make_unique<detail::EchoReferenceCapture>(echo_reference, follows_output_changes);
         }
-        echo_capture->update(active, active_output, reopen);
+        echo_capture->update(std::move(output), reopen);
     }
 
     void WebRtcRuntime::set_input_gain(float gain) {

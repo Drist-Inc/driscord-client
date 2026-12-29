@@ -2039,6 +2039,7 @@ namespace {
         publisher.publish_microphone();
         std::atomic<bool> microphone_tone{true};
         std::atomic<bool> echo_reference{false};
+        std::atomic<size_t> accepted_reference_frames{0};
         std::jthread tones([&](std::stop_token stop) {
             const auto start = std::chrono::steady_clock::now();
             const std::array<int16_t, kFramesPer10ms> silence{};
@@ -2051,10 +2052,10 @@ namespace {
                 publisher_runtime.submit_system_audio_10ms(
                     test_util::interleave_stereo(test_util::make_tone_frame(880, i),
                                                  test_util::make_tone_frame(1320, i)));
-                if (echo_reference)
-                    (void) publisher_runtime.submit_echo_reference_10ms(
-                        test_util::interleave_stereo(test_util::make_tone_frame(660, i),
-                                                     test_util::make_tone_frame(1980, i)));
+                if (echo_reference && publisher_runtime.submit_echo_reference_10ms(
+                                          test_util::interleave_stereo(test_util::make_tone_frame(660, i),
+                                                                       test_util::make_tone_frame(1980, i))))
+                    ++accepted_reference_frames;
                 std::this_thread::sleep_until(start + (i + 1) * 10ms);
             }
         });
@@ -2083,6 +2084,7 @@ namespace {
 
         publisher.set_audio_processing({true, NoiseSuppression::Off, false});
         echo_reference = true;
+        ASSERT_TRUE(test_util::wait_until([&] { return accepted_reference_frames.load() > 0; }, 5s));
         measure_reference = true;
         levels.reset();
         ASSERT_TRUE(test_util::wait_until([&] { return levels.audible_frames(system) >= 50; }, 5s));

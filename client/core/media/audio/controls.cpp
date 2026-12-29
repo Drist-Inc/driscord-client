@@ -106,9 +106,12 @@ namespace driscord::media {
             (void) devices_.chose(settings_);
             publish_locked();
         }
-        worker_.schedule([this, input = normalized.input_device, output = normalized.output_device] {
+        worker_.schedule([this,
+                          input = normalized.input_device,
+                          output = normalized.output_device,
+                          echo = normalized.processing.echo_cancellation] {
             LOG_INFO() << "[audio-choice] event=settings-loaded input=\"" << input << "\" output=\"" << output
-                       << "\" deferred_hardware_selection=1";
+                       << "\" echo_cancellation=" << (echo ? "on" : "off") << " deferred_hardware_selection=1";
             sync_settings_on_worker();
             std::string chosen_input;
             std::string chosen_output;

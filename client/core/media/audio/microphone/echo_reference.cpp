@@ -53,9 +53,11 @@ namespace driscord::media::detail {
         ++epoch_;
     }
 
-    void EchoReference::set_enabled(bool enabled_value) {
-        if (enabled_.exchange(enabled_value) != enabled_value)
-            reset();
+    bool EchoReference::set_enabled(bool enabled_value) {
+        if (enabled_.exchange(enabled_value) == enabled_value)
+            return false;
+        reset();
+        return true;
     }
 
     bool EchoReference::enabled() const { return enabled_.load(std::memory_order_relaxed); }
@@ -315,10 +317,9 @@ namespace driscord::media::detail {
         worker_.stop();
     }
 
-    void EchoReferenceCapture::update(bool active, std::string output_device, bool reopen) {
-        if (!reopen && active_ == active && output_device_ == output_device)
+    void EchoReferenceCapture::update(std::optional<std::string> output_device, bool reopen) {
+        if (output_device_ == output_device && (!reopen || !output_device))
             return;
-        active_ = active;
         output_device_ = output_device;
         uint64_t request;
         {
@@ -326,16 +327,16 @@ namespace driscord::media::detail {
             request = ++request_->serial;
             reference_->reset();
         }
-        worker_.schedule([this, active, output_device = std::move(output_device), request] {
+        worker_.schedule([this, output_device = std::move(output_device), request] {
             capture_.reset();
-            if (active)
-                open(request, output_device);
+            if (output_device)
+                open(request, *output_device);
         });
     }
 
-    void EchoReferenceCapture::refresh() {
+    void EchoReferenceCapture::refresh(std::optional<std::string> output_device) {
         // Core Audio taps follow output changes; reopening would observe their own aggregate device again.
-        update(active_, output_device_, !follows_output_changes_);
+        update(std::move(output_device), !follows_output_changes_);
     }
 
     void EchoReferenceCapture::open(uint64_t request, const std::string& output_device) {
@@ -347,14 +348,21 @@ namespace driscord::media::detail {
         auto capture = capture_factory_ ? capture_factory_() : SystemAudioCapture::create();
         if (capture && capture->start(AudioCaptureScope::EchoReference,
                                       output_device,
-                                      [reference = reference_, latest = request_, request](auto frame) {
+                                      [reference = reference_, latest = request_, request, has_signal = false](
+                                          auto frame) mutable {
                                           std::scoped_lock lock(latest->mutex);
-                                          if (latest->serial == request) {
-                                              if (frame.empty())
-                                                  reference->reset();
-                                              else
-                                                  (void) reference->submit(frame);
+                                          if (latest->serial != request)
+                                              return;
+                                          if (frame.empty()) {
+                                              has_signal = false;
+                                              reference->reset();
+                                              return;
                                           }
+                                          // A tap without permission can deliver continuous digital silence.
+                                          // Once it carries audio, keep silent blocks too for AEC timing.
+                                          if (!has_signal && std::ranges::all_of(frame, [](auto s) { return s == 0; }))
+                                              return;
+                                          has_signal = reference->submit(frame);
                                       })) {
             capture_ = std::move(capture);
             LOG_INFO() << "System echo reference started for output " << output_device;

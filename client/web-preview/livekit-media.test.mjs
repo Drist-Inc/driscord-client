@@ -518,8 +518,64 @@ test("microphone processing updates supported device constraints while keeping t
             noiseSuppression: false, echoCancellation: false, autoGainControl: false,
         });
         assert.equal(updates.length, 2);
+        delete track.getCapabilities;
+        media.setAudioProcessing(true, false);
+        await media.setNoiseSuppression("off");
+        assert.equal(captured.echoCancellation, true);
+        assert.equal(captured.deviceId.exact, "selected-input");
     } finally {
         await processor?.destroy();
+    }
+});
+
+test("microphone prefers system echo cancellation when available and preserves the user's switch", async () => {
+    for (const behavior of ["supported", "rejected", "ignored"]) {
+        const { room, media } = await join({ globals: { AbortController, MediaStream: class {} } });
+        const node = () => ({ connect() {}, disconnect() {} });
+        const audioContext = {
+            createMediaStreamSource: node,
+            createGain: () => ({ ...node(), gain: {} }),
+            createMediaStreamDestination: () => ({ ...node(), stream: { getAudioTracks: () => [{ stop() {} }] } }),
+        };
+        let processor, captured;
+        const requests = [];
+        const track = {
+            getCapabilities: () => ({ echoCancellation: [true, false, "remote-only", "all"], noiseSuppression: [true, false] }),
+            getSettings: () => captured,
+            getConstraints: () => ({ deviceId: { exact: "laptop-mic" }, ...captured }),
+            async applyConstraints(value) {
+                requests.push(value);
+                if (value.echoCancellation === "all" && behavior === "rejected") throw new TypeError();
+                captured = { ...value };
+                if (value.echoCancellation === "all" && behavior === "ignored") captured.echoCancellation = true;
+            },
+            async setProcessor(value) { processor = value; await processor.init({ audioContext, track }); },
+            stop() {},
+        };
+        room.localParticipant.createTracks = async ({ audio }) => {
+            assert.equal(audio.echoCancellation, true);
+            captured = { ...audio };
+            return [track];
+        };
+        room.localParticipant.publishTrack = async () => {};
+        try {
+            await media.setMicrophoneEnabled(true);
+            assert.equal(requests[0]?.echoCancellation, "all");
+            const enabled = behavior === "supported" ? "all" : true;
+            assert.equal(captured.echoCancellation, enabled);
+            await media.setNoiseSuppression("off");
+            assert.equal(captured.echoCancellation, enabled);
+            assert.equal(captured.noiseSuppression, false);
+            media.setAudioProcessing(false, true);
+            await media.setNoiseSuppression("webrtc");
+            assert.equal(captured.echoCancellation, false);
+            media.setAudioProcessing(true, true);
+            await media.setNoiseSuppression("webrtc");
+            assert.equal(captured.echoCancellation, enabled);
+            assert.ok(requests.every(value => value.deviceId.exact === "laptop-mic"));
+        } finally {
+            await processor?.destroy();
+        }
     }
 });
 

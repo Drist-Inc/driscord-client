@@ -407,7 +407,7 @@ test("microphone processor toggles RNNoise on/off, falls back on runtime process
     };
     let captureSettings = { noiseSuppression: true, echoCancellation: true, autoGainControl: true };
     const track = {
-        getCapabilities: () => ({ noiseSuppression: [true, false], echoCancellation: [true, false], autoGainControl: [true, false] }),
+        getCapabilities: () => ({ noiseSuppression: [true, false], echoCancellation: [true, false, "all"], autoGainControl: [true, false] }),
         getSettings: () => ({ ...captureSettings }),
         getConstraints: () => ({}),
         async applyConstraints(next) {
@@ -440,6 +440,7 @@ test("microphone processor toggles RNNoise on/off, falls back on runtime process
     assert.equal(createdNodes.length, 1);
     const firstFilter = createdNodes[0];
     assert.equal(captureSettings.noiseSuppression, false);
+    assert.equal(captureSettings.echoCancellation, "all");
     assert.equal(unavailableEvents.at(-1), false);
     assert.deepEqual(connections, [
         ["disconnect", "gain", "destination"],
@@ -481,6 +482,7 @@ test("microphone processor toggles RNNoise on/off, falls back on runtime process
     ]);
     assert.equal(unavailableEvents.at(-1), true);
     assert.equal(captureSettings.noiseSuppression, true);
+    assert.equal(captureSettings.echoCancellation, "all");
 
     // Re-enable RNNoise and destroy -> disposes active filter and stops processed output track.
     await processor.updateNoiseSuppression();

@@ -102,6 +102,7 @@ namespace driscord::media::detail {
         MicrophoneTestDevice& operator=(const MicrophoneTestDevice&) = delete;
 
         std::optional<std::string> select(bool recording, std::string_view id);
+        [[nodiscard]] std::optional<std::string> echo_output() const;
 
     private:
         MicrophoneTestDevice(std::shared_ptr<MicrophoneTestTransport> transport,
@@ -109,6 +110,7 @@ namespace driscord::media::detail {
 
         const std::shared_ptr<MicrophoneTestTransport> transport_;
         webrtc::scoped_refptr<webrtc::AudioDeviceModule> device_;
+        std::string output_id_;
     };
 
     class MicrophoneTestRig final {
@@ -126,6 +128,7 @@ namespace driscord::media::detail {
         start(std::chrono::milliseconds delay, std::string_view input_id, std::string_view output_id);
         void stop();
         [[nodiscard]] std::shared_ptr<MicrophoneMonitor> monitor() const;
+        [[nodiscard]] std::optional<std::string> echo_output() const;
         void set_volume(float volume);
         void set_processing(const AudioProcessingSettings& settings);
         void follow_device(bool recording, std::string_view id);

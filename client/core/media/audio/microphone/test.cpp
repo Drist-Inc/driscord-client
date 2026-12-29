@@ -253,7 +253,14 @@ namespace driscord::media::detail {
     }
 
     std::optional<std::string> MicrophoneTestDevice::select(bool recording, std::string_view id) {
-        return select_audio_device(*device_, recording, id);
+        auto applied = select_audio_device(*device_, recording, id);
+        if (!recording && applied)
+            output_id_ = *applied;
+        return applied;
+    }
+
+    std::optional<std::string> MicrophoneTestDevice::echo_output() const {
+        return echo_output_id(*device_, output_id_);
     }
 
     MicrophoneTestRig::MicrophoneTestRig(const webrtc::Environment& environment,
@@ -313,6 +320,10 @@ namespace driscord::media::detail {
     std::shared_ptr<MicrophoneMonitor> MicrophoneTestRig::monitor() const {
         std::scoped_lock lock(mutex_);
         return monitor_;
+    }
+
+    std::optional<std::string> MicrophoneTestRig::echo_output() const {
+        return device_ ? device_->echo_output() : std::nullopt;
     }
 
     void MicrophoneTestRig::set_volume(float volume) {

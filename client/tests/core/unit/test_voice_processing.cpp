@@ -54,6 +54,7 @@ namespace {
         std::mutex mutex;
         std::condition_variable changed;
         std::vector<std::string> outputs;
+        SystemAudioCapture::AudioCallback callback;
         size_t stops = 0;
 
         bool wait_for(size_t starts, size_t stopped) {
@@ -68,12 +69,13 @@ namespace {
             : probe_(std::move(probe)) {}
         ~FakeEchoCapture() override { stop(); }
 
-        bool start(AudioCaptureScope scope, const std::string& output, AudioCallback) override {
+        bool start(AudioCaptureScope scope, const std::string& output, AudioCallback callback) override {
             EXPECT_EQ(scope, AudioCaptureScope::EchoReference);
             running_ = true;
             {
                 std::scoped_lock lock(probe_->mutex);
                 probe_->outputs.push_back(output);
+                probe_->callback = std::move(callback);
             }
             probe_->changed.notify_all();
             return true;
@@ -106,13 +108,13 @@ namespace {
                 return std::make_unique<FakeEchoCapture>(probe);
             });
             size_t starts = 1, stops = 0;
-            capture.update(true, "default");
+            capture.update("default");
             ASSERT_TRUE(probe->wait_for(starts, stops));
             EchoReference::Snapshot snapshot;
             reference->read(snapshot);
             auto epoch = snapshot.epoch;
             for (int notification = 0; notification < 3; ++notification) {
-                capture.refresh();
+                capture.refresh("default");
                 reference->read(snapshot);
                 const auto refreshed = snapshot.epoch;
                 if (follows_output_changes) {
@@ -126,11 +128,11 @@ namespace {
                 epoch = refreshed;
             }
 
-            capture.update(true, "default", true);
+            capture.update("default", true);
             ASSERT_TRUE(probe->wait_for(++starts, ++stops));
             reference->read(snapshot);
             EXPECT_GT(snapshot.epoch, epoch) << "explicit reopen must always work";
-            capture.update(true, "headphones");
+            capture.update("headphones");
             ASSERT_TRUE(probe->wait_for(++starts, ++stops));
             {
                 std::scoped_lock lock(probe->mutex);
@@ -138,16 +140,56 @@ namespace {
             }
 
             reference->set_enabled(false);
-            capture.update(reference->enabled(), "headphones");
+            capture.update(std::nullopt);
             ASSERT_TRUE(probe->wait_for(starts, ++stops));
-            capture.refresh();
+            capture.refresh(std::nullopt);
             ASSERT_TRUE(probe->wait_for(starts, stops));
             reference->set_enabled(true);
-            capture.update(reference->enabled(), "headphones");
+            capture.update("headphones");
             ASSERT_TRUE(probe->wait_for(++starts, stops));
-            capture.update(false, "headphones");
+            capture.update(std::nullopt);
             ASSERT_TRUE(probe->wait_for(starts, ++stops));
         }
+    }
+
+    TEST(EchoReference, SilentTapKeepsVoiceFallbackUntilFirstSignalAndAfterOutputChange) {
+        using driscord::media::detail::EchoReference;
+        using driscord::media::detail::EchoReferenceCapture;
+        auto reference = std::make_shared<EchoReference>();
+        auto probe = std::make_shared<EchoCaptureProbe>();
+        EchoReferenceCapture capture(reference, true, [probe] { return std::make_unique<FakeEchoCapture>(probe); });
+        capture.update("name:Speakers#1");
+        ASSERT_TRUE(probe->wait_for(1, 0));
+        auto first = probe->callback;
+        EchoReference::Snapshot snapshot;
+        const EchoReference::Frame silence{};
+        EchoReference::Frame sound{};
+        sound.back() = 1234;
+        for (size_t i = 0; i < driscord::media::kEchoReferenceFrames; ++i) first(silence);
+        reference->read(snapshot);
+        EXPECT_FALSE(snapshot.available);
+        first(sound);
+        first(silence);
+        reference->read(snapshot);
+        ASSERT_EQ(snapshot.frames.size(), 2u);
+        EXPECT_EQ(snapshot.frames[0], sound);
+        EXPECT_EQ(snapshot.frames[1], silence);
+
+        first({});
+        first(silence);
+        reference->read(snapshot);
+        EXPECT_FALSE(snapshot.available);
+        first(sound);
+        capture.refresh("name:Speakers#0");
+        ASSERT_TRUE(probe->wait_for(2, 1));
+        first(sound);
+        probe->callback(silence);
+        reference->read(snapshot);
+        EXPECT_FALSE(snapshot.available);
+        probe->callback(sound);
+        reference->read(snapshot);
+        ASSERT_EQ(snapshot.frames.size(), 1u);
+        EXPECT_EQ(snapshot.frames[0], sound);
     }
 
     TEST(EchoReference, ReadersAreIndependentAndOldOrResetFramesAreNotReplayed) {
