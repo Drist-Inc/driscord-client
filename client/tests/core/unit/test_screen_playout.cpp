@@ -376,6 +376,74 @@ namespace {
         EXPECT_TRUE(no_nack_stats.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
     }
 
+    TEST(ScreenPlayout, DetectsHighFps1440pOverloadUnder35MsWhileKeeping1080p60OnHybrid) {
+        auto observe_full_span = [](DecodeLoad& load, uint64_t frames) {
+            for (uint64_t i = 1; i <= frames; ++i) {
+                load.timestamp += static_cast<uint32_t>(kVideoRtpClockHz * 2 / frames);
+                load.playout.observe(load.timestamp, load.now + std::chrono::microseconds(2'000'000 * i / frames));
+            }
+        };
+
+        // 1) Real Windows 1440p60 capture: received=59.5 fps (119/2s), decoded=32..35 fps (64..70/2s),
+        // decode=29 ms/frame (< 35 ms floor, but 174% of 16.7 ms 60 fps budget!), busy=96..98%,
+        // buffer shrinks 6.0 s -> 3.66 s, 0% packet loss, 0 NACKs, full 2.0 s RTP span -> MUST trigger!
+        DecodeLoad qhd_with_drops;
+        EXPECT_FALSE(qhd_with_drops.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        std::get<InboundVideo>(qhd_with_drops.stream.media).frames_dropped += 56;
+        observe_full_span(qhd_with_drops, 64);
+        EXPECT_FALSE(qhd_with_drops.sample(1.92, 6.00, 60, 4000, 64, false, 120u));
+        std::get<InboundVideo>(qhd_with_drops.stream.media).frames_dropped += 48;
+        observe_full_span(qhd_with_drops, 70);
+        EXPECT_TRUE(qhd_with_drops.sample(1.96, 3.66, 59, 4000, 70, false, 118u));
+
+        // 2) Same 1440p60 capture even with frames_dropped == 0 (buffer holds backlog) -> MUST trigger via Path 1!
+        DecodeLoad qhd_no_drops;
+        EXPECT_FALSE(qhd_no_drops.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        observe_full_span(qhd_no_drops, 64);
+        EXPECT_FALSE(qhd_no_drops.sample(1.92, 6.00, 60, 4000, 64, false, 120u));
+        observe_full_span(qhd_no_drops, 70);
+        EXPECT_TRUE(qhd_no_drops.sample(1.96, 3.66, 59, 4000, 70, false, 118u));
+
+        // 3) Same 1440p60 capture with WebRTC frame dropper capping excess < 150 ms -> MUST trigger via Path 3!
+        DecodeLoad qhd_capped;
+        EXPECT_FALSE(qhd_capped.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        std::get<InboundVideo>(qhd_capped.stream.media).frames_dropped += 56;
+        observe_full_span(qhd_capped, 64);
+        EXPECT_FALSE(qhd_capped.sample(1.92, 0.12, 60, 4000, 64, false, 120u));
+        std::get<InboundVideo>(qhd_capped.stream.media).frames_dropped += 48;
+        observe_full_span(qhd_capped, 70);
+        EXPECT_TRUE(qhd_capped.sample(1.96, 0.10, 59, 4000, 70, false, 118u));
+
+        // 4) Real Windows 1080p60 capture: received=60 fps (120/2s), decoded=59.5 fps (119/2s),
+        // decode=17 ms/frame (102% of budget < 125%), excess=272 ms, 1 stray drop -> MUST stay on Hybrid!
+        DecodeLoad fhd60;
+        EXPECT_FALSE(fhd60.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        for (int i = 0; i < 3; ++i) {
+            std::get<InboundVideo>(fhd60.stream.media).frames_dropped += 1;
+            observe_full_span(fhd60, 119);
+            EXPECT_FALSE(fhd60.sample(2.023, 0.272, 60, 4000, 119, false, 120u));
+        }
+
+        // 5) High-FPS 29 ms/frame under 5% packet loss or 10 NACKs/s -> MUST NOT trigger rate_exceeded!
+        DecodeLoad qhd_loss;
+        EXPECT_FALSE(qhd_loss.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        for (int i = 0; i < 3; ++i) {
+            qhd_loss.stream.packets_lost += 210; // ~5% loss
+            std::get<InboundVideo>(qhd_loss.stream.media).frames_dropped += 50;
+            observe_full_span(qhd_loss, 68);
+            EXPECT_FALSE(qhd_loss.sample(1.95, 3.50, 60, 4000, 68, false, 120u));
+        }
+
+        DecodeLoad qhd_nacks;
+        EXPECT_FALSE(qhd_nacks.sample(0.10, 0.01, 60, 4000, 120, true, 120u));
+        for (int i = 0; i < 3; ++i) {
+            qhd_nacks.stream.nack_count += 20; // 10 NACKs/s >= 8/s
+            std::get<InboundVideo>(qhd_nacks.stream.media).frames_dropped += 50;
+            observe_full_span(qhd_nacks, 68);
+            EXPECT_FALSE(qhd_nacks.sample(1.95, 3.50, 60, 4000, 68, false, 120u));
+        }
+    }
+
     struct ScreenRepair {
         InboundRtpStream stream = screen(120);
         ScreenPlayout playout;

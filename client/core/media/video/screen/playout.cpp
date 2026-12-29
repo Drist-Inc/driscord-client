@@ -14,6 +14,8 @@ namespace driscord::media::detail {
 
         constexpr uint32_t kSevereDropMinCount = 2;
         constexpr uint64_t kSevereDropRatioDenom = 4; // >= 25% of (dropped + decoded)
+        constexpr double kIntakeOverrunFactor = 1.25; // decode_time * received_fps >= 125% of wall time
+        constexpr double kRtpBehindMargin = 1.15; // require >= 15% overrun over RTP span (avoids 1080p60 17 ms blip)
 
         double milliseconds(double seconds) { return std::isfinite(seconds) && seconds > 0 ? seconds * 1000.0 : 0.0; }
 
@@ -97,16 +99,26 @@ namespace driscord::media::detail {
                                             current_video.frames_decoded >= *prev.frames_decoded;
             const uint32_t decoded_delta =
                 have_decoded_delta ? current_video.frames_decoded - *prev.frames_decoded : 0u;
-            const bool intake_behind = have_decoded_delta && prev.frames_received && current_video.frames_received &&
-                                       *current_video.frames_received >= *prev.frames_received &&
-                                       (*current_video.frames_received - *prev.frames_received) > decoded_delta;
+            const bool have_received_delta = prev.frames_received && current_video.frames_received &&
+                                             *current_video.frames_received >= *prev.frames_received;
+            const uint32_t received_frames_delta =
+                have_received_delta ? *current_video.frames_received - *prev.frames_received : 0u;
+            const bool intake_behind =
+                have_decoded_delta && have_received_delta && received_frames_delta > decoded_delta;
+            const bool clean_network = loss_fraction && std::isfinite(*loss_fraction) &&
+                                       *loss_fraction <= kScreenFastRepairMaxLossFraction && nacks_clean;
+            // Decoder cannot sustain the incoming frame rate even when per-frame decode time is under
+            // 35 ms (e.g. 1440p60 at 29 ms/frame vs 16.7 ms budget = 174%, while 1080p60 at 17 ms = 102%).
+            const bool rate_exceeded =
+                intake_behind && decoded_delta > 0 &&
+                busy * double(received_frames_delta) >= seconds * kIntakeOverrunFactor * double(decoded_delta);
+            const bool clean_rate_exceeded = clean_network && rate_exceeded;
 
             // Path 3: severe low-loss decoder-driven frame dropping even when WebRTC's frame
             // dropper caps jitter buffer excess below 150 ms.
-            const bool clean_network = loss_fraction && std::isfinite(*loss_fraction) &&
-                                       *loss_fraction <= kScreenFastRepairMaxLossFraction && nacks_clean;
             if (clean_network && intake_behind && decoded_delta > 0 &&
-                busy >= seconds * kScreenDecodeDropBusyFraction && (busy / double(decoded_delta)) >= slow_frame_min &&
+                busy >= seconds * kScreenDecodeDropBusyFraction &&
+                ((busy / double(decoded_delta)) >= slow_frame_min || rate_exceeded) &&
                 dropped_delta >= kSevereDropMinCount &&
                 uint64_t(dropped_delta) * kSevereDropRatioDenom >= uint64_t(dropped_delta) + decoded_delta) {
                 return true;
@@ -116,17 +128,17 @@ namespace driscord::media::detail {
             if (!excess || !std::isfinite(*excess) || *excess < excess_min)
                 return false;
 
-            // Path 1: slow-mo without frame drops (decoder busy >= 70% and falling behind RTP clock).
+            // Path 1: slow-mo without frame drops (decoder busy >= 70% and falling behind RTP clock or intake rate).
             const bool behind_rtp =
                 cadence.rtp_intervals > 0
-                    ? (busy > double(cadence.rtp_span_ticks) / kVideoRtpClockHz)
+                    ? (busy >= (double(cadence.rtp_span_ticks) / kVideoRtpClockHz) * kRtpBehindMargin)
                     : (allow_zero_rtp_fallback && emitted_delta > 0 && (busy / double(emitted_delta)) >= 0.5);
-            if (busy >= seconds * kScreenDecodeBusyFraction && behind_rtp)
+            if (busy >= seconds * kScreenDecodeBusyFraction && (behind_rtp || clean_rate_exceeded))
                 return true;
 
             // Path 2: decoder-saturated frame drops OR actively growing severe decode backlog.
             if (busy < seconds * kScreenDecodeDropBusyFraction || emitted_delta == 0 ||
-                (busy / double(emitted_delta)) < slow_frame_min)
+                ((busy / double(emitted_delta)) < slow_frame_min && !clean_rate_exceeded))
                 return false;
 
             const bool not_shrinking = !prev.last_excess_seconds || *excess >= *prev.last_excess_seconds;
