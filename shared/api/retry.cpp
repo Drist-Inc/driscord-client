@@ -145,6 +145,8 @@ namespace driscord::api {
             return std::nullopt;
         }
         auto failure = answered(*fault, reply.status, reply.body);
+        if (reply.status == 408 && failure.code.empty())
+            failure.code = "request_timeout";
         failure.retry_after = reply.retry_after;
         return failure;
     }

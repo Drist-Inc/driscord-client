@@ -3115,6 +3115,251 @@ namespace {
         api.fail(take(6, "🎉"), 403);
         EXPECT_EQ(m.messages().front().reactions, reactions({reaction("🎉", {7, 1})}));
         EXPECT_EQ(heard(), (Said{"conversation", "notice react failed"}));
+        EXPECT_TRUE(wakes.empty());
+    }
+
+    TEST_F(MessagesTest, AReactionTimeoutRetriesTheSameChangeOnceWithoutFlicker) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.reply(encode(op), {.failure = api::Failure{.fault = api::Fault::Offline, .code = "request_timeout"}});
+        m.react(op.message_id, op.emoji, false);
+        EXPECT_TRUE(pending_actions().empty());
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
+        EXPECT_EQ(heard(), Said{"conversation"});
+        ASSERT_EQ(wakes.size(), 1u);
+        EXPECT_EQ(wakes.front().first, now + api::backoff_delay(0));
+        wakes.front().second();
+        EXPECT_EQ(api.asked<handlers::ChannelMessageReactionPut>(), std::vector{op});
+        api.done(op);
+        EXPECT_TRUE(heard().empty());
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
+        m.react(op.message_id, op.emoji, false);
+        EXPECT_EQ(api.count(take(6, "👍")), 1u);
+    }
+
+    TEST_F(MessagesTest, GatewayConfirmationPreventsASecondWriteAfterALostReply) {
+        open({6});
+        auto update = channel_message(6, kPeer.value, "m6");
+        m.react(update.id, "👍", true);
+        update.reactions = reactions({reaction("👍", {7, 1})});
+        m.received(update);
+        said.clear();
+        api.fail(put(6, "👍"));
+        EXPECT_TRUE(wakes.empty());
+        EXPECT_EQ(m.messages().front().reactions, update.reactions);
+        EXPECT_TRUE(heard().empty());
+
+        m.react(update.id, "👍", false);
+        api.fail(take(6, "👍"), 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        update.reactions = reactions({reaction("👍", {7})});
+        m.received(update);
+        said.clear();
+        wakes.back().second();
+        EXPECT_TRUE(pending_actions().empty());
+        EXPECT_EQ(m.messages().front().reactions, update.reactions);
+        EXPECT_TRUE(heard().empty());
+    }
+
+    TEST_F(MessagesTest, LostReactionRepliesCheckOnlyOurEmojiOnTheRequestedMessage) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.fail(op, 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        wakes.front().second();
+        api.fail(op);
+        EXPECT_EQ(wakes.size(), 1u);
+        const handlers::ChannelMessagesBrowse check{.server_id = kServer,
+                                                    .channel_id = kChannel,
+                                                    .body = {.around = op.message_id, .limit = 1}};
+        ASSERT_EQ(api.count(check), 1u);
+        auto updated = channel_message(6, kPeer.value, "newer");
+        updated.reactions = reactions({reaction("🎉", {7})});
+        m.received(updated);
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("🎉", {7}), reaction("👍", {1})}));
+        said.clear();
+        auto snapshot = page({6});
+        snapshot.messages.front().reactions = reactions({reaction("👍", {1})});
+        api.answer(check, snapshot);
+        EXPECT_EQ(m.messages().front().content, "newer");
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("🎉", {7}), reaction("👍", {1})}));
+        EXPECT_TRUE(heard().empty());
+    }
+
+    TEST_F(MessagesTest, HistoryLoadingKeepsRecoveredReactionsAndDiscardsRolledBackOnes) {
+        open({6}, true);
+        m.react(handlers::MessageId{6}, "👍", true);
+        m.react(handlers::MessageId{6}, "🎉", true);
+        api.fail(put(6, "👍"), 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        wakes.front().second();
+        m.older();
+        auto update = channel_message(6, kPeer.value, "newer");
+        update.reactions = reactions({reaction("😀", {7})});
+        m.received(update);
+        api.done(put(6, "👍"));
+        api.fail(put(6, "🎉"), 429);
+        const auto expected = reactions({reaction("😀", {7}), reaction("👍", {1})});
+        EXPECT_EQ(m.messages().front().reactions, expected);
+        api.answer(history(6), page({5}));
+        EXPECT_EQ(m.messages().front().reactions, expected);
+    }
+
+    TEST_F(MessagesTest, HistoryLoadingDoesNotUndoAReactionStartedAfterAGatewayUpdate) {
+        open({6}, true);
+        m.older();
+        m.received(channel_message(6, kPeer.value, "newer"));
+        m.react(handlers::MessageId{6}, "👍", true);
+        api.fail(put(6, "👍"), 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        api.answer(history(6), page({5}));
+        EXPECT_EQ(m.messages().front().content, "newer");
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
+        wakes.front().second();
+        api.done(put(6, "👍"));
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
+    }
+
+    TEST_F(MessagesTest, AnOffscreenGatewayUpdateCannotResurrectARefusedReaction) {
+        open({6});
+        m.react(handlers::MessageId{6}, "👍", true);
+        m.jump(handlers::MessageId{7});
+        const handlers::ChannelMessagesBrowse around{
+            .server_id = kServer,
+            .channel_id = kChannel,
+            .body = {.around = handlers::MessageId{7}, .limit = message_config::kPage}};
+        api.answer(around, page({7}, true));
+        m.older();
+        m.received(channel_message(6, kPeer.value, "newer"));
+        api.fail(put(6, "👍"), 403);
+        api.answer(history(7), page({6}));
+        ASSERT_EQ(ids(), (Ids{7, 6}));
+        EXPECT_EQ(m.messages().back().content, "newer");
+        EXPECT_EQ(m.messages().back().reactions, std::nullopt);
+    }
+
+    TEST_F(MessagesTest, AFailedSecureConnectionDoesNotRepeatAReaction) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        said.clear();
+        api.reply(encode(op),
+                  {.failure = api::Failure{.fault = api::Fault::Offline, .code = "secure_connection_failed"}});
+        EXPECT_TRUE(wakes.empty());
+        EXPECT_EQ(m.messages().front().reactions, std::nullopt);
+        EXPECT_EQ(heard(), (Said{"conversation", "notice react failed"}));
+    }
+
+    TEST_F(MessagesTest, FailedReactionRecoveryRollsBackOnceAndReleasesTheEmoji) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.fail(op);
+        ASSERT_EQ(wakes.size(), 1u);
+        wakes.front().second();
+        api.fail(op, 408);
+        EXPECT_EQ(heard(), Said{"conversation"});
+        const handlers::ChannelMessagesBrowse check{.server_id = kServer,
+                                                    .channel_id = kChannel,
+                                                    .body = {.around = op.message_id, .limit = 1}};
+        api.fail(check);
+        EXPECT_EQ(m.messages().front().reactions, std::nullopt);
+        EXPECT_EQ(heard(), (Said{"conversation", "notice react failed"}));
+        EXPECT_EQ(wakes.size(), 1u);
+        m.react(op.message_id, op.emoji, true);
+        EXPECT_EQ(api.count(op), 1u);
+    }
+
+    TEST_F(MessagesTest, GatewayConfirmationWinsOverAnOlderDirectReactionCheck) {
+        open_direct({5});
+        const handlers::DmMessageReactionDelete op{.user_id = kPeer,
+                                                   .message_id = handlers::MessageId{5},
+                                                   .emoji = "👍"};
+        auto before = direct_page({5});
+        before.messages.front().reactions = reactions({reaction("👍", {1, 7})});
+        m.received(before.messages.front());
+        m.react(op.message_id, op.emoji, false);
+        api.fail(op, 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        wakes.front().second();
+        api.fail(op, 429);
+        const handlers::DmMessagesBrowse check{.user_id = kPeer, .body = {.around = op.message_id, .limit = 1}};
+        ASSERT_EQ(api.count(check), 1u);
+        auto removed = before.messages.front();
+        removed.reactions = reactions({reaction("👍", {7})});
+        m.received(removed);
+        said.clear();
+        api.answer(check, before);
+        EXPECT_EQ(m.messages().front().reactions, removed.reactions);
+        EXPECT_TRUE(heard().empty());
+    }
+
+    TEST_F(MessagesTest, AGroupReactionIsNotConfirmedByAnotherUsersEmoji) {
+        m.groups({group_conversation()});
+        m.open_group(kGroup);
+        auto message = group_message(5);
+        api.answer(group_history(), handlers::MessagePage{.messages = {message}, .has_more = false});
+        const handlers::ConversationMessageReactionPut op{.conversation_id = kGroup,
+                                                          .message_id = message.id,
+                                                          .emoji = "👍"};
+        m.react(message.id, op.emoji, true);
+        api.fail(op, 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        wakes.front().second();
+        api.fail(op, 408);
+        const handlers::ConversationMessagesBrowse check{.conversation_id = kGroup,
+                                                         .body = {.around = message.id, .limit = 1}};
+        message.reactions = reactions({reaction("👍", {7})});
+        said.clear();
+        api.answer(check, handlers::MessagePage{.messages = {message}, .has_more = false});
+        EXPECT_EQ(m.messages().front().reactions, std::nullopt);
+        EXPECT_EQ(heard(), (Said{"conversation", "notice react failed"}));
+    }
+
+    TEST_F(MessagesTest, ADelayedReactionCannotFollowUsBackIntoTheSameChat) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.fail(op, 408);
+        ASSERT_EQ(wakes.size(), 1u);
+        m.close();
+        open({6});
+        m.react(op.message_id, op.emoji, true);
+        wakes.front().second();
+        EXPECT_EQ(api.count(op), 1u);
+        api.done(op);
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
+    }
+
+    TEST_F(MessagesTest, ARemovedMessageCancelsItsDelayedReaction) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.fail(op);
+        ASSERT_EQ(wakes.size(), 1u);
+        m.deleted(op.message_id);
+        said.clear();
+        wakes.front().second();
+        EXPECT_TRUE(pending_actions().empty());
+        EXPECT_TRUE(heard().empty());
+    }
+
+    TEST_F(MessagesTest, AReactionRetryCannotOutliveTheTransportThatScheduledIt) {
+        open({6});
+        const auto op = put(6, "👍");
+        m.react(op.message_id, op.emoji, true);
+        api.fail(op);
+        ASSERT_EQ(wakes.size(), 1u);
+        m.pause();
+        m.resume();
+        api.answer(history(), page({6}));
+        m.react(op.message_id, op.emoji, true);
+        wakes.front().second();
+        EXPECT_EQ(api.count(op), 1u);
+        api.done(op);
+        EXPECT_EQ(m.messages().front().reactions, reactions({reaction("👍", {1})}));
     }
 
     TEST_F(MessagesTest, ReactionsInAConversationUseItsOperations) {

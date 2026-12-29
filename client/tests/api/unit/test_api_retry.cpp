@@ -41,6 +41,16 @@ namespace {
         EXPECT_EQ(failure_of({.failure = original}), original);
     }
 
+    TEST(ApiRetry, AProxyTimeoutHasTheSameReasonAsATransportTimeout) {
+        const auto timeout = failure_of({.status = 408, .body = "<html>Request Timeout</html>"});
+        ASSERT_TRUE(timeout);
+        EXPECT_EQ(timeout->status, 408);
+        EXPECT_EQ(timeout->code, "request_timeout");
+        const auto named = failure_of({.status = 408, .body = R"({"code":"upstream_timeout"})"});
+        ASSERT_TRUE(named);
+        EXPECT_EQ(named->code, "upstream_timeout");
+    }
+
     TEST(ApiRetry, ASuccessIsNoFailureWhateverItsBody) {
         EXPECT_EQ(failure_of({.status = 200, .body = "<html>portal</html>"}), std::nullopt);
     }

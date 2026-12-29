@@ -212,7 +212,7 @@ namespace driscord::messages {
         void edit_last();
         void compose_new();
         void remove(handlers::MessageId message);
-        void react(handlers::MessageId message, const std::string& emoji, bool on);
+        void react(handlers::MessageId message, std::string emoji, bool on);
         void seen(handlers::MessageId newest);
 
         void attach(const std::string& path, const std::string& name, std::int64_t size);
@@ -626,8 +626,14 @@ namespace driscord::messages {
         void read_state(handlers::Message& message, bool preserve = false);
         [[nodiscard]] std::int64_t cleared_through(handlers::ConversationId conversation) const;
         [[nodiscard]] handlers::Message* held(handlers::MessageId message);
-        bool mark_reaction(handlers::MessageId message, const std::string& emoji, bool on);
-        void reacted(handlers::MessageId message, const std::string& emoji, bool on, const api::Failure* failure);
+        bool mark_reaction(handlers::Message& message, const std::string& emoji, bool on) const;
+        [[nodiscard]] std::optional<bool> pending_reaction(handlers::MessageId message, const std::string& emoji);
+        void send_reaction(handlers::MessageId message, const std::string& emoji, api::Attempt attempt);
+        void reacted(handlers::MessageId message,
+                     const std::string& emoji,
+                     api::Attempt attempt,
+                     const api::Failure* failure);
+        void finish_reaction(handlers::MessageId message, const std::string& emoji, const api::Failure* failure);
 
         bool mark_direct(const handlers::Message& message, handlers::UserId other);
         bool mark_group(const handlers::Message& message);
@@ -748,7 +754,11 @@ namespace driscord::messages {
         };
         std::map<handlers::MessageId, PendingPin> pinning_;
         std::uint64_t pin_serial_ = 0;
-        std::set<std::pair<handlers::MessageId, std::string>> reacting_;
+        struct PendingReaction {
+            bool on;
+            bool confirmed = false;
+        };
+        std::map<std::pair<handlers::MessageId, std::string>, PendingReaction> reacting_;
         std::map<handlers::MessageId, PendingEdit> editing_;
         std::uint64_t edit_serial_ = 0;
     };

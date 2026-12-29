@@ -10,6 +10,22 @@
 #include <string_view>
 
 namespace driscord::messages {
+    namespace {
+        bool has_reaction(const handlers::Message& message, const std::string& emoji, handlers::UserId user) {
+            if (!message.reactions)
+                return false;
+            const auto& reactions = *message.reactions;
+            const auto at = std::ranges::find(reactions, emoji, &handlers::Reaction::emoji);
+            return at != reactions.end() && std::ranges::find(at->user_ids, user) != at->user_ids.end();
+        }
+
+        bool uncertain_reaction(const api::Failure& failure) {
+            if (failure.status)
+                return *failure.status == 408;
+            return failure.fault == api::Fault::Offline &&
+                   (failure.code.empty() || failure.code == "request_timeout" || failure.code == "connection_failed");
+        }
+    } // namespace
 
     bool Messages::TimelineHistory::patch_message(const Timeline& key,
                                                   const Timeline& active_key,
@@ -856,10 +872,26 @@ namespace driscord::messages {
             typing_.stopped(message.author_id);
             discovery_.received(message);
         }
+        const bool visible = view_ == View::Latest || held(message.id);
+        // Keep pending changes visible over unrelated updates. Only the server can confirm them.
+        if (key == current_ && visible && !reacting_.empty()) {
+            for (auto it = reacting_.lower_bound({message.id, {}});
+                 it != reacting_.end() && it->first.first == message.id;
+                 ++it) {
+                auto& [reaction, change] = *it;
+                if (change.confirmed)
+                    continue;
+                const auto& emoji = reaction.second;
+                if (has_reaction(message, emoji, self_) == change.on)
+                    change.confirmed = true;
+                else
+                    mark_reaction(message, emoji, change.on);
+            }
+        }
         const bool root = thread_root() == message.id;
         if (root)
             thread_message_ = message;
-        const bool window = history_.receive(key, current_, view_ == View::Latest || held(message.id), message);
+        const bool window = history_.receive(key, current_, visible, message);
         const bool channel = key.kind == Place::Channel;
         const bool marks = channel                    ? read_state_.mark_channel(key, message, self_, thread_root())
                            : key.kind == Place::Group ? mark_group(message)
@@ -1318,22 +1350,46 @@ namespace driscord::messages {
         LOG_ERROR() << "Messages: unknown place " << static_cast<int>(current_.kind);
     }
 
-    void Messages::react(handlers::MessageId message, const std::string& emoji, bool on) {
+    void Messages::react(handlers::MessageId message, std::string emoji, bool on) {
         if (!live() || restored())
             return;
         const auto* shown = held(message);
         if (shown == nullptr || shown->kind == handlers::MessageKind::Call || emoji_graphic(emoji).empty() ||
-            reacting_.contains({message, emoji}) || !mark_reaction(message, emoji, on))
+            reacting_.contains({message, emoji}) || has_reaction(*shown, emoji, self_) == on)
             return;
-        reacting_.emplace(message, emoji);
+        history_.patch_message(current_, current_, message, [this, &emoji, on](handlers::Message& row) {
+            return mark_reaction(row, emoji, on);
+        });
+        reacting_.emplace(std::pair{message, emoji}, PendingReaction{.on = on});
+        const auto generation = generation_;
+        const auto transport = transport_generation_;
         say(listener_.conversation);
-        const auto answered = [this, generation = generation_, message, emoji, on](const auto& reply) {
+        if (live() && generation == generation_ && transport == transport_generation_)
+            send_reaction(message, emoji, api::Attempt::First);
+    }
+
+    std::optional<bool> Messages::pending_reaction(handlers::MessageId message, const std::string& emoji) {
+        const auto pending = reacting_.find({message, emoji});
+        if (pending == reacting_.end())
+            return std::nullopt;
+        if (pending->second.confirmed || restored() || !held(message)) {
+            reacting_.erase(pending);
+            return std::nullopt;
+        }
+        return pending->second.on;
+    }
+
+    void Messages::send_reaction(handlers::MessageId message, const std::string& emoji, api::Attempt attempt) {
+        const auto on = pending_reaction(message, emoji);
+        if (!on.has_value())
+            return;
+        const auto answered = [this, generation = generation_, message, emoji, attempt](const auto& reply) {
             if (generation == generation_)
-                reacted(message, emoji, on, reply ? nullptr : &reply.error());
+                reacted(message, emoji, attempt, reply ? nullptr : &reply.error());
         };
         switch (current_.kind) {
             case Place::Channel:
-                if (on)
+                if (*on)
                     return ask(&handlers::RestApi::channel_message_reaction_put,
                                handlers::ChannelMessageReactionPut{.server_id = current_.server,
                                                                    .channel_id = current_.channel,
@@ -1347,7 +1403,7 @@ namespace driscord::messages {
                                                                   .emoji = emoji},
                            answered);
             case Place::Direct:
-                if (on)
+                if (*on)
                     return ask(
                         &handlers::RestApi::dm_message_reaction_put,
                         handlers::DmMessageReactionPut{.user_id = current_.peer, .message_id = message, .emoji = emoji},
@@ -1357,7 +1413,7 @@ namespace driscord::messages {
                     handlers::DmMessageReactionDelete{.user_id = current_.peer, .message_id = message, .emoji = emoji},
                     answered);
             case Place::Group:
-                if (on)
+                if (*on)
                     return ask(&handlers::RestApi::conversation_message_reaction_put,
                                handlers::ConversationMessageReactionPut{.conversation_id = current_.group,
                                                                         .message_id = message,
@@ -1374,11 +1430,10 @@ namespace driscord::messages {
         LOG_ERROR() << "Messages: unknown place " << static_cast<int>(current_.kind);
     }
 
-    bool Messages::mark_reaction(handlers::MessageId message, const std::string& emoji, bool on) {
-        auto* shown = held(message);
-        if (shown == nullptr || (!on && !shown->reactions))
+    bool Messages::mark_reaction(handlers::Message& message, const std::string& emoji, bool on) const {
+        if (!on && !message.reactions)
             return false;
-        auto& reactions = shown->reactions ? *shown->reactions : shown->reactions.emplace();
+        auto& reactions = message.reactions ? *message.reactions : message.reactions.emplace();
         const auto reaction = std::ranges::find(reactions, emoji, &handlers::Reaction::emoji);
         if (on) {
             if (reaction == reactions.end()) {
@@ -1395,18 +1450,64 @@ namespace driscord::messages {
         if (reaction->user_ids.empty())
             reactions.erase(reaction);
         if (reactions.empty())
-            shown->reactions.reset();
+            message.reactions.reset();
         return true;
     }
 
-    void
-    Messages::reacted(handlers::MessageId message, const std::string& emoji, bool on, const api::Failure* failure) {
-        reacting_.erase({message, emoji});
-        if (!failure)
+    void Messages::reacted(handlers::MessageId message,
+                           const std::string& emoji,
+                           api::Attempt attempt,
+                           const api::Failure* failure) {
+        if (!failure || (attempt == api::Attempt::First && !uncertain_reaction(*failure)))
+            return finish_reaction(message, emoji, failure);
+        if (!pending_reaction(message, emoji).has_value())
             return;
-        if (mark_reaction(message, emoji, !on))
+        // PUT and DELETE set the requested state, even if the first response was lost.
+        if (attempt == api::Attempt::First && ports_.wake && !failure->retry_after) {
+            ports_.wake(ports_.now() + api::backoff_delay(0),
+                        [this,
+                         alive = std::weak_ptr(alive_),
+                         generation = generation_,
+                         transport = transport_generation_,
+                         message,
+                         emoji] {
+                            if (!alive.expired() && live() && generation == generation_ &&
+                                transport == transport_generation_)
+                                send_reaction(message, emoji, api::Attempt::Again);
+                        });
+            return;
+        }
+        // Even a refused retry cannot tell us whether the original request succeeded.
+        if (!browse({.around = message, .limit = 1}, [this, message, emoji, failure = *failure](const auto& page) {
+                const auto on = pending_reaction(message, emoji);
+                if (!on.has_value())
+                    return;
+                if (page) {
+                    const auto& messages = page->messages;
+                    const auto at = std::ranges::find(messages, message, &handlers::Message::id);
+                    if (at != messages.end() && has_reaction(*at, emoji, self_) == *on)
+                        return finish_reaction(message, emoji, nullptr);
+                }
+                finish_reaction(message, emoji, &failure);
+            }))
+            finish_reaction(message, emoji, failure);
+    }
+
+    void Messages::finish_reaction(handlers::MessageId message, const std::string& emoji, const api::Failure* failure) {
+        const auto pending = reacting_.extract({message, emoji});
+        if (pending.empty() || restored() || !held(message))
+            return;
+        const auto& change = pending.mapped();
+        if (!failure && change.confirmed)
+            return;
+        const auto generation = generation_;
+        const bool on = failure ? !change.on : change.on;
+        if (history_.patch_message(current_, current_, message, [this, &emoji, on](handlers::Message& row) {
+                return mark_reaction(row, emoji, on);
+            }))
             say(listener_.conversation);
-        notice(Problem::ReactFailed, *failure);
+        if (failure && generation == generation_)
+            notice(Problem::ReactFailed, *failure);
     }
 
     std::optional<Messages::AttachmentSource> Messages::attachment_source(handlers::AttachmentId id) const {
