@@ -601,21 +601,28 @@ namespace driscord::media::detail {
     const livekit::SessionDescription& SubscriberNegotiation::last_answer() const { return last_answer_; }
 
     ScreenCodecSwitch::ScreenCodecSwitch(Clock::time_point now)
-        : ScreenCodecSwitch(Phase::Removing, VideoCodec::H264, now) {}
+        : ScreenCodecSwitch(Phase::Removing, VideoCodec::H264, now, 0) {}
 
-    ScreenCodecSwitch::ScreenCodecSwitch(Phase phase, VideoCodec target, Clock::time_point now)
+    ScreenCodecSwitch::ScreenCodecSwitch(Phase phase,
+                                         VideoCodec target,
+                                         Clock::time_point now,
+                                         uint64_t min_receiver_gen)
         : phase_(phase)
         , target_(target)
+        , min_receiver_gen_(min_receiver_gen)
         , started_at_(now)
         , deadline_(now + livekit_config::kNegotiationTimeout) {}
 
-    ScreenCodecSwitch ScreenCodecSwitch::inherited_h264(Clock::time_point now) {
-        return ScreenCodecSwitch(Phase::Starting, VideoCodec::H264, now);
+    ScreenCodecSwitch ScreenCodecSwitch::inherited_h264(Clock::time_point now, uint64_t min_receiver_gen) {
+        return ScreenCodecSwitch(Phase::Starting, VideoCodec::H264, now, min_receiver_gen);
     }
 
     bool ScreenCodecSwitch::removing() const { return phase_ == Phase::Removing || phase_ == Phase::Removed; }
     bool ScreenCodecSwitch::use_h264() const { return !removing() && target_ == VideoCodec::H264; }
     bool ScreenCodecSwitch::settled() const { return phase_ == Phase::Settled; }
+    bool ScreenCodecSwitch::is_replacement_receiver(uint64_t receiver_gen) const {
+        return phase_ == Phase::Starting && receiver_gen > min_receiver_gen_;
+    }
     bool ScreenCodecSwitch::frame_after_start(Clock::time_point at) const {
         return phase_ == Phase::Starting && at >= started_at_;
     }
@@ -625,11 +632,12 @@ namespace driscord::media::detail {
             phase_ = Phase::Removed;
     }
 
-    bool ScreenCodecSwitch::answered(Clock::time_point now) {
+    bool ScreenCodecSwitch::answered(Clock::time_point now, uint64_t min_receiver_gen) {
         if (phase_ != Phase::Removed)
             return false;
         if (target_ == VideoCodec::H264) {
             phase_ = Phase::Starting;
+            min_receiver_gen_ = min_receiver_gen;
             started_at_ = now;
         } else {
             phase_ = Phase::Settled;

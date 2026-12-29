@@ -559,7 +559,10 @@ namespace {
         const auto timeout = livekit_config::kNegotiationTimeout;
         Switch fallback(start);
         fallback.receiver_removed();
-        ASSERT_TRUE(fallback.answered(start + 1s));
+        ASSERT_TRUE(fallback.answered(start + 1s, /*min_receiver_gen=*/5));
+        EXPECT_FALSE(fallback.is_replacement_receiver(4));
+        EXPECT_FALSE(fallback.is_replacement_receiver(5));
+        EXPECT_TRUE(fallback.is_replacement_receiver(6));
         EXPECT_FALSE(fallback.frame_after_start(start));
         EXPECT_TRUE(fallback.frame_after_start(start + 1s));
         EXPECT_TRUE(fallback.frame_after_start(start + 2s));
@@ -4539,6 +4542,82 @@ namespace {
         EXPECT_EQ(sub_count("TR_bob_screen", false), 0);
         EXPECT_EQ(sub_count("TR_bob_audio", false), 0);
         EXPECT_EQ(subscription_failures.load(), 0);
+
+        // Unwatch + rewatch after rollback preserves the HybridTile rollback decision: a subsequent
+        // SE_CODEC_UNSUPPORTED is not intercepted as a second H.264 rollback loop.
+        client.watch("bob", false);
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", false) == 1; }));
+        client.watch("bob", true);
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", true) == 3; }));
+        client.disconnect();
+    }
+
+    TEST(LiveKitMedia, UnwatchAndRewatchH264StartsFreshTrackedAttemptWithRollback) {
+        auto config = test_util::headless_audio_runtime();
+        config.audio_routing = WebRtcRuntimeConfig::AudioRouting::Tracks;
+        WebRtcRuntime runtime(config);
+        auto socket = std::make_shared<Socket>();
+        std::atomic<int> subscription_failures{0};
+        LiveKitClient::Callbacks callbacks;
+        callbacks.on_subscription_failed = [&](const LiveKitTrack&) { ++subscription_failures; };
+        LiveKitClient client(runtime, socket, std::move(callbacks));
+        client.set_avoid_hybrid_tile(true);
+        client.watch("bob", true);
+        client.connect("ws://localhost:7880", "token");
+        ASSERT_TRUE(socket->wait_open(1));
+
+        livekit::ParticipantInfo bob;
+        bob.set_sid("PA_bob");
+        bob.set_identity("bob");
+        bob.set_state(livekit::ParticipantInfo::ACTIVE);
+        auto* screen_video = bob.add_tracks();
+        screen_video->set_sid("TR_bob_screen");
+        screen_video->set_type(livekit::VIDEO);
+        screen_video->set_source(livekit::SCREEN_SHARE);
+        screen_video->add_codecs()->set_mime_type("video/HYBRIDTILE1");
+        screen_video->add_codecs()->set_mime_type("video/H264");
+        auto* screen_audio = bob.add_tracks();
+        screen_audio->set_sid("TR_bob_audio");
+        screen_audio->set_type(livekit::AUDIO);
+        screen_audio->set_source(livekit::SCREEN_SHARE_AUDIO);
+
+        livekit::SignalResponse response;
+        auto* join = response.mutable_join();
+        join->mutable_participant()->set_sid("PA_me");
+        join->set_subscriber_primary(true);
+        *join->add_other_participants() = bob;
+        socket->receive(response);
+
+        const auto sub_count = [&](const std::string& sid, bool subscribe) {
+            int count = 0;
+            for (const auto& req : socket->requests()) {
+                if (!req.has_subscription() || req.subscription().subscribe() != subscribe)
+                    continue;
+                for (const auto& item : req.subscription().track_sids()) {
+                    if (item == sid)
+                        ++count;
+                }
+            }
+            return count;
+        };
+
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", true) == 1; }));
+        // Unwatch clears the H.264 entry; rewatch must create a fresh tracked inherited_h264 entry.
+        client.watch("bob", false);
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", false) == 1; }));
+        client.watch("bob", true);
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", true) == 2; }));
+
+        // SFU rejecting H.264 on the rewatch must roll back cleanly without dropping audio.
+        response.Clear();
+        auto* sub_resp = response.mutable_subscription_response();
+        sub_resp->set_track_sid("TR_bob_screen");
+        sub_resp->set_err(livekit::SE_CODEC_UNSUPPORTED);
+        socket->receive(response);
+
+        ASSERT_TRUE(test_util::wait_until([&] { return sub_count("TR_bob_screen", true) == 3; }));
+        EXPECT_EQ(subscription_failures.load(), 0);
+        EXPECT_EQ(sub_count("TR_bob_audio", false), 1); // Only from the explicit unwatch, never from rollback.
         client.disconnect();
     }
 

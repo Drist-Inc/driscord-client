@@ -102,7 +102,8 @@ namespace {
         DecodeLoad stall;
         EXPECT_FALSE(stall.sample(1.90, 12.0, 120, 2000, 72));
         EXPECT_TRUE(stall.sample(1.90, 15.0, 120, 0, 72));
-        EXPECT_TRUE(stall.sample(1.90, 18.0, 120, 0, 72, false));
+        // Extreme stall where < 2 frames rendered in the window (avg >= 500ms/frame).
+        EXPECT_TRUE(stall.sample(1.90, 18.0, 120, 0, 2, false));
 
         // Two consecutive zero-packet draining intervals alone must also trigger overload.
         DecodeLoad pure_drain;
@@ -138,6 +139,19 @@ namespace {
         EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 2000, 120));
         EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 0, 120));
         EXPECT_FALSE(fast_drain.sample(1.92, 0.6, 60, 0, 120));
+
+        // Continuous 10 FPS (100ms intervals, >= kCaptureIdleRepeatEvery) keeping pace during zero-packet drain
+        // uses unclamped RTP span (2.0s) and must NOT false-positive.
+        DecodeLoad low_fps_10;
+        EXPECT_FALSE(low_fps_10.sample(1.90, 0.6, 10, 2000, 20));
+        EXPECT_FALSE(low_fps_10.sample(1.90, 0.6, 10, 0, 20));
+        EXPECT_FALSE(low_fps_10.sample(1.90, 0.6, 10, 0, 20));
+
+        // Continuous 2 FPS (500ms intervals) keeping pace during zero-packet drain must also NOT false-positive.
+        DecodeLoad low_fps_2;
+        EXPECT_FALSE(low_fps_2.sample(1.90, 0.6, 2, 2000, 4));
+        EXPECT_FALSE(low_fps_2.sample(1.90, 0.6, 2, 0, 4));
+        EXPECT_FALSE(low_fps_2.sample(1.90, 0.6, 2, 0, 4));
     }
 
     TEST(ScreenPlayout, CodecChangeAndTargetCounterResetDoNotTriggerOverload) {
@@ -150,10 +164,14 @@ namespace {
         EXPECT_FALSE(switched.sample());
         EXPECT_TRUE(switched.sample());
 
-        // An independently reset target delay counter must not fabricate fake excess delay.
+        // An independently reset target delay counter (strictly negative target delta) must not fabricate
+        // fake excess delay even when (delay_delta - target_delta) / emitted would exceed 150ms.
         DecodeLoad target_reset;
-        EXPECT_FALSE(target_reset.sample(1.92, 0.6, 60));
+        target_reset.stream.jitter_buffer_delay_seconds = 100.0;
+        target_reset.stream.jitter_buffer_target_delay_seconds = 100.0;
+        EXPECT_FALSE(target_reset.sample(1.92, 0.6, 60)); // target becomes 101.28
         target_reset.stream.jitter_buffer_target_delay_seconds = 0.0;
+        // Next sample adds +1.28 to target (1.28 < 101.28 -> target_delta = -100.0) and +1.28 to delay (0 excess).
         EXPECT_FALSE(target_reset.sample(1.92, 0.0, 60));
     }
 

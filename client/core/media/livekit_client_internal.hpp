@@ -457,6 +457,7 @@ namespace driscord::media {
             std::optional<LiveKitTrack> track;
             // Local detach can precede WebRTC's removal notification.
             std::string screen_sid;
+            uint64_t generation = 0;
             std::unique_ptr<detail::RemoteVideoSink> video;
             std::shared_ptr<detail::RemoteAudioSink> audio;
             std::shared_ptr<ObservedFrame> frame;
@@ -568,6 +569,8 @@ namespace driscord::media {
         void reconcile_subscriptions();
         void retry_screen_with_h264(std::string sid);
         void set_avoid_hybrid_tile(bool avoid);
+        void apply_avoid_hybrid_tile(const Stats* current_stats = nullptr);
+        [[nodiscard]] bool has_pending_screen_switch() const;
         void watch(std::string identity, bool enabled);
         void watch_video(std::string identity, bool enabled);
         void set_camera_disabled(std::string identity, bool disabled);
@@ -645,6 +648,7 @@ namespace driscord::media {
         std::uint64_t resume_serial = 0;
         std::uint64_t resume_wait = 0;
         std::map<const webrtc::RtpReceiverInterface*, Remote> remotes;
+        uint64_t remote_generation = 0;
         std::map<AudioReceiverKey, std::set<const webrtc::RtpReceiverInterface*>> audio_receivers_by_key;
         std::map<std::string, Sound> voices;
         std::map<std::string, Sound> streams;

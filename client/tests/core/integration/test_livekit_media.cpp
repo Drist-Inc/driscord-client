@@ -4117,12 +4117,98 @@ namespace {
         viewer.set_avoid_hybrid_tile(true);
         ASSERT_TRUE(test_util::wait_until([&] { return decoded_screen(stats(viewer), sid, "video/H264"); }, 30s))
             << sent.errors() << received.errors() << server.log();
+        ASSERT_TRUE(test_util::wait_until([&] { return viewer.ready_for_handoff({}); }, 10s))
+            << sent.errors() << received.errors() << server.log();
 
         frames.stop();
         publisher.disconnect();
         viewer.disconnect();
         ASSERT_TRUE(test_util::wait_until(
             [&] { return !publisher_runtime.sessions_open() && !viewer_runtime.sessions_open(); }));
+    }
+
+    TEST(LiveKitIntegration, HybridTileSettledFallbackAlsoReconcilesConcurrentScreen) {
+        const auto binary = env_var("DRISCORD_LIVEKIT_SERVER");
+        if (binary.empty())
+            GTEST_SKIP() << "Set DRISCORD_LIVEKIT_SERVER to livekit-server";
+        const auto formats = webrtc::CreateBuiltinVideoEncoderFactory()->GetSupportedFormats();
+        if (std::ranges::none_of(formats, [](const auto& format) { return format.name == "H264"; }))
+            GTEST_SKIP() << "SDK built without H.264";
+        LiveKitServer server;
+        ASSERT_TRUE(server.start(binary)) << server.log();
+
+        Heard sent_a, sent_b, received;
+        WebRtcRuntime pub_a_rt(test_util::livekit_runtime_config());
+        WebRtcRuntime pub_b_rt(test_util::livekit_runtime_config());
+        WebRtcRuntime viewer_rt(test_util::livekit_runtime_config());
+        ScreenCapture cap_a(pub_a_rt, {}, 20);
+        ScreenCapture cap_b(pub_b_rt, {}, 20);
+        LiveKitClient pub_a(pub_a_rt, std::make_shared<TestSignalingSocket>(), sent_a.callbacks());
+        LiveKitClient pub_b(pub_b_rt, std::make_shared<TestSignalingSocket>(), sent_b.callbacks());
+        LiveKitClient viewer(viewer_rt, std::make_shared<TestSignalingSocket>(), received.callbacks());
+        pub_a.connect(server.url(), server.token("alice"));
+        pub_b.connect(server.url(), server.token("carol"));
+        viewer.connect(server.url(), server.token("bob"));
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return sent_a.counts().joins && sent_b.counts().joins && received.counts().joins;
+        })) << sent_a.errors()
+            << sent_b.errors() << received.errors() << server.log();
+        if (!server_advertises_hybrid_tile(sent_a))
+            GTEST_SKIP() << "LiveKit server does not advertise video/HYBRIDTILE1";
+
+        viewer.watch("alice", true);
+        viewer.watch("carol", true);
+        pub_a.publish_screen(cap_a, VideoCodec::HybridTile);
+        pub_b.publish_screen(cap_b, VideoCodec::HybridTile);
+        test_util::PacedFeed feed_a(50ms, [&](size_t i) {
+            const auto frame = test_util::make_bgra_frame(640, 360, 70, i);
+            (void) cap_a.submit_bgra_frame(frame, 640, 360, 640 * 4, (i + 1) * 50'000);
+        });
+        test_util::PacedFeed feed_b(50ms, [&](size_t i) {
+            const auto frame = test_util::make_bgra_frame(640, 360, 140, i);
+            (void) cap_b.submit_bgra_frame(frame, 640, 360, 640 * 4, (i + 1) * 50'000);
+        });
+        ASSERT_TRUE(test_util::wait_until([&] {
+            return !sent_a.sid(livekit::SCREEN_SHARE).empty() && !sent_b.sid(livekit::SCREEN_SHARE).empty();
+        })) << sent_a.errors()
+            << sent_b.errors() << server.log();
+        const auto sid_a = sent_a.sid(livekit::SCREEN_SHARE);
+        const auto sid_b = sent_b.sid(livekit::SCREEN_SHARE);
+        const auto decoded_track =
+            [](const LiveKitClient::Stats& sample, const std::string& sid, std::string_view codec) {
+                for (const auto& [mid, track] : sample.received) {
+                    if (track.info.source() != livekit::SCREEN_SHARE || track.info.sid() != sid)
+                        continue;
+                    const auto* stream = sample.subscriber.find_inbound(mid);
+                    return stream && stream->codec == codec && stream->video() && stream->video()->frames_decoded > 0;
+                }
+                return false;
+            };
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                const auto s = stats(viewer);
+                return decoded_track(s, sid_a, "video/HYBRIDTILE1") && decoded_track(s, sid_b, "video/HYBRIDTILE1");
+            },
+            30s))
+            << sent_a.errors() << sent_b.errors() << received.errors() << server.log();
+
+        // Trigger overload fallback on screen A only; once A settles on H.264, screen B is also reconciled to H.264.
+        detail::LiveKitClientTestAccess::retry_screen_with_h264(viewer, sid_a);
+        ASSERT_TRUE(test_util::wait_until(
+            [&] {
+                const auto s = stats(viewer);
+                return decoded_track(s, sid_a, "video/H264") && decoded_track(s, sid_b, "video/H264");
+            },
+            30s))
+            << sent_a.errors() << sent_b.errors() << received.errors() << server.log();
+
+        feed_a.stop();
+        feed_b.stop();
+        pub_a.disconnect();
+        pub_b.disconnect();
+        viewer.disconnect();
+        ASSERT_TRUE(test_util::wait_until(
+            [&] { return !pub_a_rt.sessions_open() && !pub_b_rt.sessions_open() && !viewer_rt.sessions_open(); }));
     }
 
     TEST(LiveKitIntegration, HybridTileH264OnlyViewerTriggersBackupAfterIdle) {

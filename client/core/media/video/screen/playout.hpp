@@ -30,6 +30,8 @@ namespace driscord::media {
                 unsigned late = 0;
                 unsigned measured = 0;
                 std::chrono::microseconds max_assembly{};
+                uint64_t rtp_span_ticks = 0;
+                unsigned rtp_intervals = 0;
             };
             struct Baseline {
                 Clock::time_point at;

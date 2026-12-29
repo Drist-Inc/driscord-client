@@ -168,9 +168,10 @@ namespace rdp {
         public:
             explicit AuBuffer(std::vector<uint8_t>&& b)
                 : bytes(std::move(b))
-                , payload_size(bytes.size()) {
-                bytes.resize(payload_size + kBitstreamInputPaddingBytes, 0u);
-            }
+                , payload_size(bytes.size()) {}
+            AuBuffer(std::vector<uint8_t>&& b, size_t payload_bytes)
+                : bytes(std::move(b))
+                , payload_size(payload_bytes) {}
             const uint8_t* data() const override { return bytes.data(); }
             size_t size() const override { return payload_size; }
         };
@@ -211,11 +212,14 @@ namespace rdp {
          releasing state_mtx so reentrant SetRates / RegisterEncodeCompleteCallback cannot deadlock. */
             std::recursive_mutex base_enc_mtx;
             std::mutex state_mtx;
+            std::condition_variable delivery_cv;
             std::condition_variable deferred_cv;
             std::thread deferred_worker;
             bool worker_stop = false;
             bool deferred_needed = false;
             EncodedImageCallback* sink = nullptr;
+            uint64_t sink_generation = 0;
+            std::thread::id delivering_thread{};
             ScalableVideoControllerNoLayering layers;
 
             tc_encoder_t* tc_enc = nullptr;
@@ -237,6 +241,32 @@ namespace rdp {
             std::vector<uint8_t> tc_scratch;
             std::deque<PendingFrame> pending_frames;
 
+            void waitDeliveryIdleLocked(std::unique_lock<std::mutex>& lock) {
+                if (delivering_thread != std::this_thread::get_id())
+                    delivery_cv.wait(lock, [this] { return delivering_thread == std::thread::id{}; });
+            }
+
+            struct DeliveryGuard {
+                HybridRtpEncoder& owner;
+                std::thread::id previous;
+                bool active = false;
+                DeliveryGuard(HybridRtpEncoder& self, std::unique_lock<std::mutex>& lock)
+                    : owner(self) {
+                    owner.waitDeliveryIdleLocked(lock);
+                    previous = std::exchange(owner.delivering_thread, std::this_thread::get_id());
+                    active = true;
+                }
+                void release() {
+                    if (!active)
+                        return;
+                    active = false;
+                    std::lock_guard lock(owner.state_mtx);
+                    owner.delivering_thread = previous;
+                    owner.delivery_cv.notify_all();
+                }
+                ~DeliveryGuard() { release(); }
+            };
+
             /* P1: Cleanly flush stale queued frames, collect timestamps to drop outside state_mtx, and advance generation */
             void collectFlushPendingFramesLocked(std::vector<uint32_t>& dropped_out) {
                 ++queue_generation;
@@ -248,13 +278,26 @@ namespace rdp {
                     tc_encoder_reset(tc_enc);
             }
 
+            bool sinkStillValid(uint64_t expected_sink_gen) {
+                std::lock_guard lock(state_mtx);
+                return !releasing && sink_generation == expected_sink_gen && sink != nullptr;
+            }
+
+            // Must be called with DeliveryGuard active on this thread and state_mtx UNLOCKED.
             void deliverCallbacks(EncodedImageCallback* cb,
+                                  uint64_t expected_sink_gen,
                                   std::vector<OutgoingAu>& outgoing,
                                   std::vector<uint32_t>& dropped) {
                 if (!cb)
                     return;
-                for (const uint32_t ts : dropped) cb->OnFrameDropped(ts, 0, true);
+                for (const uint32_t ts : dropped) {
+                    if (!sinkStillValid(expected_sink_gen))
+                        return;
+                    cb->OnFrameDropped(ts, 0, true);
+                }
                 for (size_t i = 0; i < outgoing.size(); ++i) {
+                    if (!sinkStillValid(expected_sink_gen))
+                        return;
                     const auto res = cb->OnEncodedImage(outgoing[i].image, &outgoing[i].info);
                     if (res.error != Result::OK) {
                         std::vector<uint32_t> extra_dropped;
@@ -269,7 +312,11 @@ namespace rdp {
                                     collectFlushPendingFramesLocked(extra_dropped);
                             }
                         }
-                        for (const uint32_t ts : extra_dropped) cb->OnFrameDropped(ts, 0, true);
+                        for (const uint32_t ts : extra_dropped) {
+                            if (!sinkStillValid(expected_sink_gen))
+                                return;
+                            cb->OnFrameDropped(ts, 0, true);
+                        }
                         break;
                     }
                 }
@@ -580,38 +627,45 @@ namespace rdp {
                         deferred_needed = false;
                     }
                     for (;;) {
-                        std::lock_guard base_lock(base_enc_mtx);
                         std::optional<VideoFrame> vf_to_encode;
                         uint64_t gen = 0;
                         uint32_t ts = 0;
                         bool need_idr = false;
+                        int32_t enc_rc = WEBRTC_VIDEO_CODEC_OK;
                         {
-                            std::lock_guard lock(state_mtx);
-                            if (releasing || worker_stop || !base_enc || !base_initialized || pending_frames.empty())
-                                break;
-                            PendingFrame& head = pending_frames.front();
-                            if (!head.deferred_submit_pending)
-                                break;
-                            head.deferred_submit_pending = false;
-                            gen = head.generation;
-                            ts = head.rtp_timestamp;
-                            need_idr = base_needs_idr;
-                            base_needs_idr = false;
-                            vf_to_encode =
-                                VideoFrame::Builder()
-                                    .set_video_frame_buffer(
-                                        makeBgraFrameBuffer(head.bgra_pixels, head.w, head.h, head.bgra_stride))
-                                    .set_rtp_timestamp(ts)
-                                    .build();
-                        }
-                        std::vector<VideoFrameType> base_types = {need_idr ? VideoFrameType::kVideoFrameKey
-                                                                           : VideoFrameType::kVideoFrameDelta};
-                        const int32_t enc_rc = base_enc->Encode(*vf_to_encode, &base_types);
-                        if (enc_rc != WEBRTC_VIDEO_CODEC_OK) {
-                            EncodedImageCallback* cb = nullptr;
-                            std::vector<uint32_t> dropped;
+                            std::lock_guard base_lock(base_enc_mtx);
                             {
                                 std::lock_guard lock(state_mtx);
+                                if (releasing || worker_stop || !base_enc || !base_initialized ||
+                                    pending_frames.empty())
+                                    break;
+                                PendingFrame& head = pending_frames.front();
+                                if (!head.deferred_submit_pending)
+                                    break;
+                                head.deferred_submit_pending = false;
+                                gen = head.generation;
+                                ts = head.rtp_timestamp;
+                                need_idr = base_needs_idr;
+                                base_needs_idr = false;
+                                vf_to_encode =
+                                    VideoFrame::Builder()
+                                        .set_video_frame_buffer(
+                                            makeBgraFrameBuffer(head.bgra_pixels, head.w, head.h, head.bgra_stride))
+                                        .set_rtp_timestamp(ts)
+                                        .build();
+                            }
+                            std::vector<VideoFrameType> base_types = {need_idr ? VideoFrameType::kVideoFrameKey
+                                                                               : VideoFrameType::kVideoFrameDelta};
+                            enc_rc = base_enc->Encode(*vf_to_encode, &base_types);
+                        }
+                        if (enc_rc != WEBRTC_VIDEO_CODEC_OK) {
+                            EncodedImageCallback* cb = nullptr;
+                            uint64_t expected_sink_gen = 0;
+                            std::vector<uint32_t> dropped;
+                            std::optional<DeliveryGuard> delivery;
+                            {
+                                std::unique_lock lock(state_mtx);
+                                delivery.emplace(*this, lock);
                                 auto it = std::find_if(pending_frames.begin(),
                                                        pending_frames.end(),
                                                        [&](const PendingFrame& f) {
@@ -619,6 +673,7 @@ namespace rdp {
                                                        });
                                 if (it != pending_frames.end()) {
                                     cb = sink;
+                                    expected_sink_gen = sink_generation;
                                     // Flush all dependent queued frames and reset tc_enc so no stale delta can emit.
                                     collectFlushPendingFramesLocked(dropped);
                                     force_reset_next = true;
@@ -626,7 +681,7 @@ namespace rdp {
                                 }
                             }
                             std::vector<OutgoingAu> no_outgoing;
-                            deliverCallbacks(cb, no_outgoing, dropped);
+                            deliverCallbacks(cb, expected_sink_gen, no_outgoing, dropped);
                         }
                     }
                 }
@@ -635,10 +690,15 @@ namespace rdp {
             // Callbacks acquire only state_mtx to avoid deadlock with base encoder teardown.
             Result OnEncodedImage(const EncodedImage& img, const CodecSpecificInfo*) override {
                 EncodedImageCallback* cb = nullptr;
+                uint64_t expected_sink_gen = 0;
                 std::vector<OutgoingAu> outgoing;
                 std::vector<uint32_t> dropped;
+                std::optional<DeliveryGuard> delivery;
                 {
-                    std::lock_guard lock(state_mtx);
+                    std::unique_lock lock(state_mtx);
+                    if (releasing)
+                        return Result(Result::OK);
+                    delivery.emplace(*this, lock);
                     if (releasing)
                         return Result(Result::OK);
                     auto it = std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
@@ -649,20 +709,26 @@ namespace rdp {
                         return Result(Result::OK);
 
                     cb = sink;
+                    expected_sink_gen = sink_generation;
                     it->base_data.assign(img.data(), img.data() + img.size());
                     it->base_key = (img._frameType == VideoFrameType::kVideoFrameKey);
                     it->base_ready = true;
                     drainReadyFramesLocked(outgoing, dropped);
                 }
-                deliverCallbacks(cb, outgoing, dropped);
+                deliverCallbacks(cb, expected_sink_gen, outgoing, dropped);
                 return Result(Result::OK);
             }
 
             void OnFrameDropped(uint32_t rtp_timestamp, int, bool) override {
                 EncodedImageCallback* cb = nullptr;
+                uint64_t expected_sink_gen = 0;
                 std::vector<uint32_t> dropped;
+                std::optional<DeliveryGuard> delivery;
                 {
-                    std::lock_guard lock(state_mtx);
+                    std::unique_lock lock(state_mtx);
+                    if (releasing)
+                        return;
+                    delivery.emplace(*this, lock);
                     if (releasing)
                         return;
                     auto it = std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
@@ -671,13 +737,14 @@ namespace rdp {
                     if (it == pending_frames.end())
                         return;
                     cb = sink;
+                    expected_sink_gen = sink_generation;
                     // Invalidate all dependent queued frames and reset tc_enc so no frame emits on a dropped reference.
                     collectFlushPendingFramesLocked(dropped);
                     force_reset_next = true;
                     base_needs_idr = true;
                 }
                 std::vector<OutgoingAu> no_outgoing;
-                deliverCallbacks(cb, no_outgoing, dropped);
+                deliverCallbacks(cb, expected_sink_gen, no_outgoing, dropped);
             }
 
         public:
@@ -736,40 +803,44 @@ namespace rdp {
             }
 
             int32_t RegisterEncodeCompleteCallback(EncodedImageCallback* callback) override {
-                std::lock_guard lock(state_mtx);
+                std::unique_lock lock(state_mtx);
                 sink = callback;
+                ++sink_generation;
+                waitDeliveryIdleLocked(lock);
                 return WEBRTC_VIDEO_CODEC_OK;
             }
 
             int32_t Release() override {
                 {
-                    std::lock_guard lock(state_mtx);
+                    std::unique_lock lock(state_mtx);
                     releasing = true;
                     worker_stop = true;
                     deferred_needed = false;
                     ++queue_generation;
                     pending_frames.clear();
+                    ++sink_generation;
+                    waitDeliveryIdleLocked(lock);
                 }
                 deferred_cv.notify_all();
-                /* 1) Join deferred_worker first so no concurrent worker Encode() can race with teardown! */
+                /* 1) Join deferred_worker first so no concurrent worker Encode() can race with teardown. */
                 if (deferred_worker.joinable())
                     deferred_worker.join();
-                /* 2) Under base_enc_mtx, unregister callback (wait_idle() is 100% deadlock-free because
-              callbacks NEVER acquire base_enc_mtx) and release base_enc! */
+                /* 2) Flip base_initialized=false under base_enc_mtx -> state_mtx so concurrent SetRates()/Encode()
+                      stop calling base_enc, then release base_enc_mtx BEFORE unregistering callbacks/releasing
+                      base_enc so async callbacks calling SetRates() can never deadlock with teardown. */
+                bool need_rel = false;
                 {
                     std::lock_guard base_lock(base_enc_mtx);
-                    bool need_rel = false;
-                    {
-                        std::lock_guard lock(state_mtx);
-                        need_rel = base_initialized;
-                        base_initialized = false;
-                    }
-                    if (base_enc && need_rel) {
-                        base_enc->RegisterEncodeCompleteCallback(nullptr);
-                        base_enc->Release();
-                    }
+                    std::lock_guard lock(state_mtx);
+                    need_rel = base_initialized;
+                    base_initialized = false;
                 }
-                std::lock_guard lock(state_mtx);
+                if (base_enc && need_rel) {
+                    base_enc->RegisterEncodeCompleteCallback(nullptr);
+                    base_enc->Release();
+                }
+                std::unique_lock lock(state_mtx);
+                waitDeliveryIdleLocked(lock);
                 ++queue_generation;
                 pending_frames.clear();
                 ema_base_bytes = 0;
@@ -787,6 +858,8 @@ namespace rdp {
                 RateControlParameters base_rates = rates;
                 {
                     std::lock_guard lock(state_mtx);
+                    if (releasing || !base_initialized)
+                        return;
                     const double fps = std::max(1.0, rates.framerate_fps > 0.0 ? rates.framerate_fps : nominal_fps);
                     const uint64_t bps = rates.bitrate.get_sum_bps();
                     frame_budget = static_cast<uint32_t>(std::clamp<uint64_t>(bps / static_cast<uint64_t>(8.0 * fps),
@@ -801,7 +874,12 @@ namespace rdp {
                     }
                 }
                 std::lock_guard base_lock(base_enc_mtx);
-                if (base_enc && base_initialized)
+                bool active = false;
+                {
+                    std::lock_guard lock(state_mtx);
+                    active = !releasing && base_initialized;
+                }
+                if (base_enc && active)
                     base_enc->SetRates(base_rates);
             }
 
@@ -819,162 +897,166 @@ namespace rdp {
                 bool base_key_req = false;
                 uint64_t submit_gen = 0;
                 EncodedImageCallback* cb = nullptr;
+                uint64_t expected_sink_gen = 0;
                 std::vector<OutgoingAu> immediate_outgoing;
                 std::vector<uint32_t> immediate_dropped;
                 {
-                    std::lock_guard lock(state_mtx);
-                    if (!sink || !base_initialized || releasing)
-                        return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
-                    cb = sink;
+                    std::optional<DeliveryGuard> delivery;
+                    {
+                        std::unique_lock lock(state_mtx);
+                        delivery.emplace(*this, lock);
+                        if (!sink || !base_initialized || releasing)
+                            return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+                        cb = sink;
+                        expected_sink_gen = sink_generation;
 
-                    /* P1: Bound pending_frames FIFO depth <= kMaxPendingFrames (4) to prevent unbounded RAM growth
-               (e.g. 4K60 BGRA = 1.85 GiB/s) if an async hardware callback stalls! */
-                    if (pending_frames.size() >= kMaxPendingFrames) {
-                        collectFlushPendingFramesLocked(immediate_dropped);
-                        force_reset_next = true;
-                        base_needs_idr = true;
-                    }
+                        /* P1: Bound pending_frames FIFO depth <= kMaxPendingFrames (4) to prevent unbounded RAM growth
+                   (e.g. 4K60 BGRA = 1.85 GiB/s) if an async hardware callback stalls! */
+                        if (pending_frames.size() >= kMaxPendingFrames) {
+                            collectFlushPendingFramesLocked(immediate_dropped);
+                            force_reset_next = true;
+                            base_needs_idr = true;
+                        }
 
-                    /* P0-2: Track last_w/last_h/last_was_bgra independently of tc_enc so GPU-only never loops keyframes! */
-                    const bool dim_changed = (w != last_w || h != last_h);
-                    const bool mode_changed = (last_w != 0 && has_bgra != last_was_bgra);
-                    const bool explicit_key =
-                        types && std::ranges::find(*types, VideoFrameType::kVideoFrameKey) != types->end();
-                    const bool is_reset =
-                        force_reset_next || !have_encoded_any || dim_changed || mode_changed || explicit_key;
+                        /* P0-2: Track last_w/last_h/last_was_bgra independently of tc_enc so GPU-only never loops keyframes! */
+                        const bool dim_changed = (w != last_w || h != last_h);
+                        const bool mode_changed = (last_w != 0 && has_bgra != last_was_bgra);
+                        const bool explicit_key =
+                            types && std::ranges::find(*types, VideoFrameType::kVideoFrameKey) != types->end();
+                        const bool is_reset =
+                            force_reset_next || !have_encoded_any || dim_changed || mode_changed || explicit_key;
 
-                    /* P0: A forced RESET (PLI / resize / mode switch / overflow) supersedes stale queued frames so
-               H.264 encode order is ALWAYS strictly monotonic (never encodes a deferred MIXED after a newer RESET)! */
-                    if (is_reset && !pending_frames.empty()) {
-                        collectFlushPendingFramesLocked(immediate_dropped);
-                        base_needs_idr = true;
-                    }
+                        /* P0: A forced RESET (PLI / resize / mode switch / overflow) supersedes stale queued frames so
+                   H.264 encode order is ALWAYS strictly monotonic (never encodes a deferred MIXED after a newer RESET)! */
+                        if (is_reset && !pending_frames.empty()) {
+                            collectFlushPendingFramesLocked(immediate_dropped);
+                            base_needs_idr = true;
+                        }
 
-                    last_w = w;
-                    last_h = h;
-                    last_was_bgra = has_bgra;
-                    have_encoded_any = true;
-                    force_reset_next = false;
-                    submit_gen = queue_generation;
+                        last_w = w;
+                        last_h = h;
+                        last_was_bgra = has_bgra;
+                        have_encoded_any = true;
+                        force_reset_next = false;
+                        submit_gen = queue_generation;
 
-                    if (!has_bgra) {
-                        /* P0-1 & P0-2: GPU-only (Windows/macOS NV12 / I420) -> VIDEO_ONLY H.264 (RESET only on frame 1/resize/PLI) */
-                        if (tc_enc)
-                            tc_encoder_reset(tc_enc);
-                        PendingFrame pf;
-                        pf.generation = submit_gen;
-                        pf.rtp_timestamp = frame.rtp_timestamp();
-                        pf.w = w;
-                        pf.h = h;
-                        pf.is_reset = is_reset;
-                        pf.needs_base = true;
-                        pf.base_ready = false;
-                        pf.include_tiles = false;
-                        pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
-                        pending_frames.push_back(std::move(pf));
-                        need_base_encode = true;
-                        base_key_req = is_reset || base_needs_idr;
-                        base_needs_idr = false;
-                    } else if (is_reset) {
-                        /* Independent RESET: encode H.264 IDR first, then budget-capped TC44 tiles in drainReadyFrames */
-                        PendingFrame pf;
-                        pf.generation = submit_gen;
-                        pf.rtp_timestamp = frame.rtp_timestamp();
-                        pf.w = w;
-                        pf.h = h;
-                        pf.is_reset = true;
-                        pf.needs_base = true;
-                        pf.base_ready = false;
-                        pf.include_tiles = true;
-                        /* Keyframes (RESET) get 8x steady-state per-frame budget (capped at kMaxRtpAccessUnitBytes) */
-                        pf.max_au_budget = std::min<uint32_t>(std::max<uint32_t>(frame_budget * 8u, 128u * 1024u),
-                                                              kMaxRtpAccessUnitBytes);
-                        pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
-                        pf.bgra_stride = bgra.stride;
-                        pending_frames.push_back(std::move(pf));
-                        need_base_encode = true;
-                        base_key_req = true;
-                        base_needs_idr = false;
-                    } else if (!pending_frames.empty()) {
-                        /* P0-1: Earlier async frame(s) are still in-flight -> enqueue BGRA delta behind them!
-                   It will be encoded against the updated tc_enc reference and emitted in strict FIFO order. */
-                        PendingFrame pf;
-                        pf.generation = submit_gen;
-                        pf.rtp_timestamp = frame.rtp_timestamp();
-                        pf.w = w;
-                        pf.h = h;
-                        pf.is_reset = false;
-                        pf.needs_base = false;
-                        pf.base_ready = true;
-                        pf.include_tiles = true;
-                        pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
-                        pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
-                        pf.bgra_stride = bgra.stride;
-                        pending_frames.push_back(std::move(pf));
-                        return WEBRTC_VIDEO_CODEC_OK;
-                    } else {
-                        /* Delta BGRA frame with empty queue: reserve H.264 headroom before TC44 (P1-1) */
-                        const uint32_t tile_budget = computeDeltaTileBudgetLocked();
-                        if (!ensureTileEncoderLocked(w, h, tile_budget))
-                            return WEBRTC_VIDEO_CODEC_ERROR;
-
-                        size_t tc_written = 0;
-                        tc_frame_stats_t fstats{};
-                        const int rc = tc_encode_frame(tc_enc,
-                                                       bgra.data,
-                                                       bgra.stride,
-                                                       tc_scratch.data(),
-                                                       std::min<size_t>(tc_scratch.size(), tile_budget),
-                                                       &tc_written,
-                                                       &fstats,
-                                                       nullptr);
-                        if (rc == TC_OK && !fstats.bypass_video && fstats.video_rect_tiles == 0) {
-                            /* UI_ONLY with empty queue: emit immediately outside state_mtx with zero H.264 overhead! */
-                            prepareAccessUnitLocked(frame.rtp_timestamp(),
-                                                    w,
-                                                    h,
-                                                    0u,
-                                                    kHtcBaseNone,
-                                                    nullptr,
-                                                    0u,
-                                                    tc_scratch.data(),
-                                                    static_cast<uint32_t>(tc_written),
-                                                    fstats.ui_444_tiles + fstats.copy_rect_tiles,
-                                                    immediate_outgoing,
-                                                    immediate_dropped);
-                        } else {
-                            /* MIXED or bypass -> encode H.264 base and assemble in drainReadyFrames */
+                        if (!has_bgra) {
+                            /* P0-1 & P0-2: GPU-only (Windows/macOS NV12 / I420) -> VIDEO_ONLY H.264 (RESET only on frame 1/resize/PLI) */
+                            if (tc_enc)
+                                tc_encoder_reset(tc_enc);
+                            PendingFrame pf;
+                            pf.generation = submit_gen;
+                            pf.rtp_timestamp = frame.rtp_timestamp();
+                            pf.w = w;
+                            pf.h = h;
+                            pf.is_reset = is_reset;
+                            pf.needs_base = true;
+                            pf.base_ready = false;
+                            pf.include_tiles = false;
+                            pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                            pending_frames.push_back(std::move(pf));
+                            need_base_encode = true;
+                            base_key_req = is_reset || base_needs_idr;
+                            base_needs_idr = false;
+                        } else if (is_reset) {
+                            /* Independent RESET: encode H.264 IDR first, then budget-capped TC44 tiles in drainReadyFrames */
+                            PendingFrame pf;
+                            pf.generation = submit_gen;
+                            pf.rtp_timestamp = frame.rtp_timestamp();
+                            pf.w = w;
+                            pf.h = h;
+                            pf.is_reset = true;
+                            pf.needs_base = true;
+                            pf.base_ready = false;
+                            pf.include_tiles = true;
+                            /* Keyframes (RESET) get 8x steady-state per-frame budget (capped at kMaxRtpAccessUnitBytes) */
+                            pf.max_au_budget = std::min<uint32_t>(std::max<uint32_t>(frame_budget * 8u, 128u * 1024u),
+                                                                  kMaxRtpAccessUnitBytes);
+                            pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
+                            pf.bgra_stride = bgra.stride;
+                            pending_frames.push_back(std::move(pf));
+                            need_base_encode = true;
+                            base_key_req = true;
+                            base_needs_idr = false;
+                        } else if (!pending_frames.empty()) {
+                            /* P0-1: Earlier async frame(s) are still in-flight -> enqueue BGRA delta behind them!
+                       It will be encoded against the updated tc_enc reference and emitted in strict FIFO order. */
                             PendingFrame pf;
                             pf.generation = submit_gen;
                             pf.rtp_timestamp = frame.rtp_timestamp();
                             pf.w = w;
                             pf.h = h;
                             pf.is_reset = false;
-                            pf.needs_base = true;
-                            pf.base_ready = false;
-                            pf.include_tiles = false;
+                            pf.needs_base = false;
+                            pf.base_ready = true;
+                            pf.include_tiles = true;
                             pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
-                            if (rc == TC_OK && !fstats.bypass_video && tc_written > 0) {
-                                const uint32_t recs =
-                                    fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
-                                if (recs > 0) {
-                                    pf.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
-                                    pf.pre_encoded_records = recs;
-                                } else if (tc_enc) {
+                            pf.bgra_pixels = static_cast<const BgraBuffer&>(*buf).pixels;
+                            pf.bgra_stride = bgra.stride;
+                            pending_frames.push_back(std::move(pf));
+                        } else {
+                            /* Delta BGRA frame with empty queue: reserve H.264 headroom before TC44 (P1-1) */
+                            const uint32_t tile_budget = computeDeltaTileBudgetLocked();
+                            if (!ensureTileEncoderLocked(w, h, tile_budget))
+                                return WEBRTC_VIDEO_CODEC_ERROR;
+
+                            size_t tc_written = 0;
+                            tc_frame_stats_t fstats{};
+                            const int rc = tc_encode_frame(tc_enc,
+                                                           bgra.data,
+                                                           bgra.stride,
+                                                           tc_scratch.data(),
+                                                           std::min<size_t>(tc_scratch.size(), tile_budget),
+                                                           &tc_written,
+                                                           &fstats,
+                                                           nullptr);
+                            if (rc == TC_OK && !fstats.bypass_video && fstats.video_rect_tiles == 0) {
+                                /* UI_ONLY with empty queue: emit immediately outside state_mtx with zero H.264 overhead! */
+                                prepareAccessUnitLocked(frame.rtp_timestamp(),
+                                                        w,
+                                                        h,
+                                                        0u,
+                                                        kHtcBaseNone,
+                                                        nullptr,
+                                                        0u,
+                                                        tc_scratch.data(),
+                                                        static_cast<uint32_t>(tc_written),
+                                                        fstats.ui_444_tiles + fstats.copy_rect_tiles,
+                                                        immediate_outgoing,
+                                                        immediate_dropped);
+                            } else {
+                                /* MIXED or bypass -> encode H.264 base and assemble in drainReadyFrames */
+                                PendingFrame pf;
+                                pf.generation = submit_gen;
+                                pf.rtp_timestamp = frame.rtp_timestamp();
+                                pf.w = w;
+                                pf.h = h;
+                                pf.is_reset = false;
+                                pf.needs_base = true;
+                                pf.base_ready = false;
+                                pf.include_tiles = false;
+                                pf.max_au_budget = std::min<uint32_t>(frame_budget, kMaxRtpAccessUnitBytes);
+                                if (rc == TC_OK && !fstats.bypass_video && tc_written > 0) {
+                                    const uint32_t recs =
+                                        fstats.ui_444_tiles + fstats.copy_rect_tiles + fstats.video_rect_tiles;
+                                    if (recs > 0) {
+                                        pf.pre_encoded_tiles.assign(tc_scratch.data(), tc_scratch.data() + tc_written);
+                                        pf.pre_encoded_records = recs;
+                                    } else if (tc_enc) {
+                                        tc_encoder_reset(tc_enc);
+                                    }
+                                } else if (rc != TC_OK && tc_enc) {
                                     tc_encoder_reset(tc_enc);
                                 }
-                            } else if (rc != TC_OK && tc_enc) {
-                                tc_encoder_reset(tc_enc);
+                                pending_frames.push_back(std::move(pf));
+                                need_base_encode = true;
+                                base_key_req = base_needs_idr;
+                                base_needs_idr = false;
                             }
-                            pending_frames.push_back(std::move(pf));
-                            need_base_encode = true;
-                            base_key_req = base_needs_idr;
-                            base_needs_idr = false;
                         }
                     }
+                    deliverCallbacks(cb, expected_sink_gen, immediate_outgoing, immediate_dropped);
                 }
-
-                deliverCallbacks(cb, immediate_outgoing, immediate_dropped);
 
                 if (need_base_encode) {
                     std::vector<VideoFrameType> base_types = {base_key_req ? VideoFrameType::kVideoFrameKey
@@ -1000,13 +1082,19 @@ namespace rdp {
                     }
                     if (submitted && rc != WEBRTC_VIDEO_CODEC_OK) {
                         std::vector<uint32_t> failed_dropped;
+                        EncodedImageCallback* fail_cb = nullptr;
+                        uint64_t fail_sink_gen = 0;
+                        std::optional<DeliveryGuard> delivery;
                         {
-                            std::lock_guard lock(state_mtx);
+                            std::unique_lock lock(state_mtx);
+                            delivery.emplace(*this, lock);
                             auto it =
                                 std::find_if(pending_frames.begin(), pending_frames.end(), [&](const PendingFrame& f) {
                                     return f.generation == submit_gen && f.rtp_timestamp == frame.rtp_timestamp();
                                 });
                             if (it != pending_frames.end()) {
+                                fail_cb = sink;
+                                fail_sink_gen = sink_generation;
                                 pending_frames.erase(it);
                                 collectFlushPendingFramesLocked(failed_dropped);
                                 force_reset_next = true;
@@ -1014,7 +1102,7 @@ namespace rdp {
                             }
                         }
                         std::vector<OutgoingAu> no_outgoing;
-                        deliverCallbacks(cb, no_outgoing, failed_dropped);
+                        deliverCallbacks(fail_cb, fail_sink_gen, no_outgoing, failed_dropped);
                         return rc;
                     }
                 }
@@ -1123,10 +1211,10 @@ namespace rdp {
                                     bool base_key,
                                     int64_t render_time_ms) {
                 EncodedImage base_img;
-                std::vector<uint8_t> base_copy;
-                base_copy.reserve(static_cast<size_t>(base_bytes) + kBitstreamInputPaddingBytes);
-                base_copy.assign(base_ptr, base_ptr + base_bytes);
-                base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(base_copy)));
+                std::vector<uint8_t> base_copy(static_cast<size_t>(base_bytes) + kBitstreamInputPaddingBytes, 0u);
+                if (base_bytes > 0)
+                    std::memcpy(base_copy.data(), base_ptr, base_bytes);
+                base_img.SetEncodedData(make_ref_counted<AuBuffer>(std::move(base_copy), base_bytes));
                 base_img.SetRtpTimestamp(image.RtpTimestamp());
                 base_img.ntp_time_ms_ = image.ntp_time_ms_;
                 if (const auto* cs = image.ColorSpace())

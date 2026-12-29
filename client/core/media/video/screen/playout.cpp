@@ -27,6 +27,10 @@ namespace driscord::media::detail {
         if (!previous || !ticks || now <= *previous || now - *previous > kScreenStatsStale)
             return;
 
+        if (ticks < 0x80000000u) {
+            cadence_.rtp_span_ticks += ticks;
+            ++cadence_.rtp_intervals;
+        }
         const auto source = std::chrono::duration<double>(double(ticks) / kVideoRtpClockHz);
         // Static screen heartbeats, discontinuities and reordered timestamps do not
         // describe the cadence of moving video.
@@ -99,12 +103,18 @@ namespace driscord::media::detail {
                 bool overloaded = false;
                 if (previous_->decode_seconds && next_decode) {
                     const double busy = *next_decode - *previous_->decode_seconds;
+                    const uint64_t emitted_delta = stream->jitter_buffer_emitted_count - previous_->emitted;
                     const auto excess =
                         excess_delay(*previous_, next_delay, next_target, stream->jitter_buffer_emitted_count);
-                    // When cadence intervals exist, require decoding to fall behind the source RTP clock.
-                    // When no intervals exist despite emitted frames advancing, <= 1 frame rendered in the window.
-                    const bool behind_rtp =
-                        cadence.intervals ? (busy > double(cadence.ticks) / kVideoRtpClockHz) : true;
+                    // Prefer moving-video cadence, then unclamped RTP span (covers 10 FPS / >=100 ms intervals).
+                    // Only if < 2 frames rendered in the window, require >= 500 ms average decode time per frame.
+                    bool behind_rtp = false;
+                    if (cadence.intervals > 0)
+                        behind_rtp = busy > double(cadence.ticks) / kVideoRtpClockHz;
+                    else if (cadence.rtp_intervals > 0)
+                        behind_rtp = busy > double(cadence.rtp_span_ticks) / kVideoRtpClockHz;
+                    else
+                        behind_rtp = (busy / double(emitted_delta)) >= 0.5;
                     overloaded = std::isfinite(busy) && excess && std::isfinite(*excess) &&
                                  busy >= seconds * kScreenDecodeBusyFraction && behind_rtp &&
                                  *excess >= std::chrono::duration<double>(kScreenDecodeExcessDelay).count();

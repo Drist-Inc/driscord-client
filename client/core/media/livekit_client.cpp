@@ -675,8 +675,9 @@ namespace driscord::media {
         if (target == livekit::SUBSCRIBER) {
             // Only re-subscribe after answering the offer that removed the old receiver.
             bool retry = false;
+            const auto now = Clock::now();
             for (auto& [sid, fallback] : screen_fallbacks) {
-                if (fallback.answered(Clock::now()))
+                if (fallback.answered(now, remote_generation))
                     retry = true;
             }
             if (retry)
@@ -909,9 +910,16 @@ namespace driscord::media {
     void LiveKitClient::Impl::set_avoid_hybrid_tile(bool avoid) {
         const bool enabled = avoid && !avoid_hybrid_tile;
         avoid_hybrid_tile = avoid;
-        if (!enabled || state != State::Joined || runtime->preferred_receive_codec)
+        if (enabled)
+            apply_avoid_hybrid_tile();
+    }
+
+    void LiveKitClient::Impl::apply_avoid_hybrid_tile(const Stats* current_stats) {
+        if (state != State::Joined || runtime->preferred_receive_codec)
             return;
+        const Stats* active_stats = current_stats ? current_stats : (latest_stats ? &*latest_stats : nullptr);
         std::vector<std::string> switch_sids;
+        const auto now = Clock::now();
         for (const auto& [sid, track] : tracks.all()) {
             if (!subscriptions.contains(sid) || screen_fallbacks.contains(sid))
                 continue;
@@ -919,12 +927,12 @@ namespace driscord::media {
                 !detail::screen_advertises_codec(&track, "video/H264"))
                 continue;
             const bool already_h264 =
-                latest_stats && std::ranges::any_of(latest_stats->received, [&](const auto& entry) {
+                active_stats && std::ranges::any_of(active_stats->received, [&](const auto& entry) {
                     if (entry.second.info.sid() != sid)
                         return false;
                     const auto stream =
-                        std::ranges::find(latest_stats->subscriber.inbound, entry.first, &InboundRtpStream::mid);
-                    return stream != latest_stats->subscriber.inbound.end() &&
+                        std::ranges::find(active_stats->subscriber.inbound, entry.first, &InboundRtpStream::mid);
+                    return stream != active_stats->subscriber.inbound.end() &&
                            detail::same_mime_type(stream->codec, "video/H264");
                 });
             if (already_h264)
@@ -934,14 +942,34 @@ namespace driscord::media {
             if (has_receiver)
                 switch_sids.push_back(sid);
             else
-                screen_fallbacks.try_emplace(sid, detail::ScreenCodecSwitch::inherited_h264(Clock::now()));
+                screen_fallbacks.try_emplace(sid, detail::ScreenCodecSwitch::inherited_h264(now, remote_generation));
         }
         for (auto& sid : switch_sids) retry_screen_with_h264(std::move(sid));
+    }
+
+    bool LiveKitClient::Impl::has_pending_screen_switch() const {
+        return std::ranges::any_of(screen_fallbacks, [&](const auto& entry) {
+            const auto& [sid, fallback] = entry;
+            if (fallback.settled())
+                return false;
+            const auto setting = settings.find(sid);
+            const bool visible = setting == settings.end() || !setting->second.disabled();
+            return visible && tracks.find(sid) != nullptr;
+        });
     }
 
     void LiveKitClient::Impl::reconcile_subscriptions() {
         if (state != State::Joined) {
             return;
+        }
+        // Unwatching clears H.264 entries so rewatching starts a fresh timed attempt;
+        // rolled-back HybridTile entries stay so a broken H.264 publication does not loop.
+        for (auto it = screen_fallbacks.begin(); it != screen_fallbacks.end();) {
+            const auto* track = tracks.find(it->first);
+            if (!track || (!subscribed(*track) && it->second.use_h264()))
+                it = screen_fallbacks.erase(it);
+            else
+                ++it;
         }
         std::set<std::string> desired;
         const auto now = Clock::now();
@@ -952,7 +980,8 @@ namespace driscord::media {
                 if (avoid_hybrid_tile && !runtime->preferred_receive_codec && !subscriptions.contains(sid) &&
                     !screen_fallbacks.contains(sid) && detail::screen_advertises_codec(&track, "video/HYBRIDTILE1") &&
                     detail::screen_advertises_codec(&track, "video/H264")) {
-                    screen_fallbacks.try_emplace(sid, detail::ScreenCodecSwitch::inherited_h264(now));
+                    screen_fallbacks.try_emplace(sid,
+                                                 detail::ScreenCodecSwitch::inherited_h264(now, remote_generation));
                 }
                 desired.insert(sid);
             }
@@ -1064,8 +1093,11 @@ namespace driscord::media {
                 return entry.second.screen_sid == response.track_sid();
             });
             if (fallback != screen_fallbacks.end() && fallback->second.reject_h264(Clock::now(), has_receiver)) {
-                if (!fallback->second.removing())
+                if (!fallback->second.removing()) {
                     subscriptions.erase(response.track_sid());
+                    if (fallback->second.settled() && transport_ready())
+                        notify(callbacks.on_connection_state, MediaConnectionState::Connected);
+                }
                 reconcile_subscriptions();
                 return;
             }
@@ -1106,6 +1138,7 @@ namespace driscord::media {
         }
         remote.track = *track;
         remote.screen_sid = track->info.source() == livekit::SCREEN_SHARE ? track->info.sid() : std::string{};
+        remote.generation = ++remote_generation;
         detail::apply_audio_receive_delay(*remote.receiver, track, publications.channel_media());
         if (auto video = detail::as_video_track(remote.receiver->track())) {
             video->set_enabled(true);
@@ -1425,6 +1458,10 @@ namespace driscord::media {
                 update_screen_playout(remote, track->first, value.subscriber);
         }
         bool retry = false;
+        bool settled_any = false;
+        bool newly_avoiding_hybrid = false;
+        const auto subscriber_pc =
+            peers[livekit::SUBSCRIBER].core ? peers[livekit::SUBSCRIBER].core->current_pc() : nullptr;
         for (auto& [sid, fallback] : screen_fallbacks) {
             if (fallback.settled())
                 continue;
@@ -1434,32 +1471,53 @@ namespace driscord::media {
             const bool has_receiver =
                 std::ranges::any_of(remotes, [&](const auto& entry) { return entry.second.screen_sid == sid; });
             bool confirmed_h264 = false;
-            for (const auto& [mid, received_track] : value.received) {
-                if (received_track.info.sid() != sid)
-                    continue;
-                const auto stream = std::ranges::find(value.subscriber.inbound, mid, &InboundRtpStream::mid);
-                if (stream == value.subscriber.inbound.end() || !detail::same_mime_type(stream->codec, "video/H264"))
-                    continue;
-                const auto* video = stream->video();
-                const auto frame = value.frames.find(mid);
-                if (video && video->frames_decoded > 0 && frame != value.frames.end() &&
-                    fallback.frame_after_start(frame->second.at)) {
-                    confirmed_h264 = true;
-                    break;
+            if (subscriber_pc) {
+                for (const auto& transceiver : subscriber_pc->GetTransceivers()) {
+                    const auto mid = transceiver->mid();
+                    if (!mid)
+                        continue;
+                    const auto found = remotes.find(transceiver->receiver().get());
+                    if (found == remotes.end())
+                        continue;
+                    const auto& remote = found->second;
+                    if (!remote.track || remote.track->info.sid() != sid || remote.screen_sid != sid ||
+                        !fallback.is_replacement_receiver(remote.generation))
+                        continue;
+                    const auto stream = std::ranges::find(value.subscriber.inbound, *mid, &InboundRtpStream::mid);
+                    if (stream == value.subscriber.inbound.end() ||
+                        !detail::same_mime_type(stream->codec, "video/H264"))
+                        continue;
+                    const auto* video = stream->video();
+                    const auto frame_at = remote.frame ? remote.frame->at.load() : 0;
+                    if (video && video->frames_decoded > 0 && frame_at > 0 &&
+                        fallback.frame_after_start(Clock::time_point(Clock::duration(frame_at)))) {
+                        confirmed_h264 = true;
+                        break;
+                    }
                 }
             }
             if (fallback.update(Clock::now(), visible, confirmed_h264, has_receiver)) {
                 LOG_INFO() << "LiveKit receive event=screen_fallback_timeout sid=" << sid;
-                if (!fallback.removing())
+                if (!fallback.removing()) {
                     subscriptions.erase(sid);
+                    if (fallback.settled())
+                        settled_any = true;
+                }
                 retry = true;
-            } else if (fallback.settled() && fallback.use_h264()) {
-                if (!std::exchange(avoid_hybrid_tile, true))
-                    notify(callbacks.on_hybrid_tile_fallback);
+            } else if (fallback.settled()) {
+                settled_any = true;
+                if (fallback.use_h264() && !std::exchange(avoid_hybrid_tile, true))
+                    newly_avoiding_hybrid = true;
             }
         }
         if (retry)
             reconcile_subscriptions();
+        if (newly_avoiding_hybrid) {
+            apply_avoid_hybrid_tile(&value);
+            notify(callbacks.on_hybrid_tile_fallback);
+        }
+        if (settled_any && transport_ready())
+            notify(callbacks.on_connection_state, MediaConnectionState::Connected);
         publications.update_voice_protection(value, publisher_pc());
         publications.retry_hardware(value, *runtime);
         log_stats(value);
@@ -1585,7 +1643,8 @@ namespace driscord::media {
         // The controller worker queues this check behind all publication changes, including renegotiation.
         bool ready = false;
         return impl_->worker.run_and_wait([&] {
-            ready = impl_->transport_ready() && impl_->publications.has_required_live(required);
+            ready = impl_->transport_ready() && !impl_->has_pending_screen_switch() &&
+                    impl_->publications.has_required_live(required);
         }) && ready;
     }
     void LiveKitClient::set_playback(Playback playback) {

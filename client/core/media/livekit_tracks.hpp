@@ -209,13 +209,14 @@ namespace driscord::media { namespace detail {
     public:
         using Clock = utils::MetricsClock;
         explicit ScreenCodecSwitch(Clock::time_point now);
-        [[nodiscard]] static ScreenCodecSwitch inherited_h264(Clock::time_point now);
+        [[nodiscard]] static ScreenCodecSwitch inherited_h264(Clock::time_point now, uint64_t min_receiver_gen = 0);
         [[nodiscard]] bool removing() const;
         [[nodiscard]] bool use_h264() const;
         [[nodiscard]] bool settled() const;
+        [[nodiscard]] bool is_replacement_receiver(uint64_t receiver_gen) const;
         [[nodiscard]] bool frame_after_start(Clock::time_point at) const;
         void receiver_removed();
-        bool answered(Clock::time_point now);
+        bool answered(Clock::time_point now, uint64_t min_receiver_gen = 0);
         bool reject_h264(Clock::time_point now, bool has_receiver = true);
         void resumed(Clock::time_point now);
         bool update(Clock::time_point now, bool visible, bool confirmed_h264, bool has_receiver = true);
@@ -228,9 +229,10 @@ namespace driscord::media { namespace detail {
             Starting,
             Settled
         };
-        ScreenCodecSwitch(Phase phase, VideoCodec target, Clock::time_point now);
+        ScreenCodecSwitch(Phase phase, VideoCodec target, Clock::time_point now, uint64_t min_receiver_gen = 0);
         Phase phase_ = Phase::Removing;
         VideoCodec target_ = VideoCodec::H264;
+        uint64_t min_receiver_gen_ = 0;
         Clock::time_point started_at_{};
         Clock::time_point deadline_;
     };
