@@ -83,7 +83,7 @@ namespace driscord::media::detail {
                                              uint64_t emitted_delta,
                                              bool allow_zero_rtp_fallback,
                                              std::optional<double> loss_fraction,
-                                             std::optional<double> nacks_per_second) {
+                                             bool nacks_clean) {
             if (!prev.decode_seconds || !next_decode || !std::isfinite(seconds) || seconds <= 0.0)
                 return false;
             const double busy = *next_decode - *prev.decode_seconds;
@@ -103,10 +103,8 @@ namespace driscord::media::detail {
 
             // Path 3: severe low-loss decoder-driven frame dropping even when WebRTC's frame
             // dropper caps jitter buffer excess below 150 ms.
-            const bool clean_network =
-                loss_fraction && std::isfinite(*loss_fraction) && *loss_fraction <= kScreenFastRepairMaxLossFraction &&
-                (!nacks_per_second ||
-                 (std::isfinite(*nacks_per_second) && *nacks_per_second < kScreenUnstableNacksPerSecond));
+            const bool clean_network = loss_fraction && std::isfinite(*loss_fraction) &&
+                                       *loss_fraction <= kScreenFastRepairMaxLossFraction && nacks_clean;
             if (clean_network && intake_behind && decoded_delta > 0 &&
                 busy >= seconds * kScreenDecodeDropBusyFraction && (busy / double(decoded_delta)) >= slow_frame_min &&
                 dropped_delta >= kSevereDropMinCount &&
@@ -183,7 +181,7 @@ namespace driscord::media::detail {
                                                              emitted_delta,
                                                              true,
                                                              std::nullopt,
-                                                             std::nullopt);
+                                                             false);
                 decode_overloaded_ = previous_->overloaded && overloaded;
                 previous_ = Baseline{
                     .at = now,
@@ -256,9 +254,12 @@ namespace driscord::media::detail {
         const bool have_loss = before->lost && previous_->lost;
         const double lost = have_loss ? std::max(0.0, double(*previous_->lost) - double(*before->lost)) : 0.0;
         const double loss = lost / (received + lost);
-        const bool have_nacks = before->nacks && previous_->nacks && *previous_->nacks >= *before->nacks;
+        const bool nacks_available = before->nacks && previous_->nacks;
+        const bool have_nacks = nacks_available && *previous_->nacks >= *before->nacks;
         const auto nack_count = have_nacks ? *previous_->nacks - *before->nacks : 0u;
         const double nacks = nack_count / seconds;
+        const bool nacks_clean =
+            !nacks_available || (have_nacks && std::isfinite(nacks) && nacks < kScreenUnstableNacksPerSecond);
         // A network stall can grow the buffer while the decoder is idle. Require two
         // moving intervals where decoding itself saturates (falling behind RTP, dropping
         // frames under decode load, or actively growing a severe decode backlog).
@@ -277,7 +278,7 @@ namespace driscord::media::detail {
                                                      emitted_delta,
                                                      false,
                                                      have_loss ? std::optional(loss) : std::nullopt,
-                                                     have_nacks ? std::optional(nacks) : std::nullopt);
+                                                     nacks_clean);
         decode_overloaded_ = before->overloaded && previous_->overloaded;
         const double jitter = milliseconds(stream->jitter_seconds);
         const double fps =

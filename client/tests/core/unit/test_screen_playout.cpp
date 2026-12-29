@@ -355,6 +355,25 @@ namespace {
             std::get<InboundVideo>(unknown_loss.stream.media).frames_dropped += 20;
             EXPECT_FALSE(unknown_loss.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
         }
+
+        // Suppress Path 3 when the NACK counter rolls over / decreases (4294967290 -> 14).
+        DecodeLoad nack_rollback;
+        nack_rollback.stream.nack_count = 4294967290u;
+        EXPECT_FALSE(nack_rollback.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        std::get<InboundVideo>(nack_rollback.stream.media).frames_dropped += 20;
+        EXPECT_FALSE(nack_rollback.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+        nack_rollback.stream.nack_count = 14u;
+        std::get<InboundVideo>(nack_rollback.stream.media).frames_dropped += 20;
+        EXPECT_FALSE(nack_rollback.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+
+        // Path 3 still triggers when NACK counts are genuinely unavailable (nack_count_available = false, 0% loss).
+        DecodeLoad no_nack_stats;
+        no_nack_stats.stream.nack_count_available = false;
+        EXPECT_FALSE(no_nack_stats.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        std::get<InboundVideo>(no_nack_stats.stream.media).frames_dropped += 20;
+        EXPECT_FALSE(no_nack_stats.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+        std::get<InboundVideo>(no_nack_stats.stream.media).frames_dropped += 20;
+        EXPECT_TRUE(no_nack_stats.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
     }
 
     struct ScreenRepair {
