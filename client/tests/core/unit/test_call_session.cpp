@@ -67,6 +67,7 @@ namespace {
         std::atomic<size_t> sound_calls{0};
         std::atomic<bool> negotiated{false};
         std::set<livekit::TrackSource> negotiated_sources;
+        std::set<std::string> pending_screen_switches;
         std::mutex tap_mutex;
         std::condition_variable tap_cv;
         bool closed = false;
@@ -153,6 +154,13 @@ namespace {
             std::scoped_lock lock(mutex);
             calls.push_back(std::move(value));
         }
+        void set_pending_screen_switch(std::string identity, bool pending) {
+            std::scoped_lock lock(mutex);
+            if (pending)
+                pending_screen_switches.insert(std::move(identity));
+            else
+                pending_screen_switches.erase(identity);
+        }
         bool saw(const std::string& value) {
             std::scoped_lock lock(mutex);
             return std::ranges::find(calls, value) != calls.end();
@@ -192,6 +200,13 @@ namespace {
                 return false;
             std::scoped_lock lock(state->mutex);
             return std::ranges::includes(state->negotiated_sources, required);
+        }
+        bool has_pending_screen_switch(std::string_view identity) const override {
+            if (state->is_closed())
+                return false;
+            state->record("check-pending-switch:" + std::string(identity));
+            std::scoped_lock lock(state->mutex);
+            return state->pending_screen_switches.contains(std::string(identity));
         }
         void resume() override {
             if (!state->is_closed())
@@ -5973,7 +5988,7 @@ namespace {
                 ports.push_back(state);
                 return std::make_unique<Port>(std::move(state));
             },
-            /*standby_ready_timeout=*/3s);
+            /*standby_ready_timeout=*/4s);
 
         auto make_join = [](const char* room_sid, const char* participant_sid) {
             livekit::JoinResponse join;
@@ -5981,14 +5996,17 @@ namespace {
             join.mutable_participant()->set_identity("1");
             join.mutable_participant()->set_sid(participant_sid);
             join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
-            auto* peer = join.add_other_participants();
-            peer->set_identity("2");
-            peer->set_sid("PA_peer");
-            peer->set_state(livekit::ParticipantInfo::ACTIVE);
-            auto* screen = peer->add_tracks();
-            screen->set_sid("TR_screen");
-            screen->set_type(livekit::VIDEO);
-            screen->set_source(livekit::SCREEN_SHARE);
+            for (const auto& [identity, psid, tsid] : std::array<std::tuple<const char*, const char*, const char*>, 2>{
+                     {{"2", "PA_peer2", "TR_screen2"}, {"3", "PA_peer3", "TR_screen3"}}}) {
+                auto* peer = join.add_other_participants();
+                peer->set_identity(identity);
+                peer->set_sid(psid);
+                peer->set_state(livekit::ParticipantInfo::ACTIVE);
+                auto* screen = peer->add_tracks();
+                screen->set_sid(tsid);
+                screen->set_type(livekit::VIDEO);
+                screen->set_source(livekit::SCREEN_SHARE);
+            }
             return join;
         };
 
@@ -6002,22 +6020,28 @@ namespace {
         }
         primary->complete_join(make_join("RM_1", "PA_1"));
         ASSERT_TRUE(test_util::wait_until([&] { return connected.load() == 1; }, 3s));
-        on(worker, [&] { session.watch("u:2", call::WatchChange::Add); });
-        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("2:watch"); }, 3s));
+        on(worker, [&] {
+            session.watch("u:2", call::WatchChange::Add);
+            session.watch("u:3", call::WatchChange::Add);
+        });
+        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("2:watch") && primary->saw("3:watch"); }, 3s));
 
-        // Primary renders a screen frame and settles on H.264 fallback.
+        // Primary renders frames for both screens and settles on H.264 fallback.
         const auto pixels = std::make_shared<std::vector<uint8_t>>(16u * 16u * 4u, 0xFFu);
-        primary->callbacks.on_video(stream_track("TR_screen", "PA_peer", "2", livekit::SCREEN_SHARE),
-                                    media::BgraVideoFrameView{.data = pixels->data(),
-                                                              .stride = 16 * 4,
-                                                              .width = 16,
-                                                              .height = 16,
-                                                              .keep_alive = pixels});
+        auto make_frame = [&] {
+            return media::BgraVideoFrameView{.data = pixels->data(),
+                                             .stride = 16 * 4,
+                                             .width = 16,
+                                             .height = 16,
+                                             .keep_alive = pixels};
+        };
+        primary->callbacks.on_video(stream_track("TR_screen2", "PA_peer2", "2", livekit::SCREEN_SHARE), make_frame());
+        primary->callbacks.on_video(stream_track("TR_screen3", "PA_peer3", "3", livekit::SCREEN_SHARE), make_frame());
         primary->callbacks.on_hybrid_tile_fallback();
         on(worker, [] {});
 
-        // Start make-before-break migration: standby inherits avoid_hybrid_tile and receives NO screen frames
-        // (simulating silent inherited H.264 awaiting 15s rollback). Standby must still promote within 3s.
+        // Start make-before-break migration: standby inherits avoid_hybrid_tile.
+        // Only peer "2" has a pending H.264 switch; peer "3" is an unrelated normal/AV1 screen.
         (void) on(worker, [&] {
             return session.migrate({.url = "ws://standby", .token = "t2"}, handlers::User{.id = handlers::UserId{1}});
         });
@@ -6027,10 +6051,19 @@ namespace {
             standby = ports.back();
         }
         EXPECT_TRUE(standby->saw("avoid-hybrid-tile:1"));
+        standby->set_pending_screen_switch("2", true);
         standby->callbacks.on_joined(make_join("RM_2", "PA_2"));
         standby->microphone_negotiated();
 
-        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("playback-unmuted"); }, 2500ms));
+        // Past kHandoffMissingTrackWait (1 s), standby queries has_pending_screen_switch for
+        // unrelated screen "3" (false) and MUST NOT bypass freshness checks just because avoid_hybrid_tile is true.
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("check-pending-switch:3"); }, 3s));
+        EXPECT_FALSE(standby->saw("playback-unmuted"));
+
+        // Once unrelated screen "3" delivers a fresh video frame on standby, screen "2" (awaiting
+        // its 15 s silent H.264 rollback) must not block promotion past kHandoffMissingTrackWait.
+        standby->callbacks.on_video(stream_track("TR_screen3", "PA_peer3", "3", livekit::SCREEN_SHARE), make_frame());
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("playback-unmuted"); }, 2s));
         EXPECT_EQ(disconnected.load(), 0U);
         EXPECT_FALSE(standby->saw("disconnect"));
         on(worker, [&] { session.disconnect(); });

@@ -1898,4 +1898,198 @@ namespace {
         }
         EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
     }
+
+    TEST(HybridRtpEncoderTest, NullSinkDuringAsyncBaseCompletionInvalidatesReferenceChain) {
+        struct ManualBase final : webrtc::VideoEncoder {
+            webrtc::EncodedImageCallback* callback = nullptr;
+            int encodes = 0;
+            bool last_key = false;
+
+            int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+            int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
+                callback = cb;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            int32_t Encode(const webrtc::VideoFrame&, const std::vector<webrtc::VideoFrameType>* types) override {
+                ++encodes;
+                last_key = types && std::ranges::find(*types, webrtc::VideoFrameType::kVideoFrameKey) != types->end();
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            void complete(uint32_t ts, bool key) {
+                const uint8_t payload = key ? 0x65u : 0x41u;
+                webrtc::EncodedImage image;
+                image.SetEncodedData(webrtc::EncodedImageBuffer::Create(&payload, 1));
+                image.SetRtpTimestamp(ts);
+                image._frameType =
+                    key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta;
+                callback->OnEncodedImage(image, nullptr);
+            }
+            void SetRates(const RateControlParameters&) override {}
+            EncoderInfo GetEncoderInfo() const override { return {}; }
+            int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        };
+
+        struct CaptureSink final : webrtc::EncodedImageCallback {
+            std::vector<std::vector<uint8_t>> aus;
+            Result OnEncodedImage(const webrtc::EncodedImage& image, const webrtc::CodecSpecificInfo*) override {
+                aus.emplace_back(image.data(), image.data() + image.size());
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t, int, bool) override {}
+        } sink;
+
+        auto inner = std::make_unique<ManualBase>();
+        auto* base_enc = inner.get();
+        auto encoder = rdp::createHybridRtpEncoder(std::move(inner));
+        webrtc::VideoCodec codec{};
+        codec.width = 128;
+        codec.height = 128;
+        codec.maxFramerate = 60;
+        codec.startBitrate = 8000;
+        ASSERT_EQ(encoder->InitEncode(&codec, {webrtc::VideoEncoder::Capabilities(false), 1, 1200}),
+                  WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(&sink);
+
+        auto make_solid = [](uint8_t v, uint32_t ts) {
+            auto pixels = std::make_shared<std::vector<uint8_t>>(128u * 128u * 4u, v);
+            return webrtc::VideoFrame::Builder()
+                .set_video_frame_buffer(rdp::makeBgraFrameBuffer(std::move(pixels), 128u, 128u, 128u * 4u))
+                .set_rtp_timestamp(ts)
+                .build();
+        };
+
+        // Submit async RESET frame 1, unregister sink, then complete base encode while sink is null.
+        ASSERT_EQ(encoder->Encode(make_solid(0x10u, 1000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(nullptr);
+        base_enc->complete(1000u, true);
+        EXPECT_TRUE(sink.aus.empty());
+
+        // Re-register sink and encode frame 2: must force a fresh RESET/IDR rather than a delta.
+        encoder->RegisterEncodeCompleteCallback(&sink);
+        ASSERT_EQ(encoder->Encode(make_solid(0x20u, 2000u), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        EXPECT_EQ(base_enc->encodes, 2);
+        EXPECT_TRUE(base_enc->last_key);
+        base_enc->complete(2000u, true);
+        ASSERT_EQ(sink.aus.size(), 1u);
+        ASSERT_GE(sink.aus[0].size(), 36u);
+        EXPECT_NE(sink.aus[0][5] & 1u, 0u); // kHtcFlagReset
+        EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+    }
+
+    TEST(HybridRtpEncoderTest, StaleSetRatesCannotOverwriteNewerCallbackRate) {
+        struct GatedBase final : webrtc::VideoEncoder {
+            webrtc::EncodedImageCallback* callback = nullptr;
+            std::mutex mtx;
+            std::vector<uint32_t> applied_bps;
+            std::promise<void> first_set_rates_entered;
+            std::promise<void> release_first_set_rates;
+            std::shared_future<void> release_first_fut{release_first_set_rates.get_future()};
+            bool block_first = true;
+
+            int InitEncode(const webrtc::VideoCodec*, const Settings&) override { return WEBRTC_VIDEO_CODEC_OK; }
+            int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
+                callback = cb;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            int32_t Encode(const webrtc::VideoFrame&, const std::vector<webrtc::VideoFrameType>*) override {
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            void complete(uint32_t ts, bool key) {
+                const uint8_t payload = key ? 0x65u : 0x41u;
+                webrtc::EncodedImage image;
+                image.SetEncodedData(webrtc::EncodedImageBuffer::Create(&payload, 1));
+                image.SetRtpTimestamp(ts);
+                image._frameType =
+                    key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta;
+                callback->OnEncodedImage(image, nullptr);
+            }
+            void SetRates(const RateControlParameters& params) override {
+                {
+                    std::lock_guard lock(mtx);
+                    applied_bps.push_back(params.bitrate.get_sum_bps());
+                }
+                if (block_first) {
+                    block_first = false;
+                    first_set_rates_entered.set_value();
+                    release_first_fut.wait();
+                }
+            }
+            EncoderInfo GetEncoderInfo() const override { return {}; }
+            int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+        };
+
+        struct CallbackRatesSink final : webrtc::EncodedImageCallback {
+            webrtc::VideoEncoder* encoder = nullptr;
+            std::promise<void> newer_rate_queued;
+
+            Result OnEncodedImage(const webrtc::EncodedImage&, const webrtc::CodecSpecificInfo*) override {
+                webrtc::VideoEncoder::RateControlParameters newer;
+                newer.bitrate.SetBitrate(0, 0, 10'000'000);
+                newer.framerate_fps = 60.0;
+                encoder->SetRates(newer);
+                newer_rate_queued.set_value();
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t, int, bool) override {}
+        } sink;
+
+        auto inner = std::make_unique<GatedBase>();
+        auto* base_enc = inner.get();
+        auto encoder = rdp::createHybridRtpEncoder(std::move(inner));
+        sink.encoder = encoder.get();
+        webrtc::VideoCodec codec{};
+        codec.width = 128;
+        codec.height = 128;
+        codec.maxFramerate = 60;
+        codec.startBitrate = 8000;
+        ASSERT_EQ(encoder->InitEncode(&codec, {webrtc::VideoEncoder::Capabilities(false), 1, 1200}),
+                  WEBRTC_VIDEO_CODEC_OK);
+        encoder->RegisterEncodeCompleteCallback(&sink);
+
+        auto pixels = std::make_shared<std::vector<uint8_t>>(128u * 128u * 4u, 0x10u);
+        auto frame = webrtc::VideoFrame::Builder()
+                         .set_video_frame_buffer(rdp::makeBgraFrameBuffer(pixels, 128u, 128u, 128u * 4u))
+                         .set_rtp_timestamp(1000u)
+                         .build();
+        ASSERT_EQ(encoder->Encode(frame, nullptr), WEBRTC_VIDEO_CODEC_OK);
+
+        // Hold base_enc_mtx in Thread 1 with an initial 2 Mbps update.
+        std::thread holder([&] {
+            webrtc::VideoEncoder::RateControlParameters first;
+            first.bitrate.SetBitrate(0, 0, 2'000'000);
+            first.framerate_fps = 60.0;
+            encoder->SetRates(first);
+        });
+        ASSERT_EQ(base_enc->first_set_rates_entered.get_future().wait_for(std::chrono::seconds(3)),
+                  std::future_status::ready);
+
+        // Stale Thread A writes 4 Mbps to pending_rates and blocks waiting on base_enc_mtx.
+        std::promise<void> stale_started;
+        std::thread stale_thread([&] {
+            stale_started.set_value();
+            webrtc::VideoEncoder::RateControlParameters stale;
+            stale.bitrate.SetBitrate(0, 0, 4'000'000);
+            stale.framerate_fps = 60.0;
+            encoder->SetRates(stale);
+        });
+        ASSERT_EQ(stale_started.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        // Async delivery callback Thread B then writes a newer 10 Mbps update into pending_rates.
+        std::thread callback_thread([&] { base_enc->complete(1000u, true); });
+        ASSERT_EQ(sink.newer_rate_queued.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+
+        // Unblock Thread 1: latest value (10 Mbps -> 6 Mbps base) must be applied and NEVER overwritten by stale 4 Mbps.
+        base_enc->release_first_set_rates.set_value();
+        holder.join();
+        stale_thread.join();
+        callback_thread.join();
+
+        {
+            std::lock_guard lock(base_enc->mtx);
+            ASSERT_EQ(base_enc->applied_bps.size(), 2u);
+            EXPECT_EQ(base_enc->applied_bps[0], 1'200'000u); // 2 Mbps * 0.6
+            EXPECT_EQ(base_enc->applied_bps[1], 6'000'000u); // 10 Mbps * 0.6
+        }
+        EXPECT_EQ(encoder->Release(), WEBRTC_VIDEO_CODEC_OK);
+    }
 } // namespace

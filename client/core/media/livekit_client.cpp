@@ -947,6 +947,16 @@ namespace driscord::media {
         for (auto& sid : switch_sids) retry_screen_with_h264(std::move(sid));
     }
 
+    bool LiveKitClient::Impl::has_pending_screen_switch(std::string_view identity) const {
+        return std::ranges::any_of(screen_fallbacks, [&](const auto& entry) {
+            const auto& [sid, fallback] = entry;
+            if (fallback.settled())
+                return false;
+            const auto* track = tracks.find(sid);
+            return track && track->info.source() == livekit::SCREEN_SHARE && track->identity == identity;
+        });
+    }
+
     void LiveKitClient::Impl::reconcile_subscriptions() {
         if (state != State::Joined) {
             return;
@@ -1624,6 +1634,10 @@ namespace driscord::media {
         return impl_->worker.run_and_wait([&] {
             ready = impl_->transport_ready() && impl_->publications.has_required_live(required);
         }) && ready;
+    }
+    bool LiveKitClient::has_pending_screen_switch(std::string_view identity) const {
+        bool pending = false;
+        return impl_->worker.run_and_wait([&] { pending = impl_->has_pending_screen_switch(identity); }) && pending;
     }
     void LiveKitClient::set_playback(Playback playback) {
         impl_->worker.run_and_wait([&] { impl_->set_playback(playback); });

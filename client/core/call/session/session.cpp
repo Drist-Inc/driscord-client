@@ -753,20 +753,31 @@ namespace driscord::call {
                 return false;
         }
         const bool deafened = context->audio().voice() == handlers::VoiceMode::Deafened;
-        std::scoped_lock lock(voice_mutex);
-        if (!avoid_hybrid_tile || waited < media::kHandoffMissingTrackWait) {
+        std::vector<std::string> missing_screens;
+        {
+            std::scoped_lock lock(voice_mutex);
             for (const auto& [identity, last] : rendered_screens) {
                 if (now - last > media::kScreenStatsStale ||
                     (!watched.contains(identity) && !migration->video_watched.contains(identity)))
                     continue;
                 const auto frame = standby_video.find(identity);
                 if (frame == standby_video.end() || now - frame->second.last > media::kHandoffVideoFresh ||
-                    !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE))
-                    return false;
+                    !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE)) {
+                    if (waited < media::kHandoffMissingTrackWait)
+                        return false;
+                    missing_screens.push_back(identity);
+                }
             }
+        }
+        // Only relax standby video freshness after kHandoffMissingTrackWait for screens
+        // actively awaiting a 15 s H.264 codec switch/rollback; keep full checks for all others.
+        for (const auto& identity : missing_screens) {
+            if (!migration->client->has_pending_screen_switch(identity))
+                return false;
         }
         if (deafened)
             return true;
+        std::scoped_lock lock(voice_mutex);
         bool active = false;
         const auto ready =
             [&](const std::string& identity, media::Kind kind, Clock::time_point last, const auto& tracks) {

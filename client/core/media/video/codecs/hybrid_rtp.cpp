@@ -445,8 +445,14 @@ namespace rdp {
                                          uint32_t record_count,
                                          std::vector<OutgoingAu>& outgoing,
                                          std::vector<uint32_t>& dropped) {
-                if (!sink)
+                if (!sink) {
+                    // Popped frame cannot be delivered without a sink: invalidate reference chain
+                    // so the next encoded frame forces a fresh RESET/IDR once a sink is registered.
+                    force_reset_next = true;
+                    base_needs_idr = true;
+                    collectFlushPendingFramesLocked(dropped);
                     return;
+                }
 
                 // Never emit an empty AU or exceed the WebRTC PacketBuffer limit.
                 if ((base_bytes == 0 && tile_bytes == 0) ||
@@ -514,6 +520,12 @@ namespace rdp {
        If a deferred BGRA frame turns out to need H.264 base, hands it off to deferred_worker via deferred_cv. */
             void drainReadyFramesLocked(std::vector<OutgoingAu>& outgoing, std::vector<uint32_t>& dropped) {
                 while (!releasing && !pending_frames.empty() && pending_frames.front().base_ready) {
+                    if (!sink) {
+                        force_reset_next = true;
+                        base_needs_idr = true;
+                        collectFlushPendingFramesLocked(dropped);
+                        break;
+                    }
                     PendingFrame& head = pending_frames.front();
 
                     /* Deferred BGRA frame (queued behind an earlier async H.264 frame):
@@ -926,28 +938,18 @@ namespace rdp {
             }
 
             void SetRates(const RateControlParameters& rates) override {
-                RateControlParameters base_rates;
                 {
                     std::lock_guard lock(state_mtx);
                     if (releasing || !base_initialized)
                         return;
-                    base_rates = updateRatesLocked(rates);
-                    if (delivering_thread == std::this_thread::get_id()) {
-                        // Reentering from a delivery callback: defer base_enc->SetRates() so we never
-                        // acquire base_enc_mtx (which another thread may hold across NeedsReopen).
-                        pending_rates = rates;
+                    (void) updateRatesLocked(rates);
+                    // Always funnel through a single latest-value slot so a preempted caller
+                    // can never apply an older bitrate after a newer update was queued.
+                    pending_rates = rates;
+                    if (delivering_thread == std::this_thread::get_id())
                         return;
-                    }
-                    pending_rates.reset();
                 }
                 std::lock_guard base_lock(base_enc_mtx);
-                bool active = false;
-                {
-                    std::lock_guard lock(state_mtx);
-                    active = !releasing && base_initialized;
-                }
-                if (base_enc && active)
-                    base_enc->SetRates(base_rates);
                 flushPendingRatesUnderBaseLock();
             }
 

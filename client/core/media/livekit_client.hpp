@@ -16,6 +16,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace driscord::media {
@@ -115,6 +116,7 @@ namespace driscord::media {
         virtual void set_playback(Playback) {}
         [[nodiscard]] virtual Playback standby_playback() const { return Playback::StandbyFullIce; }
         [[nodiscard]] virtual bool ready_for_handoff(const std::set<livekit::TrackSource>& required) const = 0;
+        [[nodiscard]] virtual bool has_pending_screen_switch(std::string_view) const { return false; }
         virtual void resume() = 0;
         virtual void publish_microphone() = 0;
         virtual void publish_screen(const ScreenCapture& capture, VideoCodec codec) = 0;
@@ -162,6 +164,7 @@ namespace driscord::media {
         void set_playback(Playback playback) override;
         [[nodiscard]] Playback standby_playback() const override;
         [[nodiscard]] bool ready_for_handoff(const std::set<livekit::TrackSource>& required) const override;
+        [[nodiscard]] bool has_pending_screen_switch(std::string_view identity) const override;
         void resume() override;
         void publish_microphone() override;
         void publish_screen(const ScreenCapture& capture, VideoCodec codec) override;

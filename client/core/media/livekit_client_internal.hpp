@@ -570,6 +570,7 @@ namespace driscord::media {
         void retry_screen_with_h264(std::string sid);
         void set_avoid_hybrid_tile(bool avoid);
         void apply_avoid_hybrid_tile(const Stats* current_stats = nullptr);
+        [[nodiscard]] bool has_pending_screen_switch(std::string_view identity) const;
         void watch(std::string identity, bool enabled);
         void watch_video(std::string identity, bool enabled);
         void set_camera_disabled(std::string identity, bool disabled);
