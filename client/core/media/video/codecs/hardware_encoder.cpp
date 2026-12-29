@@ -4,6 +4,7 @@
 #include "media/video/codecs/hardware_encoding.hpp"
 
 #include "api/video/color_space.h"
+#include "api/video/render_resolution.h"
 #include "api/video_codecs/h264_profile_level_id.h"
 #include "common_video/h264/h264_bitstream_parser.h"
 #include "common_video/include/video_frame_buffer_pool.h"
@@ -794,8 +795,13 @@ namespace driscord::media::detail {
                     info.codecType = webrtc::kVideoCodecAV1;
                     info.scalability_mode = webrtc::ScalabilityMode::kL1T1;
                     info.generic_frame_info = controller_->OnEncodeDone(*layer);
-                    if (key)
+                    if (key) {
                         info.template_structure = controller_->DependencyStructure();
+                        // AV1 depacketization gets the frame size from the dependency descriptor.
+                        info.template_structure->resolutions = {
+                            webrtc::RenderResolution(static_cast<int>(image._encodedWidth),
+                                                     static_cast<int>(image._encodedHeight))};
+                    }
                     return info;
                 }
                 case VideoCodec::H264:
@@ -825,6 +831,10 @@ namespace driscord::media::detail {
                 return fail({"Invalid input dimensions", false});
             const int encode_width = frame.width() & ~1;
             const int encode_height = frame.height() & ~1;
+            // The receiver stores the descriptor dimensions in RTPVideoHeader as uint16_t.
+            if (codec_type_ == VideoCodec::Av1 && (encode_width > std::numeric_limits<uint16_t>::max() ||
+                                                   encode_height > std::numeric_limits<uint16_t>::max()))
+                return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
             const EncoderColour colour = colour_of(frame.color_space());
             webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer = frame.video_frame_buffer();
             if (encode_width != buffer->width() || encode_height != buffer->height()) {

@@ -8,6 +8,7 @@
 #include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"
 #include "api/video/nv12_buffer.h"
+#include "api/video/render_resolution.h"
 #include "api/video_codecs/h264_profile_level_id.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/include/video_codec_interface.h"
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -319,6 +321,54 @@ namespace {
         EXPECT_EQ(driver->closed, 2);
         EXPECT_EQ(frames.images.back()._frameType, webrtc::VideoFrameType::kVideoFrameKey);
         EXPECT_TRUE(driver->rates.empty());
+    }
+
+    TEST_F(HardwareEncoderTest, Av1KeyframesAdvertiseTheCurrentEncodedSizeAfterResize) {
+        struct Av1Frames final : webrtc::EncodedImageCallback {
+            Result OnEncodedImage(const webrtc::EncodedImage& image, const webrtc::CodecSpecificInfo* info) override {
+                EXPECT_EQ(info->codecType, webrtc::kVideoCodecAV1);
+                EXPECT_EQ(info->template_structure.has_value(),
+                          image._frameType == webrtc::VideoFrameType::kVideoFrameKey);
+                infos.push_back(*info);
+                return Result(Result::OK);
+            }
+            void OnFrameDropped(uint32_t, int, bool) override { ADD_FAILURE() << "Unexpected dropped frame"; }
+            std::vector<webrtc::CodecSpecificInfo> infos;
+        } received;
+        auto av1 = create_hardware_encoder(webrtc::SdpVideoFormat("AV1"), hardware, [state = driver] {
+            return std::make_shared<Backend>(state);
+        });
+        av1->RegisterEncodeCompleteCallback(&received);
+        codec.codecType = webrtc::kVideoCodecAV1;
+        codec.width = 2560;
+        codec.height = 1440;
+        codec.maxFramerate = 60;
+        ASSERT_EQ(av1->InitEncode(&codec, encoder_settings), WEBRTC_VIDEO_CODEC_OK);
+
+        constexpr int too_large = std::numeric_limits<uint16_t>::max() + 1;
+        EXPECT_EQ(av1->Encode(frame(too_large, 2), nullptr), WEBRTC_VIDEO_CODEC_ERR_PARAMETER);
+        EXPECT_EQ(av1->Encode(frame(2, too_large), nullptr), WEBRTC_VIDEO_CODEC_ERR_PARAMETER);
+        EXPECT_TRUE(driver->opened.empty());
+
+        const std::vector<webrtc::VideoFrameType> key{webrtc::VideoFrameType::kVideoFrameKey};
+        ASSERT_EQ(av1->Encode(frame(2560, 1440, 1000), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(av1->Encode(frame(2560, 1440, 2500), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(av1->Encode(frame(3840, 2160, 4000), nullptr), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(av1->Encode(frame(3840, 2160, 5500), &key), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(av1->Encode(frame(2561, 1441, 7000), nullptr), WEBRTC_VIDEO_CODEC_OK);
+
+        ASSERT_EQ(received.infos.size(), 5u);
+        const auto expect_key = [&](size_t index, int width, int height) {
+            const auto& structure = received.infos[index].template_structure;
+            ASSERT_TRUE(structure);
+            ASSERT_EQ(structure->resolutions.size(), 1u);
+            EXPECT_EQ(structure->resolutions.front(), webrtc::RenderResolution(width, height));
+        };
+        expect_key(0, 2560, 1440);
+        EXPECT_FALSE(received.infos[1].template_structure);
+        expect_key(2, 3840, 2160);
+        expect_key(3, 3840, 2160);
+        expect_key(4, 2560, 1440);
     }
 
     TEST_F(HardwareEncoderTest, InvalidDimensionsNeverOpenTheDriver) {

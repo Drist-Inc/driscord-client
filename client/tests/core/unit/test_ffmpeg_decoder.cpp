@@ -73,6 +73,7 @@ namespace {
         int refs = 3;
         int send_result = 0;
         int receive_result = 0;
+        bool fail_after_output = false;
         std::deque<int64_t> queued_pts;
         size_t delay_frames = 0;
         bool pop_back = false;
@@ -127,6 +128,7 @@ namespace {
         };
         api->avcodec_alloc_context3 = [](const AVCodec*) -> AVCodecContext* { return new AVCodecContext{}; };
         api->avcodec_free_context = [](AVCodecContext** context) {
+            fake->queued_pts.clear();
             delete *context;
             *context = nullptr;
         };
@@ -157,6 +159,8 @@ namespace {
         api->avcodec_receive_frame = [](AVCodecContext*, AVFrame* frame) {
             if (fake->receive_result < 0)
                 return fake->receive_result;
+            if (fake->fail_after_output && fake->queued_pts.empty())
+                return AVERROR(EINVAL);
             if (fake->queued_pts.size() <= fake->delay_frames)
                 return AVERROR(EAGAIN);
             int64_t pts = 0;
@@ -253,12 +257,12 @@ namespace {
             ASSERT_TRUE(decoder->Configure(settings));
             ASSERT_EQ(decoder->RegisterDecodeCompleteCallback(&frames), WEBRTC_VIDEO_CODEC_OK);
         }
-        int decode(bool key, std::optional<webrtc::ColorSpace> colour = std::nullopt) {
+        int decode(bool key, std::optional<webrtc::ColorSpace> colour = std::nullopt, bool signal_size = true) {
             const std::array<uint8_t, 5> bytes{0, 0, 0, 1, 0x65};
             webrtc::EncodedImage image;
             image.SetEncodedData(webrtc::EncodedImageBuffer::Create(bytes.data(), bytes.size()));
-            image._encodedWidth = state.width;
-            image._encodedHeight = state.height;
+            image._encodedWidth = signal_size ? state.width : 0;
+            image._encodedHeight = signal_size ? state.height : 0;
             image._frameType = key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta;
             image.SetRtpTimestamp(++rtp_timestamp);
             image.ntp_time_ms_ = 1000 + rtp_timestamp;
@@ -371,16 +375,95 @@ namespace {
         EXPECT_TRUE(decoder->GetDecoderInfo().is_hardware_accelerated);
     }
 
-    TEST_P(FfmpegDecoderTest, SendAndReceiveErrorsFallBackToSoftwareAndStayFailed) {
+    TEST_P(FfmpegDecoderTest, UnsignaledResizeRetriesTheKeyframeOnceOnHardware) {
+        for (const auto codec : {VideoCodec::Av1, VideoCodec::H264}) {
+            frames.frames.clear();
+            const auto opens = state.opens;
+            start(codec);
+            for (const auto size : {std::array{2560, 1440}, std::array{3840, 2160}, std::array{2560, 1440}}) {
+                state.width = size[0];
+                state.height = size[1];
+                ASSERT_EQ(decode(true, std::nullopt, false), WEBRTC_VIDEO_CODEC_OK);
+                ASSERT_FALSE(frames.frames.empty());
+                const auto& frame = frames.frames.back();
+                EXPECT_EQ(frame.width(), size[0]);
+                EXPECT_EQ(frame.height(), size[1]);
+                EXPECT_EQ(frame.rtp_timestamp(), rtp_timestamp);
+                EXPECT_EQ(frame.ntp_time_ms(), 1000 + rtp_timestamp);
+                ASSERT_EQ(decode(false, std::nullopt, false), WEBRTC_VIDEO_CODEC_OK);
+            }
+            EXPECT_EQ(state.opens - opens, 3);
+            EXPECT_EQ(frames.frames.size(), 6u);
+            EXPECT_TRUE(decoder->GetDecoderInfo().is_hardware_accelerated);
+        }
+    }
+
+    TEST_P(FfmpegDecoderTest, DeltaFailureRequestsAKeyframeAndDoesNotReplayTheDelta) {
+        start(VideoCodec::H264);
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        state.send_result = AVERROR(EINVAL);
+        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_ERROR);
+        state.send_result = 0;
+        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_EQ(frames.frames.size(), 1u);
+        EXPECT_EQ(state.opens, 2);
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(frames.frames.size(), 2u);
+        EXPECT_EQ(frames.frames.back().rtp_timestamp(), rtp_timestamp);
+    }
+
+    TEST_P(FfmpegDecoderTest, PersistentFailureFallsBackAfterOneReopen) {
         start();
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        state.send_result = AVERROR(EINVAL);
+        EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(state.opens, 2);
+        EXPECT_EQ(frames.frames.size(), 1u);
+    }
+
+    TEST_P(FfmpegDecoderTest, SuccessfulKeyframeDoesNotMaskRepeatedDeltaFailures) {
+        start(VideoCodec::H264);
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        state.send_result = AVERROR(EINVAL);
+        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_ERROR);
+        state.send_result = 0;
+        state.delay_frames = 1;
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(decode(false), WEBRTC_VIDEO_CODEC_OK); // Delivers the previous keyframe.
+        state.send_result = AVERROR(EINVAL);
+        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(state.opens, 2);
+        EXPECT_EQ(frames.frames.size(), 2u);
+    }
+
+    TEST_P(FfmpegDecoderTest, FailureWhileDrainingTheRetryDoesNotReplayAnAlreadyDeliveredFrame) {
+        start();
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
+        state.width = 1920;
+        state.height = 1080;
+        state.fail_after_output = true;
+        EXPECT_EQ(decode(true, std::nullopt, false), WEBRTC_VIDEO_CODEC_OK);
+        ASSERT_EQ(frames.frames.size(), 2u);
+        EXPECT_EQ(frames.frames.back().rtp_timestamp(), rtp_timestamp);
+        EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(frames.frames.size(), 2u);
+        EXPECT_EQ(state.opens, 2);
+    }
+
+    TEST_P(FfmpegDecoderTest, DeviceLossFallsBackToSoftwareWithoutReopening) {
+        start();
+        ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
         state.send_result = AVERROR(EIO);
         EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
         state.send_result = 0;
         EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(state.opens, 1);
         start();
         state.receive_result = AVERROR(EIO);
         EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
-        EXPECT_TRUE(frames.frames.empty());
+        EXPECT_EQ(state.opens, 2);
+        EXPECT_EQ(frames.frames.size(), 1u);
     }
 
     TEST_P(FfmpegDecoderTest, MissingHardwareFormatFallsBackToSoftware) {
@@ -425,11 +508,13 @@ namespace {
         EXPECT_EQ(frames.frames.front().rtp_timestamp(), rtp_timestamp);
     }
 
-    TEST_P(FfmpegDecoderTest, OutputWithAPreviousPacketTimestampFallsBackToSoftware) {
+    TEST_P(FfmpegDecoderTest, StaleTimestampRequestsAKeyframeThenFallsBackIfItPersists) {
         start();
         ASSERT_EQ(decode(true), WEBRTC_VIDEO_CODEC_OK);
         state.output_pts_offset = -1;
-        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(decode(false), WEBRTC_VIDEO_CODEC_ERROR);
+        EXPECT_EQ(decode(true), WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE);
+        EXPECT_EQ(state.opens, 2);
         EXPECT_EQ(frames.frames.size(), 1u);
         EXPECT_EQ(state.takes, 1);
     }

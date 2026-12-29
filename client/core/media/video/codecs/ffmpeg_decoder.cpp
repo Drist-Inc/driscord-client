@@ -1,6 +1,7 @@
 #include "media/video/codecs/ffmpeg_decoder.hpp"
 
 #if defined(HWVIDEO_HAVE_FFMPEG) && HWVIDEO_HAVE_FFMPEG
+#include "media/video/codecs/decoder_recovery.hpp"
 #include "media/video/codecs/hwvideo_bridge.hpp"
 #include "media/video/sinks.hpp"
 
@@ -83,6 +84,7 @@ namespace driscord::media::detail {
                 decoder_->set_callback([this](const GpuVideoFrameView& view, int32_t decode_ms) {
                     if (!callback_ || !view.frame)
                         return;
+                    recovery_.frame_delivered(view.timestamp);
                     auto buffer = webrtc::make_ref_counted<GpuFrameBuffer>(view.frame, view.width, view.height);
                     auto frame = webrtc::VideoFrame::Builder()
                                      .set_video_frame_buffer(buffer)
@@ -108,7 +110,7 @@ namespace driscord::media::detail {
                     .encoded_height = image._encodedHeight,
                     .color = to_hwvideo_color(image.ColorSpace()),
                 };
-                switch (decoder_->decode(input)) {
+                switch (recovery_.decode(*decoder_, input)) {
                     case ::hwvideo::DecodeStatus::Ok:
                         return WEBRTC_VIDEO_CODEC_OK;
                     case ::hwvideo::DecodeStatus::NeedKeyframe:
@@ -127,6 +129,7 @@ namespace driscord::media::detail {
 
             int32_t Release() override {
                 decoder_->release();
+                recovery_ = {};
                 return WEBRTC_VIDEO_CODEC_OK;
             }
 
@@ -142,6 +145,7 @@ namespace driscord::media::detail {
         private:
             const VideoCodec codec_;
             const std::unique_ptr<::hwvideo::VideoDecoder> decoder_;
+            DecoderRecovery recovery_;
             webrtc::DecodedImageCallback* callback_ = nullptr;
         };
     } // namespace

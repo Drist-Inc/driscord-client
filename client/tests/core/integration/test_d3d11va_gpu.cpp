@@ -228,6 +228,31 @@ namespace {
         EXPECT_EQ(decoding->GetDecoderInfo().implementation_name, "D3D11VA");
     }
 
+    TEST_P(D3d11vaGpu, ResolutionChangesWithoutRtpDimensionsKeepHardwareOutput) {
+        auto decoding = decoder();
+        ASSERT_TRUE(decoding);
+        DecodedSink sink;
+        ASSERT_EQ(decoding->RegisterDecodeCompleteCallback(&sink), WEBRTC_VIDEO_CODEC_OK);
+        int expected = 0;
+        for (const auto size : {std::array{640, 480}, std::array{1920, 1080}, std::array{640, 480}}) {
+            auto images = encode(size[0], size[1], 2);
+            if (images.empty())
+                GTEST_SKIP() << "D3D11VA GPU unavailable: the SDK has no " << codec_name() << " encoder";
+            ASSERT_TRUE(images.front().IsKey());
+            for (auto& image : images) {
+                image._encodedWidth = 0;
+                image._encodedHeight = 0;
+                ASSERT_EQ(decoding->Decode(image, 0), WEBRTC_VIDEO_CODEC_OK);
+                ASSERT_EQ(sink.count, ++expected);
+                ASSERT_TRUE(sink.last);
+                EXPECT_EQ(sink.last->rtp_timestamp(), image.RtpTimestamp());
+                EXPECT_EQ(sink.last->width(), size[0]);
+                EXPECT_EQ(sink.last->height(), size[1]);
+                EXPECT_TRUE(view_of(*sink.last).frame);
+            }
+        }
+    }
+
     TEST_P(D3d11vaGpu, SecondDeviceSamplesTheSharedTexture) {
         const auto images = encode(1920, 1080, 4);
         if (images.empty())

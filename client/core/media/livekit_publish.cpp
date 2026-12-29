@@ -9,6 +9,7 @@
 #include "utils/log.hpp"
 
 #include "absl/strings/match.h"
+#include "api/rtp_parameters.h"
 #include "api/transport/bitrate_settings.h"
 #include "api/video_codecs/video_encoder_factory.h"
 #include "api/video_track_source_proxy_factory.h"
@@ -24,6 +25,21 @@ namespace driscord::media {
 
         void release_encoders(webrtc::RtpSenderInterface& sender) {
             sender.SetEncoderSelector(webrtc::scoped_refptr<webrtc::VideoEncoderFactory::EncoderSelectorInterface>{});
+        }
+
+        void offer_av1_frame_dimensions(webrtc::RtpTransceiverInterface& transceiver) {
+            // WebRTC enables the dependency descriptor automatically for SVC, but not for L1T1.
+            auto extensions = transceiver.GetHeaderExtensionsToNegotiate();
+            for (auto& extension : extensions) {
+                if (extension.uri != webrtc::RtpExtension::kDependencyDescriptorUri ||
+                    extension.direction != webrtc::RtpTransceiverDirection::kStopped)
+                    continue;
+                extension.direction = webrtc::RtpTransceiverDirection::kSendRecv;
+                const auto result = transceiver.SetHeaderExtensionsToNegotiate(extensions);
+                if (!result.ok())
+                    LOG_WARNING() << "LiveKit: cannot offer AV1 dependency descriptor: " << result.message();
+                return;
+            }
         }
 
         int active_bitrate(const std::vector<webrtc::RtpEncodingParameters>& encodings) {
@@ -384,6 +400,8 @@ namespace driscord::media {
         }
         publication.transceiver = result.MoveValue();
         if (detail::publication_policy(publication.source)->type == livekit::VIDEO) {
+            if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::Av1)
+                offer_av1_frame_dimensions(*publication.transceiver);
             if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::HybridTile) {
                 const std::array<std::string_view, 2> codecs{"HYBRIDTILE1", "H264"};
                 detail::prefer_codecs(*runtime.factory, *publication.transceiver, codecs, "LiveKit");
