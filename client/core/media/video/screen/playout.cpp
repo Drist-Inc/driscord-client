@@ -12,6 +12,9 @@ namespace driscord::media::detail {
         using namespace std::chrono_literals;
         using Milliseconds = std::chrono::milliseconds;
 
+        constexpr uint32_t kSevereDropMinCount = 2;
+        constexpr uint64_t kSevereDropRatioDenom = 4; // >= 25% of (dropped + decoded)
+
         double milliseconds(double seconds) { return std::isfinite(seconds) && seconds > 0 ? seconds * 1000.0 : 0.0; }
 
         Milliseconds target(double ms, Milliseconds low, Milliseconds high) {
@@ -78,14 +81,41 @@ namespace driscord::media::detail {
                                              const std::optional<double>& next_decode,
                                              const std::optional<double>& excess,
                                              uint64_t emitted_delta,
-                                             bool allow_zero_rtp_fallback) {
-            if (!prev.decode_seconds || !next_decode || !excess || !std::isfinite(*excess))
+                                             bool allow_zero_rtp_fallback,
+                                             std::optional<double> loss_fraction,
+                                             std::optional<double> nacks_per_second) {
+            if (!prev.decode_seconds || !next_decode || !std::isfinite(seconds) || seconds <= 0.0)
                 return false;
             const double busy = *next_decode - *prev.decode_seconds;
             if (!std::isfinite(busy) || busy < 0.0)
                 return false;
+
+            const double slow_frame_min = std::chrono::duration<double>(kScreenDecodeSlowFrameTime).count();
+            const uint32_t dropped_delta =
+                current_video.frames_dropped >= prev.dropped ? current_video.frames_dropped - prev.dropped : 0u;
+            const bool have_decoded_delta = prev.frames_decoded && current_video.frames_decoded_available &&
+                                            current_video.frames_decoded >= *prev.frames_decoded;
+            const uint32_t decoded_delta =
+                have_decoded_delta ? current_video.frames_decoded - *prev.frames_decoded : 0u;
+            const bool intake_behind = have_decoded_delta && prev.frames_received && current_video.frames_received &&
+                                       *current_video.frames_received >= *prev.frames_received &&
+                                       (*current_video.frames_received - *prev.frames_received) > decoded_delta;
+
+            // Path 3: severe low-loss decoder-driven frame dropping even when WebRTC's frame
+            // dropper caps jitter buffer excess below 150 ms.
+            const bool clean_network =
+                loss_fraction && std::isfinite(*loss_fraction) && *loss_fraction <= kScreenFastRepairMaxLossFraction &&
+                (!nacks_per_second ||
+                 (std::isfinite(*nacks_per_second) && *nacks_per_second < kScreenUnstableNacksPerSecond));
+            if (clean_network && intake_behind && decoded_delta > 0 &&
+                busy >= seconds * kScreenDecodeDropBusyFraction && (busy / double(decoded_delta)) >= slow_frame_min &&
+                dropped_delta >= kSevereDropMinCount &&
+                uint64_t(dropped_delta) * kSevereDropRatioDenom >= uint64_t(dropped_delta) + decoded_delta) {
+                return true;
+            }
+
             const double excess_min = std::chrono::duration<double>(kScreenDecodeExcessDelay).count();
-            if (*excess < excess_min)
+            if (!excess || !std::isfinite(*excess) || *excess < excess_min)
                 return false;
 
             // Path 1: slow-mo without frame drops (decoder busy >= 70% and falling behind RTP clock).
@@ -97,25 +127,16 @@ namespace driscord::media::detail {
                 return true;
 
             // Path 2: decoder-saturated frame drops OR actively growing severe decode backlog.
-            const double slow_frame_min = std::chrono::duration<double>(kScreenDecodeSlowFrameTime).count();
             if (busy < seconds * kScreenDecodeDropBusyFraction || emitted_delta == 0 ||
                 (busy / double(emitted_delta)) < slow_frame_min)
                 return false;
 
-            const uint32_t dropped_delta =
-                current_video.frames_dropped >= prev.dropped ? current_video.frames_dropped - prev.dropped : 0u;
             const bool not_shrinking = !prev.last_excess_seconds || *excess >= *prev.last_excess_seconds;
             if (dropped_delta > 0 && not_shrinking)
                 return true;
 
             const double growth_min = std::chrono::duration<double>(kScreenDecodeBacklogGrowth).count();
             const double severe_min = std::chrono::duration<double>(kScreenDecodeSevereExcessDelay).count();
-            const bool intake_behind = prev.frames_received && current_video.frames_received &&
-                                       *current_video.frames_received >= *prev.frames_received && prev.frames_decoded &&
-                                       current_video.frames_decoded_available &&
-                                       current_video.frames_decoded >= *prev.frames_decoded &&
-                                       (*current_video.frames_received - *prev.frames_received) >
-                                           (current_video.frames_decoded - *prev.frames_decoded);
             return intake_behind && prev.last_excess_seconds && *excess >= *prev.last_excess_seconds + growth_min &&
                    *excess >= severe_min;
         };
@@ -160,7 +181,9 @@ namespace driscord::media::detail {
                                                              next_decode,
                                                              excess,
                                                              emitted_delta,
-                                                             true);
+                                                             true,
+                                                             std::nullopt,
+                                                             std::nullopt);
                 decode_overloaded_ = previous_->overloaded && overloaded;
                 previous_ = Baseline{
                     .at = now,
@@ -228,6 +251,14 @@ namespace driscord::media::detail {
         }
 
         const double seconds = std::chrono::duration<double>(now - before->at).count();
+        const double received = double(stream->packets_received - before->received);
+        // Late packets may reduce cumulative RTP loss. Never turn that correction into a burst.
+        const bool have_loss = before->lost && previous_->lost;
+        const double lost = have_loss ? std::max(0.0, double(*previous_->lost) - double(*before->lost)) : 0.0;
+        const double loss = lost / (received + lost);
+        const bool have_nacks = before->nacks && previous_->nacks && *previous_->nacks >= *before->nacks;
+        const auto nack_count = have_nacks ? *previous_->nacks - *before->nacks : 0u;
+        const double nacks = nack_count / seconds;
         // A network stall can grow the buffer while the decoder is idle. Require two
         // moving intervals where decoding itself saturates (falling behind RTP, dropping
         // frames under decode load, or actively growing a severe decode backlog).
@@ -244,16 +275,10 @@ namespace driscord::media::detail {
                                                      previous_->decode_seconds,
                                                      excess,
                                                      emitted_delta,
-                                                     false);
+                                                     false,
+                                                     have_loss ? std::optional(loss) : std::nullopt,
+                                                     have_nacks ? std::optional(nacks) : std::nullopt);
         decode_overloaded_ = before->overloaded && previous_->overloaded;
-        const double received = double(stream->packets_received - before->received);
-        // Late packets may reduce cumulative RTP loss. Never turn that correction into a burst.
-        const double lost =
-            before->lost && previous_->lost ? std::max(0.0, double(*previous_->lost) - double(*before->lost)) : 0.0;
-        const double loss = lost / (received + lost);
-        const bool have_nacks = before->nacks && previous_->nacks && *previous_->nacks >= *before->nacks;
-        const auto nack_count = have_nacks ? *previous_->nacks - *before->nacks : 0u;
-        const double nacks = nack_count / seconds;
         const double jitter = milliseconds(stream->jitter_seconds);
         const double fps =
             cadence.intervals ? double(kVideoRtpClockHz) * cadence.intervals / cadence.ticks : video->frames_per_second;

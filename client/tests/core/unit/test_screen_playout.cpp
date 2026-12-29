@@ -289,6 +289,74 @@ namespace {
         }
     }
 
+    TEST(ScreenPlayout, DetectsSevereLowLossDecoderDropsWithCappedJitterBuffer) {
+        // Reproduce Windows viewer overload where WebRTC's frame dropper throws away ~76% of frames
+        // and caps jitter buffer excess below 150 ms (283 ms -> 138 ms) with 0 packet loss and 0 NACKs.
+        DecodeLoad win;
+        EXPECT_FALSE(win.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        auto observe_full_span = [&](uint64_t frames) {
+            for (uint64_t i = 1; i <= frames; ++i) {
+                win.timestamp += static_cast<uint32_t>(kVideoRtpClockHz * 2 / frames);
+                win.playout.observe(win.timestamp, win.now + std::chrono::microseconds(2'000'000 * i / frames));
+            }
+        };
+        auto& video = std::get<InboundVideo>(win.stream.media);
+        // Window 1: received~19.6 fps (39 frames), decoded~9.5 fps (19 frames), decode~48 ms (busy=46%),
+        // dropped+=20 (51% drop ratio), excess=283 ms, lost=0, nacks=0.
+        video.frames_dropped += 20;
+        observe_full_span(19);
+        EXPECT_FALSE(win.sample(0.92, 0.283, 20, 2000, 19, false, 39u));
+
+        // Window 2: received~19.2 fps (38 frames), decoded~4.7 fps (9 frames), decode~149 ms (busy=69.7%),
+        // dropped+=29 (76% drop ratio), excess drops to 138 ms (< 150 ms), lost=0, nacks=0 -> MUST trigger!
+        video.frames_dropped += 29;
+        observe_full_span(9);
+        EXPECT_TRUE(win.sample(1.394, 0.138, 19, 2000, 9, false, 38u));
+
+        // Suppress Path 3 when packet loss > 1% (5% loss causing frame drops at 50% busy).
+        DecodeLoad high_loss;
+        EXPECT_FALSE(high_loss.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        for (int i = 0; i < 3; ++i) {
+            high_loss.stream.packets_lost += 105; // 105 / 2105 = 5% loss
+            std::get<InboundVideo>(high_loss.stream.media).frames_dropped += 20;
+            EXPECT_FALSE(high_loss.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+        }
+
+        // Suppress Path 3 during NACK storm (>= 8 NACKs/s, 0% loss, frame drops at 50% busy).
+        DecodeLoad nack_storm;
+        EXPECT_FALSE(nack_storm.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        for (int i = 0; i < 3; ++i) {
+            nack_storm.stream.nack_count += 20; // 10 NACKs/s >= 8/s
+            std::get<InboundVideo>(nack_storm.stream.media).frames_dropped += 20;
+            EXPECT_FALSE(nack_storm.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+        }
+
+        // Suppress Path 3 on a single stray drop (dropped_delta == 1 < 2, even at 25% ratio).
+        DecodeLoad stray_drop;
+        EXPECT_FALSE(stray_drop.sample(0.10, 0.01, 2, 2000, 4, true, 4u));
+        for (int i = 0; i < 3; ++i) {
+            std::get<InboundVideo>(stray_drop.stream.media).frames_dropped += 1;
+            EXPECT_FALSE(stray_drop.sample(1.00, 0.10, 2, 2000, 3, true, 4u));
+        }
+
+        // Suppress Path 3 when drop ratio is below 25% (2 / (2 + 18) = 10%) with excess < 150 ms.
+        DecodeLoad low_drop_ratio;
+        EXPECT_FALSE(low_drop_ratio.sample(0.10, 0.01, 10, 2000, 20, true, 20u));
+        for (int i = 0; i < 3; ++i) {
+            std::get<InboundVideo>(low_drop_ratio.stream.media).frames_dropped += 2;
+            EXPECT_FALSE(low_drop_ratio.sample(1.00, 0.10, 10, 2000, 18, true, 20u));
+        }
+
+        // Suppress Path 3 when packets_lost_available is false (unknown packet loss) with excess < 150 ms.
+        DecodeLoad unknown_loss;
+        unknown_loss.stream.packets_lost_available = false;
+        EXPECT_FALSE(unknown_loss.sample(0.10, 0.01, 20, 2000, 40, true, 40u));
+        for (int i = 0; i < 3; ++i) {
+            std::get<InboundVideo>(unknown_loss.stream.media).frames_dropped += 20;
+            EXPECT_FALSE(unknown_loss.sample(1.00, 0.10, 20, 2000, 10, true, 30u));
+        }
+    }
+
     struct ScreenRepair {
         InboundRtpStream stream = screen(120);
         ScreenPlayout playout;
