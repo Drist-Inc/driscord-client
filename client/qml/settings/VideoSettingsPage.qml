@@ -151,6 +151,55 @@ SettingsPage {
                 entry: root.searchDefinition.acceleration
             }
         }
+        SettingRow {
+            id: searchScreenEncoderTarget
+            property SettingsSearchAnchor searchAnchor: SettingsSearchAnchor {
+                session: root.searchSession
+                entry: root.searchDefinition.screenEncoder
+                targetItem: searchScreenEncoderTarget
+                viewport: root.contentItem
+                focusItem: screenEncoderBox
+            }
+            visible: root.searchDefinition.screenEncoder.included
+            title: root.entryTitle(root.searchDefinition.screenEncoder)
+            hintName: "screenEncoderHint"
+            hint: root.entryHint(root.searchDefinition.screenEncoder)
+            DiscordComboBox {
+                id: screenEncoderBox
+                objectName: "screenEncoderBox"
+                readonly property bool nvencSelected: root.media.videoEncoder.startsWith("nvenc:")
+                    && root.media.videoEncoders.some(encoder => encoder.value === root.media.videoEncoder && encoder.available !== false)
+                model: [
+                    {
+                        value: App.ScreenEncoder.Automatic,
+                        text: screenEncoderBox.nvencSelected ? qsTr("Auto (NVENC)") : qsTr("Auto"),
+                        available: true
+                    },
+                    {
+                        value: App.ScreenEncoder.H264,
+                        text: "H.264",
+                        available: root.media.screenH264Available
+                    },
+                    {
+                        value: App.ScreenEncoder.HybridTile,
+                        text: "HybridTile",
+                        available: root.media.screenH264Available
+                    },
+                    {
+                        value: App.ScreenEncoder.Av1,
+                        text: "AV1",
+                        available: true
+                    }
+                ].filter(item => item.available)
+                textRole: "text"
+                valueRole: "value"
+                Layout.fillWidth: searchScreenEncoderTarget.columns === 1
+                Layout.preferredWidth: searchScreenEncoderTarget.columns === 1 ? 1 : 240
+                currentIndex: model.findIndex(item => item.value === root.media.screenEncoder)
+                Accessible.name: searchScreenEncoderTarget.title
+                onActivated: index => root.media.screenEncoder = valueAt(index)
+            }
+        }
     }
 
     SettingsCard {

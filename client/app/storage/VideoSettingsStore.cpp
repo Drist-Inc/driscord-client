@@ -16,6 +16,7 @@ namespace {
     constexpr auto kCameraBackgroundImage = "video/cameraBackgroundImage";
     constexpr auto kHardwareAcceleration = "video/hardwareAcceleration";
     constexpr auto kVideoEncoder = "video/encoder";
+    constexpr auto kScreenEncoder = "video/screenEncoder";
     constexpr auto kBitrateMode = "video/bitrateMode";
     constexpr auto kDynamicStreamPreviewDisabled = "video/dynamicStreamPreviewDisabled";
 } // namespace
@@ -85,6 +86,36 @@ namespace video_settings_store {
                 return;
         }
         LOG_ERROR() << "Video settings: unknown bitrate mode " << static_cast<int>(mode);
+    }
+
+    driscord::media::ScreenEncoder loadScreenEncoder() {
+        const auto stored = QSettings().value(kScreenEncoder).toString();
+        if (stored == QStringLiteral("h264"))
+            return driscord::media::ScreenEncoder::H264;
+        if (stored == QStringLiteral("hybridtile"))
+            return driscord::media::ScreenEncoder::HybridTile;
+        if (stored == QStringLiteral("av1"))
+            return driscord::media::ScreenEncoder::Av1;
+        return driscord::media::kDefaultScreenEncoder;
+    }
+
+    void saveScreenEncoder(driscord::media::ScreenEncoder encoder) {
+        using Encoder = driscord::media::ScreenEncoder;
+        switch (encoder) {
+            case Encoder::Automatic:
+                QSettings().setValue(kScreenEncoder, QStringLiteral("auto"));
+                return;
+            case Encoder::H264:
+                QSettings().setValue(kScreenEncoder, QStringLiteral("h264"));
+                return;
+            case Encoder::HybridTile:
+                QSettings().setValue(kScreenEncoder, QStringLiteral("hybridtile"));
+                return;
+            case Encoder::Av1:
+                QSettings().setValue(kScreenEncoder, QStringLiteral("av1"));
+                return;
+        }
+        LOG_ERROR() << "Video settings: unknown screen encoder " << static_cast<int>(encoder);
     }
 
     driscord::media::WindowCaptureMethod loadWindowCaptureMethod() {

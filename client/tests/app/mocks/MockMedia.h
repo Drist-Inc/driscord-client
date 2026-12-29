@@ -64,6 +64,10 @@ class MockMedia final : public QObject {
     Q_PROPERTY(QString cameraBackgroundError READ cameraBackgroundError WRITE setCameraBackgroundError NOTIFY
                    cameraBackgroundChanged)
     Q_PROPERTY(QmlVideoBitrateMode::Value bitrateMode READ bitrateMode WRITE setBitrateMode NOTIFY bitrateModeChanged)
+    Q_PROPERTY(
+        QmlScreenEncoder::Value screenEncoder READ screenEncoder WRITE setScreenEncoder NOTIFY screenEncoderChanged)
+    Q_PROPERTY(bool screenH264Available READ screenH264Available WRITE setScreenH264Available NOTIFY
+                   screenH264AvailableChanged)
     Q_PROPERTY(int previewCalls READ previewCalls NOTIFY previewChanged)
     Q_PROPERTY(bool previewEnabled READ previewEnabled NOTIFY previewChanged)
     Q_PROPERTY(bool previewFullResolution READ previewFullResolution NOTIFY previewChanged)
@@ -123,6 +127,12 @@ class MockMedia final : public QObject {
                   setBitrateMode,
                   bitrateModeChanged,
                   QmlVideoBitrateMode::fromCore(driscord::media::kDefaultVideoBitrateMode))
+    MOCK_PROPERTY(QmlScreenEncoder::Value,
+                  screenEncoder,
+                  setScreenEncoder,
+                  screenEncoderChanged,
+                  QmlScreenEncoder::fromCore(driscord::media::kDefaultScreenEncoder))
+    MOCK_PROPERTY(bool, screenH264Available, setScreenH264Available, screenH264AvailableChanged, true)
 
 public:
     constexpr bool screenSharingSupported() const { return true; }
@@ -358,6 +368,8 @@ public:
         previewViews_.clear();
         windowCaptureMethod_ = defaultWindowCaptureMethod();
         bitrateMode_ = QmlVideoBitrateMode::fromCore(driscord::media::kDefaultVideoBitrateMode);
+        screenEncoder_ = QmlScreenEncoder::fromCore(driscord::media::kDefaultScreenEncoder);
+        screenH264Available_ = true;
         videoEncoder_ = QStringLiteral("auto");
         dynamicStreamPreviewDisabled_ = false;
         screenResolution_ = QSize();
@@ -403,6 +415,8 @@ public:
         emit cameraDeviceChanged();
         emit cameraDevicesChanged();
         emit bitrateModeChanged();
+        emit screenEncoderChanged();
+        emit screenH264AvailableChanged();
         emit videoEncoderChanged();
         emit dynamicStreamPreviewDisabledChanged();
         emit screenResolutionChanged();
@@ -414,6 +428,8 @@ public:
 
 signals:
     void bitrateModeChanged();
+    void screenEncoderChanged();
+    void screenH264AvailableChanged();
     void videoEncoderChanged();
     void dynamicStreamPreviewDisabledChanged();
     void screenResolutionChanged();

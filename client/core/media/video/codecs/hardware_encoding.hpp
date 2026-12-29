@@ -69,6 +69,7 @@ namespace driscord::media::detail {
         [[nodiscard]] bool broken() const;
         [[nodiscard]] std::optional<HardwareDevice> device();
         [[nodiscard]] std::optional<HardwareDevice> device_snapshot() const;
+        [[nodiscard]] bool supports_h264() const;
         [[nodiscard]] VideoCodec screen_codec();
         [[nodiscard]] bool supports_hybrid_tile() const;
         void set_render_adapter(int64_t luid);

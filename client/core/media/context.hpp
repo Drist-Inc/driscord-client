@@ -32,6 +32,9 @@ public:
     [[nodiscard]] driscord::media::CameraCapture& camera() const;
     [[nodiscard]] driscord::media::VideoBitrateMode video_bitrate_mode() const;
     void set_video_bitrate_mode(driscord::media::VideoBitrateMode mode);
+    [[nodiscard]] driscord::media::ScreenEncoder screen_encoder() const;
+    void set_screen_encoder(driscord::media::ScreenEncoder encoder);
+    [[nodiscard]] bool screen_h264_available() const;
     [[nodiscard]] std::string video_encoder() const;
     void set_video_encoder(std::string id);
     void set_render_adapter(int64_t luid);

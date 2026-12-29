@@ -69,6 +69,23 @@ namespace QmlVideoBitrateMode {
     [[nodiscard]] driscord::media::VideoBitrateMode toCore(Value mode);
 } // namespace QmlVideoBitrateMode
 
+namespace QmlScreenEncoder {
+    Q_NAMESPACE
+    QML_NAMED_ELEMENT(ScreenEncoder)
+
+    enum Value
+    {
+        Automatic,
+        H264,
+        HybridTile,
+        Av1,
+    };
+    Q_ENUM_NS(Value)
+
+    [[nodiscard]] Value fromCore(driscord::media::ScreenEncoder encoder);
+    [[nodiscard]] driscord::media::ScreenEncoder toCore(Value encoder);
+} // namespace QmlScreenEncoder
+
 namespace QmlBenchPhase {
     Q_NAMESPACE
     QML_NAMED_ELEMENT(BenchPhase)

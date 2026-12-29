@@ -196,6 +196,40 @@ private slots:
         QCOMPARE(changed.count(), 2);
     }
 
+    void screenEncoderChangesOnlyTheScreenCodec() {
+        Harness harness;
+        LocalMedia& local = *harness.local;
+        QSignalSpy changed(&local, &LocalMedia::screenEncoderChanged);
+        QSignalSpy deviceChanged(&local, &LocalMedia::videoEncoderChanged);
+        QCOMPARE(local.screenEncoder(), QmlScreenEncoder::Automatic);
+        QCOMPARE(local.screenH264Available(), harness.context.screen_h264_available());
+
+        QVERIFY(local.setProperty("screenEncoder", QVariant::fromValue(QmlScreenEncoder::Av1)));
+        QCOMPARE(local.screenEncoder(), QmlScreenEncoder::Av1);
+        QCOMPARE(harness.context.screen_encoder(), media::ScreenEncoder::Av1);
+        QCOMPARE(video_settings_store::loadScreenEncoder(), media::ScreenEncoder::Av1);
+        QCOMPARE(changed.count(), 1);
+        int changes = 1;
+        for (const auto encoder : {QmlScreenEncoder::H264, QmlScreenEncoder::HybridTile}) {
+            local.setScreenEncoder(encoder);
+            const auto expected = local.screenH264Available() ? encoder : QmlScreenEncoder::Av1;
+            QCOMPARE(local.screenEncoder(), expected);
+            QCOMPARE(harness.context.screen_encoder(), QmlScreenEncoder::toCore(expected));
+            QCOMPARE(video_settings_store::loadScreenEncoder(), QmlScreenEncoder::toCore(expected));
+            if (local.screenH264Available())
+                ++changes;
+            QCOMPARE(changed.count(), changes);
+            local.setScreenEncoder(encoder);
+            QCOMPARE(changed.count(), changes);
+        }
+        local.setScreenEncoder(QmlScreenEncoder::Automatic);
+        QCOMPARE(harness.context.screen_encoder(), media::ScreenEncoder::Automatic);
+        QCOMPARE(video_settings_store::loadScreenEncoder(), media::ScreenEncoder::Automatic);
+        QCOMPARE(changed.count(), changes + 1);
+        QCOMPARE(local.videoEncoder(), QStringLiteral("auto"));
+        QCOMPARE(deviceChanged.count(), 0);
+    }
+
     void dynamicStreamPreviewPreferenceSurvivesReopening() {
         {
             Harness harness;

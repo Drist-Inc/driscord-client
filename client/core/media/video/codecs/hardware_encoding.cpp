@@ -343,24 +343,22 @@ namespace driscord::media::detail {
         std::scoped_lock lock(mutex_);
         return state_ == State::Ready || state_ == State::Retry ? std::optional(found_) : std::nullopt;
     }
+    bool HardwareEncoding::supports_h264() const { return software_h264_; }
+
     VideoCodec HardwareEncoding::screen_codec() {
-        if (encoder() == "auto")
-            probe_if_pending();
-        switch (mode()) {
-            case VideoEncodingMode::WindowsH264:
-            case VideoEncodingMode::Vaapi:
-            case VideoEncodingMode::VideoToolbox:
-                return software_h264_ ? VideoCodec::H264 : VideoCodec::Av1;
-            case VideoEncodingMode::Software:
-                return VideoCodec::Av1;
-            case VideoEncodingMode::Nvenc: {
-                const auto hardware = device();
-                return hardware && !hardware->device.av1.supported && software_h264_ && hardware->device.h264.supported
-                           ? VideoCodec::H264
-                           : VideoCodec::Av1;
-            }
+        const auto hardware = device();
+        if (!hardware || !software_h264_)
+            return VideoCodec::Av1;
+        switch (hardware->backend) {
+            case HardwareBackend::MediaFoundation:
+            case HardwareBackend::Vaapi:
+            case HardwareBackend::VideoToolbox:
+                return VideoCodec::H264;
+            case HardwareBackend::Nvenc:
+                return hardware->device.av1.supported || !hardware->device.h264.supported ? VideoCodec::Av1
+                                                                                          : VideoCodec::H264;
         }
-        LOG_ERROR() << "screen_codec: invalid encoding mode";
+        LOG_ERROR() << "screen_codec: invalid hardware backend " << static_cast<int>(hardware->backend);
         return VideoCodec::Av1;
     }
     bool HardwareEncoding::supports_hybrid_tile() const {

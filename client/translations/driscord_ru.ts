@@ -12317,7 +12317,7 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Ускорение видео</translation>
     </message>
     <message>
-        <location filename="../qml/settings/VideoSettingsPage.qml" line="114"/>
+        <location filename="../qml/settings/VideoSettingsPage.qml" line="116"/>
         <source>Automatic</source>
         <translation>Автоматически</translation>
     </message>
@@ -12338,7 +12338,52 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Выберите GPU для передачи видео и аппаратного декодирования поддерживаемых входящих трансляций. Настройка вступит в силу при следующей трансляции или повторном открытии потока. Если аппаратное ускорение недоступно, используется CPU.</translation>
     </message>
     <message>
-        <location filename="../qml/settings/VideoSettingsPage.qml" line="154"/>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="54"/>
+        <source>Stream encoder</source>
+        <translation>Кодировщик трансляции</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="57"/>
+        <source>H.264 and HybridTile are unavailable in this build. Changes apply to the next stream.</source>
+        <translation>В этой сборке недоступны H.264 и HybridTile. Выбор действует со следующей трансляции.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="59"/>
+        <source>AV1 uses the CPU if hardware encoding is unavailable. Changes apply to the next stream.</source>
+        <translation>Если видеокарта не поддерживает AV1, кодирование выполняет процессор. Выбор действует со следующей трансляции.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="61"/>
+        <source>If the server does not support HybridTile, the stream uses H.264. Changes apply to the next stream.</source>
+        <translation>Если сервер не поддерживает HybridTile, для трансляции используется H.264. Выбор действует со следующей трансляции.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="63"/>
+        <source>Changes apply to the next stream.</source>
+        <translation>Выбор действует со следующей трансляции.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="64"/>
+        <source>On the GPU, Auto tries AV1 (NVENC on supported NVIDIA GPUs), then HybridTile, then H.264. On the CPU, Auto uses AV1. Changes apply to the next stream.</source>
+        <translation>На GPU режим «Авто» сначала пробует AV1 (NVENC на совместимых видеокартах NVIDIA), затем HybridTile, затем H.264. На CPU используется AV1. Выбор действует со следующей трансляции.</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsSearchDefinition.qml" line="66"/>
+        <source>screen sharing codec AV1 H.264 H264 HybridTile NVENC</source>
+        <translation>кодек трансляция экрана стрим кодирование энкодер AV1 H.264 H264 HybridTile гибридный NVENC</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsPage.qml" line="175"/>
+        <source>Auto (NVENC)</source>
+        <translation>Авто (NVENC)</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsPage.qml" line="175"/>
+        <source>Auto</source>
+        <translation>Авто</translation>
+    </message>
+    <message>
+        <location filename="../qml/settings/VideoSettingsPage.qml" line="208"/>
         <source>Превью стримов</source>
         <translation>Превью стримов</translation>
     </message>

@@ -179,6 +179,7 @@ CallEngine::CallEngine(const AppConfig& config, QObject* parent, std::shared_ptr
     m_controller->media().set_video_bitrate_mode(video_settings_store::loadBitrateMode());
     sharing.set_default_fps(config.screenFps);
     m_controller->media().set_video_encoder(video_settings_store::loadVideoEncoder().toStdString());
+    m_controller->media().set_screen_encoder(video_settings_store::loadScreenEncoder());
     sharing.set_window_capture_method(video_settings_store::loadWindowCaptureMethod());
     m_controller->media().camera().load_device(video_settings_store::loadCameraDevice().toStdString());
     m_media = std::make_unique<LocalMedia>(m_controller->media(), sinks);

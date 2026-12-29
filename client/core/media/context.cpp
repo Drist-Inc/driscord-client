@@ -64,6 +64,9 @@ void MediaContext::set_video_bitrate_mode(media::VideoBitrateMode mode) {
     }
     LOG_ERROR() << "Video bitrate: unknown mode " << static_cast<int>(mode);
 }
+media::ScreenEncoder MediaContext::screen_encoder() const { return impl_->sharing.encoder(); }
+void MediaContext::set_screen_encoder(media::ScreenEncoder encoder) { impl_->sharing.set_encoder(encoder); }
+bool MediaContext::screen_h264_available() const { return impl_->runtime.screen_h264_available(); }
 std::string MediaContext::video_encoder() const { return impl_->runtime.video_encoder(); }
 void MediaContext::set_video_encoder(std::string id) { impl_->runtime.set_video_encoder(std::move(id)); }
 void MediaContext::set_render_adapter(int64_t luid) { impl_->runtime.set_render_adapter(luid); }

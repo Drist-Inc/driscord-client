@@ -456,6 +456,19 @@ private slots:
         QCOMPARE(video_settings_store::loadVideoEncoder(), QStringLiteral("software"));
     }
 
+    void screenEncoderDefaultsAndRoundTripsIndependentlyOfTheDevice() {
+        using Encoder = driscord::media::ScreenEncoder;
+        video_settings_store::saveVideoEncoder(QStringLiteral("nvenc:1"));
+        QCOMPARE(video_settings_store::loadScreenEncoder(), Encoder::Automatic);
+        for (const auto encoder : {Encoder::H264, Encoder::HybridTile, Encoder::Av1, Encoder::Automatic}) {
+            video_settings_store::saveScreenEncoder(encoder);
+            QCOMPARE(video_settings_store::loadScreenEncoder(), encoder);
+            QCOMPARE(video_settings_store::loadVideoEncoder(), QStringLiteral("nvenc:1"));
+        }
+        QSettings().setValue("video/screenEncoder", QStringLiteral("unknown"));
+        QCOMPARE(video_settings_store::loadScreenEncoder(), Encoder::Automatic);
+    }
+
     void cameraDeviceRoundTrips() {
         QVERIFY(video_settings_store::loadCameraDevice().isEmpty());
         video_settings_store::saveCameraDevice(QStringLiteral("cam"));

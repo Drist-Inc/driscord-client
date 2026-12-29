@@ -1,4 +1,5 @@
 #pragma once
+#include "media/enums.hpp"
 #include "media/media_config.hpp"
 #include "media/types.hpp"
 
@@ -78,6 +79,9 @@ namespace driscord::media {
         [[nodiscard]] bool paused() const;
         [[nodiscard]] std::optional<CaptureSelection> selection() const;
         [[nodiscard]] std::optional<SharingRequest> active_request() const;
+        [[nodiscard]] ScreenEncoder encoder() const;
+        void set_encoder(ScreenEncoder encoder);
+        [[nodiscard]] std::optional<VideoCodec> active_codec() const;
         [[nodiscard]] WindowCaptureMethod window_capture_method() const;
         void set_window_capture_method(WindowCaptureMethod method);
         [[nodiscard]] int default_fps() const;
@@ -114,6 +118,8 @@ namespace driscord::media {
         std::unique_ptr<SystemAudioCapture> system_audio_;
         WindowCaptureMethod window_capture_method_ = kDefaultWindowCaptureMethod;
         WindowCaptureMethod active_window_capture_method_ = kDefaultWindowCaptureMethod;
+        ScreenEncoder encoder_ = kDefaultScreenEncoder;
+        VideoCodec active_codec_ = VideoCodec::Av1;
         int max_height_ = 0;
         int max_fps_ = 0;
         int default_fps_ = kDefaultScreenFps;

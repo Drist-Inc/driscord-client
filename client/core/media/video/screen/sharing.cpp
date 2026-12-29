@@ -300,6 +300,7 @@ namespace driscord::media {
     StartResult ScreenSharing::start(uint64_t id, const SharingRequest& request, bool update) {
         WindowCaptureMethod method = kDefaultWindowCaptureMethod;
         WindowCaptureMethod previous_method = kDefaultWindowCaptureMethod;
+        ScreenEncoder encoder;
         std::optional<SharingRequest> previous;
         std::optional<AudioCaptureTarget> previous_audio;
         {
@@ -309,10 +310,18 @@ namespace driscord::media {
             }
             method = window_capture_method_;
             previous_method = active_window_capture_method_;
+            encoder = encoder_;
             previous = active_request_;
             previous_audio = audio_target_;
         }
         const bool ready = callbacks_.ready && callbacks_.ready();
+        // Keep the negotiated codec across capture updates and LiveKit migrations.
+        // Automatic selection can probe a device, so resolve it on this worker without the state lock.
+        std::optional<VideoCodec> codec;
+        if (ready && !update) {
+            const auto native_codec = encoder == ScreenEncoder::Automatic ? runtime_.screen_codec() : VideoCodec::Av1;
+            codec = screen_publication_codec(encoder, native_codec);
+        }
         {
             std::scoped_lock lock(mutex_);
             if (requests_.overtaken(id)) {
@@ -392,6 +401,8 @@ namespace driscord::media {
                 audio_target_ = std::move(audio);
                 state_.start(with_audio, capture_.paused());
                 active_request_ = request;
+                if (codec)
+                    active_codec_ = *codec;
                 active_window_capture_method_ = method;
                 if (!with_audio) {
                     active_request_->audio = ShareAudio::Off;
@@ -471,6 +482,33 @@ namespace driscord::media {
     std::optional<SharingRequest> ScreenSharing::active_request() const {
         std::scoped_lock lock(mutex_);
         return active_request_;
+    }
+
+    ScreenEncoder ScreenSharing::encoder() const {
+        std::scoped_lock lock(mutex_);
+        return encoder_;
+    }
+
+    void ScreenSharing::set_encoder(ScreenEncoder encoder) {
+        switch (encoder) {
+            case ScreenEncoder::H264:
+            case ScreenEncoder::HybridTile:
+                if (!runtime_.screen_h264_available())
+                    return;
+                [[fallthrough]];
+            case ScreenEncoder::Automatic:
+            case ScreenEncoder::Av1: {
+                std::scoped_lock lock(mutex_);
+                encoder_ = encoder;
+                return;
+            }
+        }
+        LOG_ERROR() << "Screen share: unknown encoder " << static_cast<int>(encoder);
+    }
+
+    std::optional<VideoCodec> ScreenSharing::active_codec() const {
+        std::scoped_lock lock(mutex_);
+        return state_.active() ? std::optional{active_codec_} : std::nullopt;
     }
 
     WindowCaptureMethod ScreenSharing::window_capture_method() const {

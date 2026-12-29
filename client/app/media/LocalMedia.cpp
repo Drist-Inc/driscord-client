@@ -297,6 +297,23 @@ void LocalMedia::setBitrateMode(QmlVideoBitrateMode::Value mode) {
     emit bitrateModeChanged();
 }
 
+QmlScreenEncoder::Value LocalMedia::screenEncoder() const {
+    return QmlScreenEncoder::fromCore(m_context.screen_encoder());
+}
+
+void LocalMedia::setScreenEncoder(QmlScreenEncoder::Value encoder) {
+    const auto coreEncoder = QmlScreenEncoder::toCore(encoder);
+    if (coreEncoder == m_context.screen_encoder())
+        return;
+    m_context.set_screen_encoder(coreEncoder);
+    if (coreEncoder != m_context.screen_encoder())
+        return;
+    video_settings_store::saveScreenEncoder(coreEncoder);
+    emit screenEncoderChanged();
+}
+
+bool LocalMedia::screenH264Available() const { return m_context.screen_h264_available(); }
+
 QString LocalMedia::videoEncoder() const { return QString::fromStdString(m_context.video_encoder()); }
 
 void LocalMedia::setVideoEncoder(const QString& id) {

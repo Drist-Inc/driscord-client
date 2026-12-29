@@ -100,6 +100,44 @@ namespace QmlVideoBitrateMode {
     }
 } // namespace QmlVideoBitrateMode
 
+namespace QmlScreenEncoder {
+    using Encoder = driscord::media::ScreenEncoder;
+    static_assert(static_cast<int>(Automatic) == static_cast<int>(Encoder::Automatic));
+    static_assert(static_cast<int>(H264) == static_cast<int>(Encoder::H264));
+    static_assert(static_cast<int>(HybridTile) == static_cast<int>(Encoder::HybridTile));
+    static_assert(static_cast<int>(Av1) == static_cast<int>(Encoder::Av1));
+
+    Value fromCore(Encoder encoder) {
+        switch (encoder) {
+            case Encoder::Automatic:
+                return Automatic;
+            case Encoder::H264:
+                return H264;
+            case Encoder::HybridTile:
+                return HybridTile;
+            case Encoder::Av1:
+                return Av1;
+        }
+        LOG_ERROR() << "[qml-enums] unknown ScreenEncoder " << static_cast<int>(encoder);
+        return Automatic;
+    }
+
+    Encoder toCore(Value encoder) {
+        switch (encoder) {
+            case Automatic:
+                return Encoder::Automatic;
+            case H264:
+                return Encoder::H264;
+            case HybridTile:
+                return Encoder::HybridTile;
+            case Av1:
+                return Encoder::Av1;
+        }
+        LOG_ERROR() << "[qml-enums] unknown QmlScreenEncoder " << static_cast<int>(encoder);
+        return driscord::media::kDefaultScreenEncoder;
+    }
+} // namespace QmlScreenEncoder
+
 namespace QmlBenchPhase {
     static_assert(static_cast<int>(Pattern) == static_cast<int>(driscord::media::BenchPhase::Pattern));
     static_assert(static_cast<int>(Video) == static_cast<int>(driscord::media::BenchPhase::Video));

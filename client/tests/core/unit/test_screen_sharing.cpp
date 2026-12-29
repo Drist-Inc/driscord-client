@@ -28,6 +28,8 @@ namespace {
         int listings = 0;
         int starts = 0;
         int local_preview_fps = media::kDefaultLocalPreviewFps;
+        media::VideoCodec native_codec = media::VideoCodec::Av1;
+        bool h264_available = true;
         std::vector<int64_t> started;
         std::vector<int64_t> failed_starts;
         std::vector<int> failed_start_calls;
@@ -143,6 +145,62 @@ namespace {
         std::scoped_lock lock(fake.mutex);
         ASSERT_EQ(fake.shapes.size(), 1u);
         EXPECT_EQ(fake.shapes[0], (std::array<int, 3>{30, 1280, 720}));
+    }
+
+    TEST_F(ScreenSharingTest, AutomaticUsesHybridTileWithANativeH264Encoder) {
+        fake.native_codec = media::VideoCodec::H264;
+        EXPECT_EQ(sharing->encoder(), media::ScreenEncoder::Automatic);
+        (void) sharing->request_start({.selection = {.id = 1}, .fps = 60});
+        ASSERT_TRUE(fake.wait([this] { return fake.start_answers == 1; }));
+        EXPECT_EQ(sharing->active_codec(), media::VideoCodec::HybridTile);
+    }
+
+    TEST_F(ScreenSharingTest, EncoderChangesApplyOnTheNextStartAndSurviveCaptureUpdates) {
+        using media::ScreenEncoder;
+        using media::VideoCodec;
+        const media::SharingRequest request{.selection = {.id = 1}, .fps = 60};
+        EXPECT_FALSE(sharing->active_codec());
+        (void) sharing->request_start(request);
+        ASSERT_TRUE(fake.wait([this] { return fake.start_answers == 1; }));
+        ASSERT_EQ(sharing->active_codec(), VideoCodec::Av1);
+
+        int answers = 1;
+        int stops = 0;
+        for (const auto& [preference, codec] : {std::pair{ScreenEncoder::H264, VideoCodec::H264},
+                                                std::pair{ScreenEncoder::HybridTile, VideoCodec::HybridTile},
+                                                std::pair{ScreenEncoder::Av1, VideoCodec::Av1}}) {
+            const auto previous = sharing->active_codec();
+            sharing->set_encoder(preference);
+            EXPECT_EQ(sharing->encoder(), preference);
+            EXPECT_EQ(sharing->active_codec(), previous);
+            (void) sharing->request_update({.selection = {.id = 2}, .fps = 30});
+            ++answers;
+            ASSERT_TRUE(fake.wait([&] { return fake.start_answers == answers; }));
+            ASSERT_TRUE(sharing->active_request());
+            EXPECT_EQ(sharing->active_request()->selection.id, 2);
+            EXPECT_EQ(sharing->active_codec(), previous);
+
+            sharing->request_stop();
+            ++stops;
+            ASSERT_TRUE(fake.wait([&] { return fake.stops == stops; }));
+            EXPECT_FALSE(sharing->active_codec());
+            (void) sharing->request_start(request);
+            ++answers;
+            ASSERT_TRUE(fake.wait([&] { return fake.start_answers == answers; }));
+            ASSERT_EQ(sharing->active_codec(), codec);
+        }
+    }
+
+    TEST_F(ScreenSharingTest, UnavailableH264AndHybridTileLeaveTheEncoderChoiceIntact) {
+        fake.h264_available = false;
+        sharing->set_encoder(media::ScreenEncoder::Av1);
+        sharing->set_encoder(media::ScreenEncoder::H264);
+        EXPECT_EQ(sharing->encoder(), media::ScreenEncoder::Av1);
+        sharing->set_encoder(media::ScreenEncoder::HybridTile);
+        EXPECT_EQ(sharing->encoder(), media::ScreenEncoder::Av1);
+        (void) sharing->request_start({.selection = {.id = 1}, .fps = 60});
+        ASSERT_TRUE(fake.wait([this] { return fake.start_answers == 1; }));
+        EXPECT_EQ(sharing->active_codec(), media::VideoCodec::Av1);
     }
 
     TEST_F(ScreenSharingTest, LocalPreviewFpsSettingDoesNotChangeTheActiveShareRate) {
@@ -558,6 +616,8 @@ namespace {
 namespace driscord::media {
     WebRtcRuntime::WebRtcRuntime() = default;
     WebRtcRuntime::~WebRtcRuntime() = default;
+    VideoCodec WebRtcRuntime::screen_codec() const { return backend->native_codec; }
+    bool WebRtcRuntime::screen_h264_available() const { return backend->h264_available; }
     ScreenCapture::ScreenCapture(WebRtcRuntime&, ScreenCaptureCallbacks callbacks, int) {
         backend->capture_callbacks = std::move(callbacks);
     }

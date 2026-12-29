@@ -82,6 +82,7 @@ namespace driscord::media {
         void list_video_encoders(std::function<void(std::vector<VideoEncoderInfo>)> done);
         void set_render_adapter(int64_t luid);
         void release_idle_hardware();
+        [[nodiscard]] bool screen_h264_available() const;
         [[nodiscard]] VideoCodec screen_codec() const;
 
         void set_input_sensitivity(std::optional<float> threshold_dbfs);

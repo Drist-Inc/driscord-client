@@ -431,12 +431,6 @@ namespace driscord::media {
         return true;
     }
 
-    bool LiveKitClient::Impl::server_supports_publish_codec(std::string_view mime) const {
-        std::string lower(mime);
-        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return std::tolower(c); });
-        return enabled_publish_codecs.contains(lower);
-    }
-
     void LiveKitClient::Impl::joined(const livekit::JoinResponse& response) {
         if (state != State::Joining) {
             return;

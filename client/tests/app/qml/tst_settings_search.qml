@@ -849,6 +849,29 @@ UiTestCase {
         }
     }
 
+    function test_streamEncoderSearch_data() {
+        return [{tag: "en", language: "en", query: "Кодировщик трансляции", title: "Stream encoder", automatic: "Auto"},
+            {tag: "ru", language: "ru", query: "HybridTile", title: "Кодировщик трансляции", automatic: "Авто"}];
+    }
+
+    function test_streamEncoderSearch(data) {
+        failOnWarning(/.*/);
+        languageSettings.language = data.language;
+        const dialog = userSettings();
+        const key = "user.video.screen-encoder";
+        dialog.searchModel.query = data.query;
+        tryVerify(() => dialog.searchSession.keyAt(0) === key);
+        compare(media.ensureVideoEncodersCalls, 0);
+        dialog.searchSession.activate(key);
+        tryCompare(dialog.searchSession, "mode", SettingsSearchSession.Page);
+        const anchor = dialog.searchSession.anchors[key];
+        compare(anchor.focusItem, child(dialog, "screenEncoderBox"));
+        compare(anchor.focusItem.Accessible.name, data.title);
+        compare(anchor.focusItem.currentText, data.automatic);
+        verify(visibleText(anchor.targetItem, data.title) !== null);
+        compare(media.screenEncoder, App.ScreenEncoder.Automatic);
+    }
+
     function test_dynamicPreviewSharedEnglishRussianDisplay_data() {
         return [{tag: "en", language: "en", title: "Disable dynamic preview on hover", hint: "Show a single frame instead of updating the video."},
             {tag: "ru", language: "ru", title: "Выключить динамическое превью при наведении", hint: "Показывать один кадр вместо обновляющегося видео."}];
@@ -968,6 +991,8 @@ UiTestCase {
             keys = keys.concat(["user.video.acceleration", "user.video.dynamic-preview",
                 "user.video.activity-resolution", "user.video.activity-size", "user.video.activity-fps",
                 "user.video.local-preview-fps"]);
+        if (!Platform.isWeb && !Platform.isMobile)
+            keys.push("user.video.screen-encoder");
         if (Platform.isWindows)
             keys.push("user.video.window-capture");
         if (!mobile) {
@@ -1129,6 +1154,7 @@ UiTestCase {
             ["user.video.camera-background-mode", "cameraBackgroundModeBox"],
             ["user.video.camera-background-image", "cameraBackgroundImageButton"], ["user.video.bitrate-mode", "bitrateModeBox"],
             ["user.video.acceleration", "videoEncoderBox", "refreshVideoEncodersButton"],
+            ["user.video.screen-encoder", "screenEncoderBox"],
             ["user.video.dynamic-preview", "disableDynamicStreamPreviewCheckBox"],
             ["user.video.window-capture", "windowCaptureMethodBox"], ["user.video.activity-resolution", "activityVideoResolutionBox"],
             ["user.video.activity-size", "activityVideoWidth", "activityVideoHeight", "applyActivityVideoSize"],

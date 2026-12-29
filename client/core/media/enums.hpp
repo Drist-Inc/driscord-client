@@ -18,6 +18,16 @@ namespace driscord::media {
 
     inline constexpr auto kDefaultVideoBitrateMode = VideoBitrateMode::Static;
 
+    enum class ScreenEncoder
+    {
+        Automatic,
+        H264,
+        HybridTile,
+        Av1,
+    };
+
+    inline constexpr auto kDefaultScreenEncoder = ScreenEncoder::Automatic;
+
     enum class BenchPhase
     {
         Pattern,

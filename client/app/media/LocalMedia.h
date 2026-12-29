@@ -67,6 +67,9 @@ class LocalMedia final : public QObject {
     Q_PROPERTY(bool cameraBackgroundLoading READ cameraBackgroundLoading NOTIFY cameraBackgroundChanged)
     Q_PROPERTY(QString cameraBackgroundError READ cameraBackgroundError NOTIFY cameraBackgroundChanged)
     Q_PROPERTY(QmlVideoBitrateMode::Value bitrateMode READ bitrateMode WRITE setBitrateMode NOTIFY bitrateModeChanged)
+    Q_PROPERTY(
+        QmlScreenEncoder::Value screenEncoder READ screenEncoder WRITE setScreenEncoder NOTIFY screenEncoderChanged)
+    Q_PROPERTY(bool screenH264Available READ screenH264Available CONSTANT)
     Q_PROPERTY(QString videoEncoder READ videoEncoder WRITE setVideoEncoder NOTIFY videoEncoderChanged)
     Q_PROPERTY(QVariantList videoEncoders READ videoEncoders NOTIFY videoEncodersChanged)
     Q_PROPERTY(bool loadingVideoEncoders READ loadingVideoEncoders NOTIFY videoEncodersChanged)
@@ -154,6 +157,9 @@ public:
     Q_INVOKABLE void chooseCameraBackgroundImage();
     [[nodiscard]] QmlVideoBitrateMode::Value bitrateMode() const;
     void setBitrateMode(QmlVideoBitrateMode::Value mode);
+    [[nodiscard]] QmlScreenEncoder::Value screenEncoder() const;
+    void setScreenEncoder(QmlScreenEncoder::Value encoder);
+    [[nodiscard]] bool screenH264Available() const;
     [[nodiscard]] QString videoEncoder() const;
     void setVideoEncoder(const QString& id);
     [[nodiscard]] QVariantList videoEncoders() const;
@@ -191,6 +197,7 @@ signals:
     void cameraDeviceChanged();
     void cameraBackgroundChanged();
     void bitrateModeChanged();
+    void screenEncoderChanged();
     void videoEncoderChanged();
     void videoEncodersChanged();
     void dynamicStreamPreviewDisabledChanged();

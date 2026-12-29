@@ -676,6 +676,12 @@ public slots:
                                          0,
                                          "VideoBitrateMode",
                                          QStringLiteral("VideoBitrateMode is an enum namespace"));
+        qmlRegisterUncreatableMetaObject(QmlScreenEncoder::staticMetaObject,
+                                         "driscord",
+                                         1,
+                                         0,
+                                         "ScreenEncoder",
+                                         QStringLiteral("ScreenEncoder is an enum namespace"));
         qmlRegisterUncreatableMetaObject(QmlCameraState::staticMetaObject,
                                          "driscord",
                                          1,

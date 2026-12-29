@@ -11,6 +11,7 @@ App.SettingsSearchSection {
     }
     readonly property alias bitrate: bitrateEntry
     readonly property alias acceleration: accelerationEntry
+    readonly property alias screenEncoder: screenEncoderEntry
     readonly property alias preview: previewEntry
     readonly property alias capture: captureEntry
     readonly property alias resolution: resolutionEntry
@@ -44,6 +45,26 @@ App.SettingsSearchSection {
         included: !Platform.isMobile
         availability: Platform.isWeb || !definition.media.loadingVideoEncoders ? App.SettingsSearchEntry.Available : App.SettingsSearchEntry.Disabled
         disabledReason: qsTranslate("VideoSettingsPage", QT_TRANSLATE_NOOP("VideoSettingsPage", "Finding available video encoders…"))
+    }
+
+    App.SettingsSearchEntry {
+        id: screenEncoderEntry
+        key: "user.video.screen-encoder"
+        translationContext: "VideoSettingsPage"
+        titleSource: QT_TRANSLATE_NOOP("VideoSettingsPage", "Stream encoder")
+        hintSource: {
+            if (!definition.media.screenH264Available)
+                return QT_TRANSLATE_NOOP("VideoSettingsPage", "H.264 and HybridTile are unavailable in this build. Changes apply to the next stream.")
+            if (definition.media.screenEncoder === App.ScreenEncoder.Av1)
+                return QT_TRANSLATE_NOOP("VideoSettingsPage", "AV1 uses the CPU if hardware encoding is unavailable. Changes apply to the next stream.")
+            if (definition.media.screenEncoder === App.ScreenEncoder.HybridTile)
+                return QT_TRANSLATE_NOOP("VideoSettingsPage", "If the server does not support HybridTile, the stream uses H.264. Changes apply to the next stream.")
+            if (definition.media.screenEncoder === App.ScreenEncoder.H264)
+                return QT_TRANSLATE_NOOP("VideoSettingsPage", "Changes apply to the next stream.")
+            return QT_TRANSLATE_NOOP("VideoSettingsPage", "On the GPU, Auto tries AV1 (NVENC on supported NVIDIA GPUs), then HybridTile, then H.264. On the CPU, Auto uses AV1. Changes apply to the next stream.")
+        }
+        aliasesSource: QT_TRANSLATE_NOOP("VideoSettingsPage", "screen sharing codec AV1 H.264 H264 HybridTile NVENC")
+        included: !Platform.isWeb && !Platform.isMobile
     }
 
     App.SettingsSearchEntry {

@@ -48,12 +48,16 @@ private slots:
         video_settings_store::saveWindowCaptureMethod(driscord::media::WindowCaptureMethod::Gdi);
         video_settings_store::saveBitrateMode(driscord::media::VideoBitrateMode::Static);
         video_settings_store::saveVideoEncoder(QStringLiteral("mf:123"));
+        video_settings_store::saveScreenEncoder(driscord::media::ScreenEncoder::HybridTile);
 
         CallEngine engine{AppConfig{}};
         QCOMPARE(engine.audio()->masterVolume(), 0.5);
         QCOMPARE(engine.media()->windowCaptureMethod(), QStringLiteral("gdi"));
         QCOMPARE(engine.media()->bitrateMode(), QmlVideoBitrateMode::Static);
         QCOMPARE(engine.media()->videoEncoder(), QStringLiteral("mf:123"));
+        QCOMPARE(engine.media()->screenEncoder(),
+                 engine.media()->screenH264Available() ? QmlScreenEncoder::HybridTile : QmlScreenEncoder::Automatic);
+        QCOMPARE(video_settings_store::loadScreenEncoder(), driscord::media::ScreenEncoder::HybridTile);
         QCOMPARE(engine.media()->defaultScreenFps(), AppConfig{}.screenFps);
     }
 

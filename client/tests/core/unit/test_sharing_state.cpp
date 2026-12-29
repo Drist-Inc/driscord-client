@@ -1,3 +1,4 @@
+#include "media/types.hpp"
 #include "media/video/screen/sharing_state.hpp"
 
 #include <gtest/gtest.h>
@@ -9,8 +10,60 @@ namespace {
 
     using driscord::media::fitting_screen_resolutions;
     using driscord::media::screen_frame_rates;
+    using driscord::media::ScreenCodecSupport;
     using driscord::media::ScreenMode;
     using driscord::media::SharingState;
+    using driscord::media::VideoCodec;
+
+    TEST(ScreenCodecs, RespectsTheRequestedCodecAndServerSupport) {
+        const ScreenCodecSupport all{.av1 = true, .hybrid_tile = true, .h264 = true};
+        for (auto codec : {VideoCodec::Av1, VideoCodec::HybridTile, VideoCodec::H264})
+            EXPECT_EQ(all.select(codec), codec);
+
+        const ScreenCodecSupport no_av1{.av1 = false, .hybrid_tile = true, .h264 = true};
+        EXPECT_EQ(no_av1.select(VideoCodec::Av1), VideoCodec::HybridTile);
+        const ScreenCodecSupport standard{.av1 = true, .hybrid_tile = false, .h264 = true};
+        EXPECT_EQ(standard.select(VideoCodec::HybridTile), VideoCodec::H264);
+        EXPECT_EQ(standard.select(VideoCodec::Av1), VideoCodec::Av1);
+        const ScreenCodecSupport h264_only{.av1 = false, .hybrid_tile = false, .h264 = true};
+        EXPECT_EQ(h264_only.select(VideoCodec::Av1), VideoCodec::H264);
+        const ScreenCodecSupport av1_only{.av1 = true, .hybrid_tile = false, .h264 = false};
+        EXPECT_EQ(av1_only.select(VideoCodec::HybridTile), VideoCodec::Av1);
+        EXPECT_EQ(av1_only.select(VideoCodec::H264), VideoCodec::Av1);
+    }
+
+    TEST(ScreenCodecs, MissingVideoCapabilitiesKeepLegacyAv1AndH264Backup) {
+        for (const auto& codecs :
+             {ScreenCodecSupport::from_server({}), ScreenCodecSupport::from_server({"audio/opus"})}) {
+            EXPECT_EQ(codecs.select(VideoCodec::Av1), VideoCodec::Av1);
+            EXPECT_EQ(codecs.fallback_for(VideoCodec::Av1), VideoCodec::H264);
+            EXPECT_EQ(codecs.select(VideoCodec::HybridTile), VideoCodec::H264);
+            EXPECT_FALSE(codecs.fallback_for(VideoCodec::H264));
+        }
+    }
+
+    TEST(ScreenCodecs, NoCommonCodecDoesNotDefaultToUnsupportedAv1) {
+        auto h264_only = ScreenCodecSupport::from_server({"audio/opus", "video/h264"});
+        EXPECT_EQ(h264_only.select(VideoCodec::Av1), VideoCodec::H264);
+        h264_only.h264 = false; // No local H.264 encoder.
+        const auto vp8_only = ScreenCodecSupport::from_server({"video/vp8"});
+        for (auto codec : {VideoCodec::Av1, VideoCodec::HybridTile, VideoCodec::H264}) {
+            EXPECT_FALSE(h264_only.select(codec));
+            EXPECT_FALSE(vp8_only.select(codec));
+        }
+    }
+
+    TEST(ScreenCodecs, RejectedHybridOnlyRetriesWithAnAdvertisedCodec) {
+        const auto hybrid = ScreenCodecSupport::from_server({"video/hybridtile1"});
+        EXPECT_EQ(hybrid.select(VideoCodec::Av1), VideoCodec::HybridTile);
+        EXPECT_FALSE(hybrid.fallback_for(VideoCodec::HybridTile));
+        const auto av1 = ScreenCodecSupport::from_server({"video/hybridtile1", "video/av1"});
+        EXPECT_EQ(av1.fallback_for(VideoCodec::HybridTile), VideoCodec::Av1);
+        EXPECT_FALSE(av1.fallback_for(VideoCodec::Av1));
+        const auto all = ScreenCodecSupport::from_server({"video/hybridtile1", "video/av1", "video/h264"});
+        EXPECT_EQ(all.fallback_for(VideoCodec::HybridTile), VideoCodec::H264);
+        EXPECT_EQ(all.fallback_for(VideoCodec::Av1), VideoCodec::H264);
+    }
 
     std::vector<std::string_view> labels(int width, int height) {
         std::vector<std::string_view> result;

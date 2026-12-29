@@ -934,6 +934,8 @@ namespace driscord::media {
         impl_->hardware_video->list_encoders(std::move(done));
     }
 
+    bool WebRtcRuntime::screen_h264_available() const { return impl_->hardware_video->supports_h264(); }
+
     VideoCodec WebRtcRuntime::screen_codec() const { return impl_->hardware_video->screen_codec(); }
 
     bool WebRtcRuntime::play_notification(NotificationSound sound, float volume) {

@@ -237,23 +237,32 @@ namespace driscord::media {
         }
     }
 
-    std::vector<LiveKitClient::Impl::Publications::PendingRequest>
-    LiveKitClient::Impl::Publications::take_pending_requests(WebRtcRuntime::Impl& runtime,
-                                                             bool server_supports_hybrid_tile) {
-        std::vector<PendingRequest> requests;
+    LiveKitClient::Impl::Publications::PendingRequests
+    LiveKitClient::Impl::Publications::take_pending_requests(WebRtcRuntime::Impl& runtime, ScreenCodecSupport server) {
+        PendingRequests requests;
         for (auto& [cid, publication] : entries_) {
             if (publication.state != PublicationState::Queued || !resolve_dimensions(publication))
                 continue;
-            if (publication.source == livekit::SCREEN_SHARE && publication.codec == VideoCodec::HybridTile &&
-                publication.primary_cid.empty() &&
-                (!server_supports_hybrid_tile || !runtime.hardware_video->supports_hybrid_tile())) {
-                const auto fallback = runtime.hardware_video->screen_codec();
-                LOG_INFO() << "LiveKit: HYBRIDTILE1 unavailable (server=" << server_supports_hybrid_tile
-                           << " local=" << runtime.hardware_video->supports_hybrid_tile() << "), falling back to "
-                           << detail::publication_codec(publication.source, fallback);
-                publication.codec = fallback;
-                publication.fallback_attempted = true;
-                update_capture_diagnostics(true);
+            if (publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty()) {
+                auto supported = server;
+                supported.h264 = server.h264 && runtime.hardware_video->supports_h264();
+                supported.hybrid_tile = server.hybrid_tile && !publication.fallback_attempted &&
+                                        runtime.hardware_video->supports_hybrid_tile();
+                const auto selected = supported.select(publication.codec);
+                if (!selected) {
+                    // Fail outside the loop: failure removes the entry and may invoke callbacks.
+                    publication.fallback_codec.reset();
+                    requests.unsupported_screen_cid = cid;
+                    continue;
+                }
+                publication.fallback_codec = supported.fallback_for(*selected);
+                if (publication.codec != *selected) {
+                    LOG_INFO() << "LiveKit: " << detail::publication_codec(publication.source, publication.codec)
+                               << " unavailable, falling back to "
+                               << detail::publication_codec(publication.source, *selected);
+                    publication.codec = *selected;
+                    update_capture_diagnostics(true);
+                }
             }
             livekit::SignalRequest request;
             if (!publication.primary_cid.empty()) {
@@ -265,18 +274,19 @@ namespace driscord::media {
                                                                                   publication.width,
                                                                                   publication.height);
             } else {
-                *request.mutable_add_track() = detail::publication_request(publication.source,
-                                                                           cid,
-                                                                           publication.width,
-                                                                           publication.height,
-                                                                           publication.codec,
-                                                                           detail::builtin_offers_h264(),
-                                                                           publication.profile);
+                *request.mutable_add_track() =
+                    detail::publication_request(publication.source,
+                                                cid,
+                                                publication.width,
+                                                publication.height,
+                                                publication.codec,
+                                                publication.fallback_codec == VideoCodec::H264,
+                                                publication.profile);
             }
             request.mutable_add_track()->set_muted(publication.source == livekit::MICROPHONE && microphone_muted());
             publication.state = PublicationState::Requested;
             publication.ack_pending = true;
-            requests.push_back(PendingRequest{.cid = cid, .request = std::move(request)});
+            requests.ready.push_back(PendingRequest{.cid = cid, .request = std::move(request)});
         }
         return requests;
     }
@@ -323,7 +333,7 @@ namespace driscord::media {
         if (publication.source != livekit::SCREEN_SHARE ||
             (publication.codec != VideoCodec::Av1 && publication.codec != VideoCodec::HybridTile) ||
             !publication.primary_cid.empty() || publication.state != PublicationState::Published ||
-            !detail::builtin_offers_h264())
+            publication.fallback_codec != VideoCodec::H264)
             return;
         if (std::ranges::any_of(entries_,
                                 [&](const auto& entry) { return entry.second.primary_cid == publication.cid; }))
@@ -536,10 +546,11 @@ namespace driscord::media {
                                                                        bool& needs_negotiate,
                                                                        bool& needs_readiness) {
         if (publication.source != livekit::SCREEN_SHARE || publication.codec != VideoCodec::HybridTile ||
-            !publication.primary_cid.empty() || publication.fallback_attempted)
+            !publication.primary_cid.empty() || publication.fallback_attempted ||
+            !publication.fallback_codec.has_value())
             return false;
         publication.fallback_attempted = true;
-        const auto fallback_codec = runtime.hardware_video->screen_codec();
+        const auto fallback_codec = *publication.fallback_codec;
         Publication replacement;
         replacement.source = publication.source;
         replacement.cid = next_publication_cid();
@@ -1230,8 +1241,9 @@ namespace driscord::media {
     void LiveKitClient::Impl::send_publications() {
         if (state != State::Joined)
             return;
-        const bool server_hybrid = server_supports_publish_codec("video/hybridtile1");
-        for (auto& pending : publications.take_pending_requests(*runtime, server_hybrid)) {
+        const auto server = ScreenCodecSupport::from_server(enabled_publish_codecs);
+        auto requests = publications.take_pending_requests(*runtime, server);
+        for (auto& pending : requests.ready) {
             auto cid = std::move(pending.cid);
             signal.send(std::move(pending.request));
             after(livekit_config::kPublishTimeout, [this, cid = std::move(cid)] {
@@ -1240,6 +1252,8 @@ namespace driscord::media {
                     publication_failed(cid, "LiveKit publication acknowledgement timed out: " + cid);
             });
         }
+        if (const auto& cid = requests.unsupported_screen_cid)
+            publication_failed(*cid, "LiveKit: no common codec for screen sharing: " + *cid);
     }
 
     void LiveKitClient::Impl::published(const livekit::TrackPublishedResponse& response) {

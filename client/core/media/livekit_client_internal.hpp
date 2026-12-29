@@ -6,6 +6,7 @@
 #include "media/peer_connection.hpp"
 #include "media/preview_chunks.hpp"
 #include "media/runtime_internal.hpp"
+#include "media/video/screen/sharing_state.hpp"
 #include "media/video/sinks.hpp"
 #include "utils/delayed_worker.hpp"
 #include "utils/metrics.hpp"
@@ -241,6 +242,11 @@ namespace driscord::media {
                 livekit::SignalRequest request;
             };
 
+            struct PendingRequests {
+                std::vector<PendingRequest> ready;
+                std::optional<std::string> unsupported_screen_cid;
+            };
+
             struct VideoPublishResult {
                 bool added = false;
                 std::string await_frame_cid;
@@ -289,8 +295,8 @@ namespace driscord::media {
             [[nodiscard]] bool
             refresh_screen_dimensions(const std::string& cid, uint64_t request, webrtc::PeerConnectionInterface* pc);
             void reissue_unacknowledged(WebRtcRuntime::Impl& runtime);
-            [[nodiscard]] std::vector<PendingRequest> take_pending_requests(WebRtcRuntime::Impl& runtime,
-                                                                            bool server_supports_hybrid_tile);
+            [[nodiscard]] PendingRequests take_pending_requests(WebRtcRuntime::Impl& runtime,
+                                                                ScreenCodecSupport server);
             [[nodiscard]] bool is_awaiting_ack(const std::string& cid) const;
             [[nodiscard]] bool is_requested(const std::string& cid) const;
             void expire_cancelled_unacked(const std::string& cid);
@@ -380,6 +386,7 @@ namespace driscord::media {
                 bool ack_pending = false;
                 bool server_muted = false;
                 bool fallback_attempted = false;
+                std::optional<VideoCodec> fallback_codec;
 
                 [[nodiscard]] bool live() const;
             };
@@ -623,7 +630,6 @@ namespace driscord::media {
         State state = State::Idle;
         std::uint64_t signal_attempt = 0;
         bool loopback = false;
-        bool server_supports_publish_codec(std::string_view mime) const;
         std::string participant_sid;
         std::string voice_server_region;
         std::set<std::string> enabled_publish_codecs;

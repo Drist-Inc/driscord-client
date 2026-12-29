@@ -10,6 +10,54 @@
 
 namespace driscord::media {
 
+    VideoCodec screen_publication_codec(ScreenEncoder encoder, VideoCodec native_codec) {
+        switch (encoder) {
+            case ScreenEncoder::Automatic:
+                // HybridTile uses the H.264 encoder as its base layer.
+                return native_codec == VideoCodec::H264 ? VideoCodec::HybridTile : VideoCodec::Av1;
+            case ScreenEncoder::Av1:
+                return VideoCodec::Av1;
+            case ScreenEncoder::HybridTile:
+                return VideoCodec::HybridTile;
+            case ScreenEncoder::H264:
+                return VideoCodec::H264;
+        }
+        LOG_ERROR() << "Screen share: unknown encoder " << static_cast<int>(encoder);
+        return native_codec;
+    }
+
+    ScreenCodecSupport ScreenCodecSupport::from_server(const std::set<std::string>& codecs) {
+        // Older servers omit video capabilities, even when they list audio codecs.
+        const bool legacy = std::ranges::none_of(codecs, [](const auto& mime) { return mime.starts_with("video/"); });
+        return {
+            .av1 = legacy || codecs.contains("video/av1"),
+            .hybrid_tile = codecs.contains("video/hybridtile1"),
+            .h264 = legacy || codecs.contains("video/h264"),
+        };
+    }
+
+    std::optional<VideoCodec> ScreenCodecSupport::select(VideoCodec preferred) const {
+        if (preferred == VideoCodec::Av1 && av1)
+            return VideoCodec::Av1;
+        if (preferred == VideoCodec::H264 && h264)
+            return VideoCodec::H264;
+        if (hybrid_tile)
+            return VideoCodec::HybridTile;
+        if (h264)
+            return VideoCodec::H264;
+        if (av1)
+            return VideoCodec::Av1;
+        return std::nullopt;
+    }
+
+    std::optional<VideoCodec> ScreenCodecSupport::fallback_for(VideoCodec primary) const {
+        if (primary != VideoCodec::H264 && h264)
+            return VideoCodec::H264;
+        if (primary == VideoCodec::HybridTile && av1)
+            return VideoCodec::Av1;
+        return std::nullopt;
+    }
+
     bool ScreenMode::fits(int required_width, int required_height) const {
         return width >= required_width && height >= required_height;
     }

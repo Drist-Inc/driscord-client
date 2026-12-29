@@ -23,6 +23,9 @@ namespace video_settings_store {
     [[nodiscard]] driscord::media::VideoBitrateMode loadBitrateMode();
     void saveBitrateMode(driscord::media::VideoBitrateMode mode);
 
+    [[nodiscard]] driscord::media::ScreenEncoder loadScreenEncoder();
+    void saveScreenEncoder(driscord::media::ScreenEncoder encoder);
+
     [[nodiscard]] driscord::media::WindowCaptureMethod loadWindowCaptureMethod();
     void saveWindowCaptureMethod(driscord::media::WindowCaptureMethod method);
 

@@ -1188,6 +1188,51 @@ UiTestCase {
         page.destroy()
     }
 
+    function test_streamEncoderChoiceIsIndependentOfVideoAcceleration() {
+        const page = load("VideoSettingsPage", { width: 700, height: 650 }, testCase.Window.contentItem)
+        const box = child(page, "screenEncoderBox")
+        verify(box.visible)
+        compare(box.currentValue, App.ScreenEncoder.Automatic)
+        compare(box.currentText, "Auto")
+        const hint = child(page, "screenEncoderHint")
+        verify(hint.text.includes("AV1 (NVENC on supported NVIDIA GPUs), then HybridTile, then H.264"))
+        verify(hint.text.includes("On the CPU, Auto uses AV1"))
+        media.videoEncoder = "nvenc:1"
+        compare(box.currentText, "Auto (NVENC)")
+        box.activated(box.indexOfValue(App.ScreenEncoder.H264))
+        compare(media.screenEncoder, App.ScreenEncoder.H264)
+        compare(media.videoEncoder, "nvenc:1")
+        box.activated(box.indexOfValue(App.ScreenEncoder.HybridTile))
+        compare(media.screenEncoder, App.ScreenEncoder.HybridTile)
+        verify(hint.text.includes("If the server does not support HybridTile, the stream uses H.264"))
+        media.videoEncoder = "mf:123"
+        compare(box.currentValue, App.ScreenEncoder.HybridTile)
+        page.destroy()
+
+        const reopened = load("VideoSettingsPage", { width: 700, height: 650 }, testCase.Window.contentItem)
+        const restored = child(reopened, "screenEncoderBox")
+        compare(restored.currentValue, App.ScreenEncoder.HybridTile)
+        media.screenEncoder = App.ScreenEncoder.Automatic
+        compare(restored.currentText, "Auto")
+        compare(media.videoEncoder, "mf:123")
+        reopened.destroy()
+    }
+
+    function test_streamEncoderWithoutH264KeepsAutoAndAv1Available() {
+        media.screenH264Available = false
+        const page = load("VideoSettingsPage", { width: 700, height: 650 }, testCase.Window.contentItem)
+        const box = child(page, "screenEncoderBox")
+        compare(box.count, 2)
+        compare(box.currentValue, App.ScreenEncoder.Automatic)
+        compare(box.indexOfValue(App.ScreenEncoder.H264), -1)
+        compare(box.indexOfValue(App.ScreenEncoder.HybridTile), -1)
+        box.forceActiveFocus()
+        keyClick(Qt.Key_Down)
+        compare(media.screenEncoder, App.ScreenEncoder.Av1)
+        compare(box.currentText, "AV1")
+        page.destroy()
+    }
+
     function test_videoSettingsApplyBitrateModeAndFollowChanges() {
         const page = load("VideoSettingsPage", { width: 600, height: 400 },
                           testCase.Window.contentItem)

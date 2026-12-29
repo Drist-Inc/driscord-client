@@ -1,11 +1,27 @@
 #pragma once
 
 #include "config.hpp"
+#include "media/enums.hpp"
 
+#include <optional>
+#include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace driscord::media {
+
+    enum class VideoCodec;
+    [[nodiscard]] VideoCodec screen_publication_codec(ScreenEncoder encoder, VideoCodec native_codec);
+    struct ScreenCodecSupport {
+        bool av1;
+        bool hybrid_tile;
+        bool h264;
+
+        [[nodiscard]] static ScreenCodecSupport from_server(const std::set<std::string>& codecs);
+        [[nodiscard]] std::optional<VideoCodec> select(VideoCodec preferred) const;
+        [[nodiscard]] std::optional<VideoCodec> fallback_for(VideoCodec primary) const;
+    };
 
     struct ScreenMode {
         int width;
