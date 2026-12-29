@@ -754,14 +754,16 @@ namespace driscord::call {
         }
         const bool deafened = context->audio().voice() == handlers::VoiceMode::Deafened;
         std::scoped_lock lock(voice_mutex);
-        for (const auto& [identity, last] : rendered_screens) {
-            if (now - last > media::kScreenStatsStale ||
-                (!watched.contains(identity) && !migration->video_watched.contains(identity)))
-                continue;
-            const auto frame = standby_video.find(identity);
-            if (frame == standby_video.end() || now - frame->second.last > media::kHandoffVideoFresh ||
-                !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE))
-                return false;
+        if (!avoid_hybrid_tile || waited < media::kHandoffMissingTrackWait) {
+            for (const auto& [identity, last] : rendered_screens) {
+                if (now - last > media::kScreenStatsStale ||
+                    (!watched.contains(identity) && !migration->video_watched.contains(identity)))
+                    continue;
+                const auto frame = standby_video.find(identity);
+                if (frame == standby_video.end() || now - frame->second.last > media::kHandoffVideoFresh ||
+                    !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE))
+                    return false;
+            }
         }
         if (deafened)
             return true;

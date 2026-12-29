@@ -106,15 +106,11 @@ namespace driscord::media::detail {
                     const uint64_t emitted_delta = stream->jitter_buffer_emitted_count - previous_->emitted;
                     const auto excess =
                         excess_delay(*previous_, next_delay, next_target, stream->jitter_buffer_emitted_count);
-                    // Prefer moving-video cadence, then unclamped RTP span (covers 10 FPS / >=100 ms intervals).
+                    // Use unclamped RTP span (covers variable 10 FPS / >=100 ms intervals).
                     // Only if < 2 frames rendered in the window, require >= 500 ms average decode time per frame.
-                    bool behind_rtp = false;
-                    if (cadence.intervals > 0)
-                        behind_rtp = busy > double(cadence.ticks) / kVideoRtpClockHz;
-                    else if (cadence.rtp_intervals > 0)
-                        behind_rtp = busy > double(cadence.rtp_span_ticks) / kVideoRtpClockHz;
-                    else
-                        behind_rtp = (busy / double(emitted_delta)) >= 0.5;
+                    const bool behind_rtp = cadence.rtp_intervals > 0
+                                                ? (busy > double(cadence.rtp_span_ticks) / kVideoRtpClockHz)
+                                                : ((busy / double(emitted_delta)) >= 0.5);
                     overloaded = std::isfinite(busy) && excess && std::isfinite(*excess) &&
                                  busy >= seconds * kScreenDecodeBusyFraction && behind_rtp &&
                                  *excess >= std::chrono::duration<double>(kScreenDecodeExcessDelay).count();
@@ -181,7 +177,7 @@ namespace driscord::media::detail {
         const double seconds = std::chrono::duration<double>(now - before->at).count();
         // A network stall can grow the buffer while the decoder is idle. Require two
         // moving intervals where decoding itself falls behind the source RTP clock.
-        if (cadence.intervals && before->decode_seconds && previous_->decode_seconds) {
+        if (cadence.rtp_intervals > 0 && before->decode_seconds && previous_->decode_seconds) {
             const double busy = *previous_->decode_seconds - *before->decode_seconds;
             const auto excess = excess_delay(*before,
                                              previous_->jitter_delay_seconds,
@@ -189,7 +185,7 @@ namespace driscord::media::detail {
                                              previous_->emitted);
             previous_->overloaded = std::isfinite(busy) && excess && std::isfinite(*excess) &&
                                     busy >= seconds * kScreenDecodeBusyFraction &&
-                                    busy > double(cadence.ticks) / kVideoRtpClockHz &&
+                                    busy > double(cadence.rtp_span_ticks) / kVideoRtpClockHz &&
                                     *excess >= std::chrono::duration<double>(kScreenDecodeExcessDelay).count();
             decode_overloaded_ = before->overloaded && previous_->overloaded;
         }

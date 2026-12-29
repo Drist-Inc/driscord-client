@@ -175,6 +175,36 @@ namespace {
         EXPECT_FALSE(target_reset.sample(1.92, 0.0, 60));
     }
 
+    TEST(ScreenPlayout, VariableTenFpsAlternatingAroundClampDoesNotTriggerOverload) {
+        auto run_case = [](uint64_t packets_delta) {
+            DecodeLoad load;
+            // First moving interval establishes baseline.
+            EXPECT_FALSE(load.sample(0.2, 0.0, 10, 2000, 20));
+            for (int cycle = 0; cycle < 3; ++cycle) {
+                // 20 frames alternating 99ms and 101ms -> exact 2.00s RTP span, with half clamped from cadence.ticks.
+                auto t = load.now;
+                for (int i = 0; i < 20; ++i) {
+                    const int step_ms = (i % 2 == 0) ? 99 : 101;
+                    load.timestamp += static_cast<uint32_t>(kVideoRtpClockHz * step_ms / 1000);
+                    t += std::chrono::milliseconds(step_ms);
+                    load.playout.observe(load.timestamp, t);
+                }
+                load.now += 2s;
+                load.stream.packets_received += packets_delta;
+                load.stream.jitter_buffer_emitted_count += 20;
+                load.stream.jitter_buffer_delay_seconds += 20.0 * (0.020 + 0.6);
+                load.stream.jitter_buffer_target_delay_seconds += 20.0 * 0.020;
+                auto& video = std::get<InboundVideo>(load.stream.media);
+                video.frames_decoded += 20;
+                *video.total_decode_time_seconds += 1.90;
+                (void) load.playout.update(&load.stream, 0.010, load.now);
+                EXPECT_FALSE(load.playout.decode_overloaded());
+            }
+        };
+        run_case(2000); // Normal packet reception path
+        run_case(0);    // Zero-packet backlog drain path
+    }
+
     struct ScreenRepair {
         InboundRtpStream stream = screen(120);
         ScreenPlayout playout;

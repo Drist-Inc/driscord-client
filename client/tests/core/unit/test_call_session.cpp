@@ -5952,4 +5952,87 @@ namespace {
         ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("avoid-hybrid-tile:1"); }, 3s));
         controller.shutdown();
     }
+
+    TEST(CallSession, StandbyWithSilentInheritedH264ScreenPromotesBeforeStandbyTimeout) {
+        std::mutex ports_mutex;
+        std::vector<std::shared_ptr<PortState>> ports;
+        std::atomic<unsigned> connected{0};
+        std::atomic<unsigned> disconnected{0};
+        utils::DelayedWorker worker;
+        call::Session session(
+            worker,
+            call::Session::Callbacks{
+                .on_connected = [&](auto, auto) { ++connected; },
+                .on_disconnected = [&](auto, auto) { ++disconnected; },
+            },
+            discard_audio,
+            [&](media::WebRtcRuntime&, media::LiveKitPort::Callbacks cb) {
+                auto state = std::make_shared<PortState>();
+                state->callbacks = std::move(cb);
+                std::scoped_lock lock(ports_mutex);
+                ports.push_back(state);
+                return std::make_unique<Port>(std::move(state));
+            },
+            /*standby_ready_timeout=*/3s);
+
+        auto make_join = [](const char* room_sid, const char* participant_sid) {
+            livekit::JoinResponse join;
+            join.mutable_room()->set_sid(room_sid);
+            join.mutable_participant()->set_identity("1");
+            join.mutable_participant()->set_sid(participant_sid);
+            join.mutable_participant()->set_state(livekit::ParticipantInfo::ACTIVE);
+            auto* peer = join.add_other_participants();
+            peer->set_identity("2");
+            peer->set_sid("PA_peer");
+            peer->set_state(livekit::ParticipantInfo::ACTIVE);
+            auto* screen = peer->add_tracks();
+            screen->set_sid("TR_screen");
+            screen->set_type(livekit::VIDEO);
+            screen->set_source(livekit::SCREEN_SHARE);
+            return join;
+        };
+
+        (void) on(worker, [&] {
+            return session.connect({.url = "ws://primary", .token = "t1"}, handlers::User{.id = handlers::UserId{1}});
+        });
+        std::shared_ptr<PortState> primary;
+        {
+            std::scoped_lock lock(ports_mutex);
+            primary = ports.back();
+        }
+        primary->complete_join(make_join("RM_1", "PA_1"));
+        ASSERT_TRUE(test_util::wait_until([&] { return connected.load() == 1; }, 3s));
+        on(worker, [&] { session.watch("u:2", call::WatchChange::Add); });
+        ASSERT_TRUE(test_util::wait_until([&] { return primary->saw("2:watch"); }, 3s));
+
+        // Primary renders a screen frame and settles on H.264 fallback.
+        const auto pixels = std::make_shared<std::vector<uint8_t>>(16u * 16u * 4u, 0xFFu);
+        primary->callbacks.on_video(stream_track("TR_screen", "PA_peer", "2", livekit::SCREEN_SHARE),
+                                    media::BgraVideoFrameView{.data = pixels->data(),
+                                                              .stride = 16 * 4,
+                                                              .width = 16,
+                                                              .height = 16,
+                                                              .keep_alive = pixels});
+        primary->callbacks.on_hybrid_tile_fallback();
+        on(worker, [] {});
+
+        // Start make-before-break migration: standby inherits avoid_hybrid_tile and receives NO screen frames
+        // (simulating silent inherited H.264 awaiting 15s rollback). Standby must still promote within 3s.
+        (void) on(worker, [&] {
+            return session.migrate({.url = "ws://standby", .token = "t2"}, handlers::User{.id = handlers::UserId{1}});
+        });
+        std::shared_ptr<PortState> standby;
+        {
+            std::scoped_lock lock(ports_mutex);
+            standby = ports.back();
+        }
+        EXPECT_TRUE(standby->saw("avoid-hybrid-tile:1"));
+        standby->callbacks.on_joined(make_join("RM_2", "PA_2"));
+        standby->microphone_negotiated();
+
+        ASSERT_TRUE(test_util::wait_until([&] { return standby->saw("playback-unmuted"); }, 2500ms));
+        EXPECT_EQ(disconnected.load(), 0U);
+        EXPECT_FALSE(standby->saw("disconnect"));
+        on(worker, [&] { session.disconnect(); });
+    }
 } // namespace
