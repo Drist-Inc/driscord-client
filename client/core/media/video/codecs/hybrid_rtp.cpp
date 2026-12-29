@@ -221,6 +221,7 @@ namespace rdp {
             uint64_t sink_generation = 0;
             std::thread::id delivering_thread{};
             std::optional<RateControlParameters> pending_rates;
+            std::function<void(uint32_t)> on_rates_queued_hook;
             ScalableVideoControllerNoLayering layers;
 
             tc_encoder_t* tc_enc = nullptr;
@@ -829,8 +830,10 @@ namespace rdp {
             }
 
         public:
-            explicit HybridRtpEncoder(std::unique_ptr<VideoEncoder> h264)
+            explicit HybridRtpEncoder(std::unique_ptr<VideoEncoder> h264,
+                                      std::function<void(uint32_t)> rates_queued_hook = {})
                 : base_enc(std::move(h264))
+                , on_rates_queued_hook(std::move(rates_queued_hook))
                 , base_hw_accelerated(base_enc ? base_enc->GetEncoderInfo().is_hardware_accelerated : false) {}
 
             ~HybridRtpEncoder() override { Release(); }
@@ -949,6 +952,8 @@ namespace rdp {
                     if (delivering_thread == std::this_thread::get_id())
                         return;
                 }
+                if (on_rates_queued_hook)
+                    on_rates_queued_hook(rates.bitrate.get_sum_bps());
                 std::lock_guard base_lock(base_enc_mtx);
                 flushPendingRatesUnderBaseLock();
             }
@@ -1740,5 +1745,13 @@ namespace rdp {
     createHybridRtpDecoder(std::unique_ptr<webrtc::VideoDecoder> baseH264Decoder) {
         return std::make_unique<HybridRtpDecoder>(std::move(baseH264Decoder));
     }
+
+    namespace detail {
+        std::unique_ptr<webrtc::VideoEncoder>
+        createHybridRtpEncoderForTest(std::unique_ptr<webrtc::VideoEncoder> baseH264Encoder,
+                                      std::function<void(uint32_t)> on_rates_queued) {
+            return std::make_unique<HybridRtpEncoder>(std::move(baseH264Encoder), std::move(on_rates_queued));
+        }
+    } // namespace detail
 
 } // namespace rdp

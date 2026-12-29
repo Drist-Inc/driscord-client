@@ -2035,7 +2035,48 @@ namespace {
 
         auto inner = std::make_unique<GatedBase>();
         auto* base_enc = inner.get();
-        auto encoder = rdp::createHybridRtpEncoder(std::move(inner));
+        std::promise<void> stale_queued;
+        std::promise<void> allow_stale_to_acquire_base;
+        auto allow_stale_fut = allow_stale_to_acquire_base.get_future().share();
+        std::atomic<bool> release_first_sent{false};
+        std::atomic<bool> allow_stale_sent{false};
+        std::thread holder;
+        std::thread stale_thread;
+        std::thread callback_thread;
+        auto encoder = rdp::detail::createHybridRtpEncoderForTest(std::move(inner), [&](uint32_t bps) {
+            if (bps == 4'000'000u) {
+                // Deterministic pause right after stale_thread writes 4 Mbps to pending_rates and unlocks state_mtx.
+                stale_queued.set_value();
+                allow_stale_fut.wait();
+            }
+        });
+        struct ThreadCleanup {
+            std::promise<void>& release_first;
+            std::atomic<bool>& release_first_sent;
+            std::promise<void>& allow_stale;
+            std::atomic<bool>& allow_stale_sent;
+            std::thread& holder;
+            std::thread& stale;
+            std::thread& callback;
+            ~ThreadCleanup() {
+                if (!release_first_sent.exchange(true))
+                    release_first.set_value();
+                if (!allow_stale_sent.exchange(true))
+                    allow_stale.set_value();
+                if (holder.joinable())
+                    holder.join();
+                if (stale.joinable())
+                    stale.join();
+                if (callback.joinable())
+                    callback.join();
+            }
+        } cleanup{base_enc->release_first_set_rates,
+                  release_first_sent,
+                  allow_stale_to_acquire_base,
+                  allow_stale_sent,
+                  holder,
+                  stale_thread,
+                  callback_thread};
         sink.encoder = encoder.get();
         webrtc::VideoCodec codec{};
         codec.width = 128;
@@ -2054,7 +2095,7 @@ namespace {
         ASSERT_EQ(encoder->Encode(frame, nullptr), WEBRTC_VIDEO_CODEC_OK);
 
         // Hold base_enc_mtx in Thread 1 with an initial 2 Mbps update.
-        std::thread holder([&] {
+        holder = std::thread([&] {
             webrtc::VideoEncoder::RateControlParameters first;
             first.bitrate.SetBitrate(0, 0, 2'000'000);
             first.framerate_fps = 60.0;
@@ -2063,26 +2104,27 @@ namespace {
         ASSERT_EQ(base_enc->first_set_rates_entered.get_future().wait_for(std::chrono::seconds(3)),
                   std::future_status::ready);
 
-        // Stale Thread A writes 4 Mbps to pending_rates and blocks waiting on base_enc_mtx.
-        std::promise<void> stale_started;
-        std::thread stale_thread([&] {
-            stale_started.set_value();
+        // Stale Thread A writes 4 Mbps to pending_rates, unlocks state_mtx, and pauses before acquiring base_enc_mtx.
+        stale_thread = std::thread([&] {
             webrtc::VideoEncoder::RateControlParameters stale;
             stale.bitrate.SetBitrate(0, 0, 4'000'000);
             stale.framerate_fps = 60.0;
             encoder->SetRates(stale);
         });
-        ASSERT_EQ(stale_started.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        ASSERT_EQ(stale_queued.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
-        // Async delivery callback Thread B then writes a newer 10 Mbps update into pending_rates.
-        std::thread callback_thread([&] { base_enc->complete(1000u, true); });
+        // Async delivery callback Thread B then overwrites pending_rates with a newer 10 Mbps update.
+        callback_thread = std::thread([&] { base_enc->complete(1000u, true); });
         ASSERT_EQ(sink.newer_rate_queued.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
-        // Unblock Thread 1: latest value (10 Mbps -> 6 Mbps base) must be applied and NEVER overwritten by stale 4 Mbps.
-        base_enc->release_first_set_rates.set_value();
+        // Unblock Thread 1 so it flushes the newer 10 Mbps (6 Mbps base), then let stale Thread A acquire base_enc_mtx.
+        if (!release_first_sent.exchange(true))
+            base_enc->release_first_set_rates.set_value();
         holder.join();
-        stale_thread.join();
         callback_thread.join();
+        if (!allow_stale_sent.exchange(true))
+            allow_stale_to_acquire_base.set_value();
+        stale_thread.join();
 
         {
             std::lock_guard lock(base_enc->mtx);

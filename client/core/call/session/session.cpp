@@ -743,7 +743,7 @@ namespace driscord::call {
     bool Session::Impl::standby_media_ready(Clock::duration waited) {
         if (!client || !active_attempt)
             return true;
-        const auto now = Clock::now();
+        auto now = Clock::now();
         // A quiet room and a standby that nobody else has reached yet need different waits.
         if (now < migration->peer_deadline) {
             if (roster.waiting_for_first_peer(migration->roster))
@@ -753,31 +753,36 @@ namespace driscord::call {
                 return false;
         }
         const bool deafened = context->audio().voice() == handlers::VoiceMode::Deafened;
-        std::vector<std::string> missing_screens;
-        {
-            std::scoped_lock lock(voice_mutex);
-            for (const auto& [identity, last] : rendered_screens) {
-                if (now - last > media::kScreenStatsStale ||
-                    (!watched.contains(identity) && !migration->video_watched.contains(identity)))
-                    continue;
-                const auto frame = standby_video.find(identity);
-                if (frame == standby_video.end() || now - frame->second.last > media::kHandoffVideoFresh ||
-                    !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE)) {
-                    if (waited < media::kHandoffMissingTrackWait)
-                        return false;
-                    missing_screens.push_back(identity);
-                }
-            }
-        }
         // Only relax standby video freshness after kHandoffMissingTrackWait for screens
-        // actively awaiting a 15 s H.264 codec switch/rollback; keep full checks for all others.
-        for (const auto& identity : missing_screens) {
-            if (!migration->client->has_pending_screen_switch(identity))
-                return false;
+        // actively awaiting a 15 s H.264 codec switch/rollback. Query before taking the
+        // final freshness timestamp and voice_mutex so unrelated video/audio cannot expire
+        // during the synchronous worker hop.
+        std::set<std::string> pending_screen_switches;
+        if (waited >= media::kHandoffMissingTrackWait) {
+            for (const auto& identity : watched) {
+                if (migration->client->has_pending_screen_switch(identity))
+                    pending_screen_switches.insert(identity);
+            }
+            for (const auto& identity : migration->video_watched) {
+                if (!watched.contains(identity) && migration->client->has_pending_screen_switch(identity))
+                    pending_screen_switches.insert(identity);
+            }
+            now = Clock::now();
+        }
+        std::scoped_lock lock(voice_mutex);
+        for (const auto& [identity, last] : rendered_screens) {
+            if (now - last > media::kScreenStatsStale ||
+                (!watched.contains(identity) && !migration->video_watched.contains(identity)))
+                continue;
+            const auto frame = standby_video.find(identity);
+            if (frame == standby_video.end() || now - frame->second.last > media::kHandoffVideoFresh ||
+                !frame->second.published(migration->roster, identity, livekit::SCREEN_SHARE)) {
+                if (!pending_screen_switches.contains(identity))
+                    return false;
+            }
         }
         if (deafened)
             return true;
-        std::scoped_lock lock(voice_mutex);
         bool active = false;
         const auto ready =
             [&](const std::string& identity, media::Kind kind, Clock::time_point last, const auto& tracks) {

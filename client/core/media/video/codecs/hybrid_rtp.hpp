@@ -6,6 +6,7 @@
 #include <api/video_codecs/video_encoder.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -46,5 +47,11 @@ namespace rdp {
  * and atomically composites TC44 4:4:4 tiles into BGRA8 VideoFrameBuffers when tile_bytes > 0.
  */
     std::unique_ptr<webrtc::VideoDecoder> createHybridRtpDecoder(std::unique_ptr<webrtc::VideoDecoder> baseH264Decoder);
+
+    namespace detail {
+        std::unique_ptr<webrtc::VideoEncoder>
+        createHybridRtpEncoderForTest(std::unique_ptr<webrtc::VideoEncoder> baseH264Encoder,
+                                      std::function<void(uint32_t)> on_rates_queued);
+    } // namespace detail
 
 } // namespace rdp
