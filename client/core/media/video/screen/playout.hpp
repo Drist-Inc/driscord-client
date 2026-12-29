@@ -46,6 +46,8 @@ namespace driscord::media {
                 std::optional<double> jitter_delay_seconds;
                 std::optional<double> jitter_target_seconds;
                 std::optional<double> last_excess_seconds;
+                std::optional<uint32_t> frames_received;
+                std::optional<uint32_t> frames_decoded;
                 uint64_t emitted = 0;
                 bool overloaded = false;
             };

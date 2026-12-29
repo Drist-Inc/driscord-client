@@ -97,18 +97,27 @@ namespace driscord::media::detail {
                 return true;
 
             // Path 2: decoder-saturated frame drops OR actively growing severe decode backlog.
-            if (busy < seconds * kScreenDecodeDropBusyFraction)
+            const double slow_frame_min = std::chrono::duration<double>(kScreenDecodeSlowFrameTime).count();
+            if (busy < seconds * kScreenDecodeDropBusyFraction || emitted_delta == 0 ||
+                (busy / double(emitted_delta)) < slow_frame_min)
                 return false;
+
             const uint32_t dropped_delta =
                 current_video.frames_dropped >= prev.dropped ? current_video.frames_dropped - prev.dropped : 0u;
-            if (dropped_delta > 0)
+            const bool not_shrinking = !prev.last_excess_seconds || *excess >= *prev.last_excess_seconds;
+            if (dropped_delta > 0 && not_shrinking)
                 return true;
 
             const double growth_min = std::chrono::duration<double>(kScreenDecodeBacklogGrowth).count();
             const double severe_min = std::chrono::duration<double>(kScreenDecodeSevereExcessDelay).count();
-            const double slow_frame_min = std::chrono::duration<double>(kScreenDecodeSlowFrameTime).count();
-            return prev.last_excess_seconds && *excess >= *prev.last_excess_seconds + growth_min &&
-                   *excess >= severe_min && emitted_delta > 0 && (busy / double(emitted_delta)) >= slow_frame_min;
+            const bool intake_behind = prev.frames_received && current_video.frames_received &&
+                                       *current_video.frames_received >= *prev.frames_received && prev.frames_decoded &&
+                                       current_video.frames_decoded_available &&
+                                       current_video.frames_decoded >= *prev.frames_decoded &&
+                                       (*current_video.frames_received - *prev.frames_received) >
+                                           (current_video.frames_decoded - *prev.frames_decoded);
+            return intake_behind && prev.last_excess_seconds && *excess >= *prev.last_excess_seconds + growth_min &&
+                   *excess >= severe_min;
         };
         // A missed report or a brief delivery gap is not evidence that the path recovered.
         // Keep the last moving baseline so repeated empty polls cannot extend its lifetime.
@@ -166,6 +175,9 @@ namespace driscord::media::detail {
                     .jitter_delay_seconds = next_delay,
                     .jitter_target_seconds = next_target,
                     .last_excess_seconds = excess,
+                    .frames_received = video->frames_received,
+                    .frames_decoded =
+                        video->frames_decoded_available ? std::optional(video->frames_decoded) : std::nullopt,
                     .emitted = stream->jitter_buffer_emitted_count,
                     .overloaded = overloaded,
                 };
@@ -205,6 +217,8 @@ namespace driscord::media::detail {
                 .jitter_target_seconds =
                     jitter_ok ? std::optional(stream->jitter_buffer_target_delay_seconds) : std::nullopt,
                 .last_excess_seconds = std::nullopt,
+                .frames_received = video->frames_received,
+                .frames_decoded = video->frames_decoded_available ? std::optional(video->frames_decoded) : std::nullopt,
                 .emitted = stream->jitter_buffer_emitted_count,
             });
         if (!before || before->id != stream->id || before->codec != stream->codec ||

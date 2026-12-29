@@ -29,7 +29,10 @@ namespace {
         uint32_t timestamp = 0;
 
         DecodeLoad() {
-            std::get<InboundVideo>(stream.media).total_decode_time_seconds = 0.0;
+            auto& video = std::get<InboundVideo>(stream.media);
+            video.total_decode_time_seconds = 0.0;
+            video.frames_received = 0u;
+            video.frames_decoded_available = true;
             stream.jitter_buffer_delay_available = true;
             stream.jitter_buffer_target_delay_available = true;
             stream.jitter_buffer_emitted_count_available = true;
@@ -42,7 +45,8 @@ namespace {
                     int source_fps = 60,
                     uint64_t packets_delta = 2000,
                     uint64_t emitted_delta = 64,
-                    bool observe_frames = true) {
+                    bool observe_frames = true,
+                    std::optional<uint32_t> received_frames_delta = std::nullopt) {
             if (observe_frames && emitted_delta > 0) {
                 for (uint64_t i = 1; i <= emitted_delta; ++i) {
                     timestamp += kVideoRtpClockHz / source_fps;
@@ -56,6 +60,9 @@ namespace {
             stream.jitter_buffer_target_delay_seconds += double(emitted_delta) * 0.020;
             auto& video = std::get<InboundVideo>(stream.media);
             video.frames_decoded += static_cast<uint32_t>(emitted_delta);
+            if (video.frames_received) {
+                *video.frames_received += received_frames_delta.value_or(static_cast<uint32_t>(emitted_delta));
+            }
             if (auto& decode = video.total_decode_time_seconds)
                 *decode += busy;
             (void) playout.update(&stream, 0.010, now);
@@ -210,9 +217,9 @@ namespace {
         // (full 2.0 s RTP span) while decode time is 67..144 ms/frame and excess climbs 0 -> 1.306 -> 3.847 s.
         DecodeLoad vm;
         // Initial healthy interval establishes last_excess_seconds near 0.
-        EXPECT_FALSE(vm.sample(0.10, 0.01, 11, 1200, 22));
+        EXPECT_FALSE(vm.sample(0.10, 0.01, 11, 1200, 22, true, 22u));
 
-        // Window 1: received_fps~11, decoded_fps~7.3 (15 frames in 2s), decode_ms=67.3ms (busy=49%),
+        // Window 1: received_fps~11 (22 frames), decoded_fps~7.3 (15 frames), decode_ms=67.3ms (busy=49%),
         // excess=1.306s (growing from 0.01s), dropped_total=0, full 2.0s RTP span.
         auto observe_full_span = [&](uint64_t frames) {
             for (uint64_t i = 1; i <= frames; ++i) {
@@ -221,30 +228,64 @@ namespace {
             }
         };
         observe_full_span(15);
-        EXPECT_FALSE(vm.sample(0.98, 1.306, 11, 1200, 15, false));
+        EXPECT_FALSE(vm.sample(0.98, 1.306, 11, 1200, 15, false, 22u));
 
-        // Window 2: received_fps~10, decoded_fps~4.9 (10 frames in 2s), decode_ms=144.3ms (busy=70.3%),
+        // Window 2: received_fps~10 (20 frames), decoded_fps~4.9 (10 frames), decode_ms=144.3ms (busy=70.3%),
         // excess=3.847s, frames_dropped += 37, full 2.0s RTP span -> MUST trigger decode_overloaded().
         std::get<InboundVideo>(vm.stream.media).frames_dropped += 37;
         observe_full_span(10);
-        EXPECT_TRUE(vm.sample(1.406, 3.847, 10, 1000, 10, false));
+        EXPECT_TRUE(vm.sample(1.406, 3.847, 10, 1000, 10, false, 20u));
     }
 
-    TEST(ScreenPlayout, SuppressesFlatHighExcessBacklogAndIdleDecoderNetworkDrops) {
-        // High-excess flat backlog with 40 ms/frame decode, 50% busy, and 0 drops (NOT growing) must stay false.
-        DecodeLoad flat;
-        EXPECT_FALSE(flat.sample(0.10, 0.01, 25, 1000, 50));
-        // First jump from 0.01s -> 0.80s sets a single-window overload flag; subsequent flat 0.80s windows must clear it.
-        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25));
-        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25));
-        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25));
+    TEST(ScreenPlayout, DetectsIsolatedSaturatedDropsOnNormalAndZeroPacketPaths) {
+        // Flat excess=250ms (< 500ms severe threshold so growth branch cannot trigger),
+        // decode_ms=45.5ms/frame (22 frames, busy=50%), frames_dropped > 0, full 2.0s RTP span.
+        auto run_drop_only = [](uint64_t packets_delta) {
+            DecodeLoad drops;
+            EXPECT_FALSE(drops.sample(0.10, 0.01, 11, 1200, 22, true, 22u));
+            auto& video = std::get<InboundVideo>(drops.stream.media);
+            video.frames_dropped += 4;
+            EXPECT_FALSE(drops.sample(1.00, 0.25, 11, packets_delta, 22, true, 22u));
+            video.frames_dropped += 4;
+            EXPECT_TRUE(drops.sample(1.00, 0.25, 11, packets_delta, 22, true, 22u));
+        };
+        run_drop_only(1200); // Normal reception path
+        run_drop_only(0);    // Zero-packet backlog drain path
+    }
 
-        // Network stall with frames_dropped increasing while decoder is idle (10% busy) must stay false.
+    TEST(ScreenPlayout, SuppressesRecoveringDropsNetworkBurstKeepingPaceAndIdleDrops) {
+        // 1) Recovering stream with a stray drop/window: excess shrinking 600 -> 300 ms, 50% busy -> false.
+        DecodeLoad recovering;
+        EXPECT_FALSE(recovering.sample(0.10, 0.01, 12, 1000, 24, true, 24u));
+        auto& rec_video = std::get<InboundVideo>(recovering.stream.media);
+        rec_video.frames_dropped += 1;
+        EXPECT_FALSE(recovering.sample(1.00, 0.60, 12, 1000, 24, true, 24u));
+        rec_video.frames_dropped += 1;
+        EXPECT_FALSE(recovering.sample(1.00, 0.30, 12, 1000, 24, true, 24u));
+        rec_video.frames_dropped += 1;
+        EXPECT_FALSE(recovering.sample(1.00, 0.20, 12, 1000, 24, true, 24u));
+
+        // 2) Queued network burst at 10 FPS (50 ms/frame = 50% busy, received_delta == decoded_delta == 20,
+        // excess growing 1.0 -> 3.0 s) where decoder keeps pace with intake -> false.
+        DecodeLoad burst;
+        EXPECT_FALSE(burst.sample(0.10, 0.01, 10, 1000, 20, true, 20u));
+        EXPECT_FALSE(burst.sample(1.00, 1.00, 10, 1000, 20, true, 20u));
+        EXPECT_FALSE(burst.sample(1.00, 2.00, 10, 1000, 20, true, 20u));
+        EXPECT_FALSE(burst.sample(1.00, 3.00, 10, 1000, 20, true, 20u));
+
+        // 3) High-excess flat backlog with 40 ms/frame decode, 50% busy, and 0 drops (NOT growing) -> false.
+        DecodeLoad flat;
+        EXPECT_FALSE(flat.sample(0.10, 0.01, 25, 1000, 50, true, 50u));
+        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25, true, 30u));
+        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25, true, 30u));
+        EXPECT_FALSE(flat.sample(1.00, 0.80, 12, 1000, 25, true, 30u));
+
+        // 4) Network stall with frames_dropped increasing while decoder is idle (10% busy) -> false.
         DecodeLoad idle_drops;
-        EXPECT_FALSE(idle_drops.sample(0.10, 0.01, 30, 1000, 60));
+        EXPECT_FALSE(idle_drops.sample(0.10, 0.01, 30, 1000, 60, true, 60u));
         for (int i = 0; i < 3; ++i) {
             std::get<InboundVideo>(idle_drops.stream.media).frames_dropped += 20;
-            EXPECT_FALSE(idle_drops.sample(0.20, 2.0, 30, 1000, 20));
+            EXPECT_FALSE(idle_drops.sample(0.20, 2.0, 30, 1000, 20, true, 40u));
         }
     }
 
