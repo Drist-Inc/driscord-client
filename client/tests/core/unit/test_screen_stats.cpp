@@ -56,6 +56,70 @@ TEST(CallStatsTracker, MapsOnlyScreenSourcesAndExpiresObservedFrameSizes) {
     EXPECT_EQ(snapshot.screens.at("self"), ScreenStreamStats{});
 }
 
+TEST(CallStatsTracker, MeasuresOnlyIncomingMicrophonesWithContinuousCounters) {
+    using namespace driscord::media;
+    using namespace std::chrono_literals;
+    CallStatsTracker tracker([](const std::string& id) { return id; });
+    const auto now = ScreenStatsTracker::TimePoint{100s};
+    LiveKitPort::Stats stats;
+    auto& streams = stats.subscriber.inbound;
+    for (const auto* mid : {"first", "second", "screen", "camera"}) {
+        auto& stream = streams.emplace_back();
+        stream.mid = stream.id = mid;
+        stream.bytes_received_available = stream.packets_received_available = stream.packets_lost_available = true;
+        stream.jitter_available = true;
+        stream.media = InboundAudio{.concealed_samples_available = true};
+        stats.received[mid].info.set_source(livekit::MICROPHONE);
+    }
+    stats.received["screen"].info.set_source(livekit::SCREEN_SHARE_AUDIO);
+    stats.received["camera"].info.set_source(livekit::CAMERA);
+    streams[3].media = InboundVideo{};
+    const auto first = tracker.consume(stats, "self", now).voice;
+    EXPECT_EQ(first.remote_tracks, 2U);
+    EXPECT_FALSE(first.audio_kbps);
+    EXPECT_FALSE(first.concealed_ps);
+
+    streams[0].bytes_received = 8'000;
+    streams[1].bytes_received = 16'000;
+    streams[0].jitter_seconds = 0.004;
+    streams[1].jitter_seconds = 0.008;
+    streams[0].packets_received = 100;
+    streams[1].packets_received = 98;
+    streams[1].packets_lost = 2;
+    std::get<InboundAudio>(streams[1].media).concealed_samples = 960;
+    streams[2].bytes_received = streams[3].bytes_received = 1'000'000;
+    streams[2].jitter_seconds = 0.3;
+    std::get<InboundAudio>(streams[2].media).concealed_samples = 48'000;
+    const auto voice = tracker.consume(stats, "self", now + 2s).voice;
+    EXPECT_EQ(voice.audio_interval_ms, 2000.0);
+    EXPECT_EQ(voice.audio_kbps, 96.0);
+    EXPECT_EQ(voice.audio_jitter_ms, 6.0);
+    EXPECT_EQ(voice.concealed_ps, 480.0);
+    EXPECT_EQ(voice.audio_packets_ps, 99.0);
+    EXPECT_EQ(voice.audio_lost_ps, 1.0);
+
+    streams[1].id = "replacement";
+    streams[1].bytes_received = 500'000;
+    EXPECT_FALSE(tracker.consume(stats, "self", now + 4s).voice.audio_interval_ms);
+    streams[0].bytes_received_available = false;
+    streams[0].jitter_available = streams[1].jitter_available = false;
+    std::get<InboundAudio>(streams[1].media).concealed_samples_available = false;
+    const auto missing = tracker.consume(stats, "self", now + 6s).voice;
+    EXPECT_FALSE(missing.audio_kbps);
+    EXPECT_FALSE(missing.audio_jitter_ms);
+    EXPECT_FALSE(missing.concealed_ps);
+    EXPECT_EQ(missing.audio_lost_ps, 0.0);
+
+    streams[1].bytes_received = 0;
+    EXPECT_FALSE(tracker.consume(stats, "self", now + 8s).voice.audio_interval_ms);
+    stats.received.erase("first");
+    EXPECT_FALSE(tracker.consume(stats, "self", now + 10s).voice.audio_interval_ms);
+    EXPECT_EQ(tracker.consume(stats, "self", now + 12s).voice.audio_kbps, 0.0);
+    EXPECT_FALSE(tracker.consume(stats, "self", now + 20s).voice.audio_interval_ms);
+    tracker.reset_session();
+    EXPECT_FALSE(tracker.consume(stats, "self", now + 22s).voice.audio_interval_ms);
+}
+
 TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderFallback) {
     using namespace driscord::media;
     using namespace std::chrono_literals;
@@ -67,6 +131,8 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
     high.rid = "h";
     high.codec = "video/AV1";
     high.bytes_sent = 1000;
+    high.bytes_sent_available = true;
+    high.nack_count_available = true;
     high.packets_sent = 10;
     high.target_bitrate_bps = 4000000;
     high.media = OutboundVideo{.frames_encoded = 100,
@@ -76,7 +142,9 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
                                .frame_height = 1080,
                                .frames_per_second = 60,
                                .encoder_implementation = "NVENC AV1",
-                               .power_efficient_encoder = true};
+                               .power_efficient_encoder = true,
+                               .key_frames_encoded_available = true,
+                               .pli_count_available = true};
     auto low = high;
     low.rid = "q";
     low.target_bitrate_bps = 1000000;
@@ -87,6 +155,7 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
     low.media = low_video;
     OutboundRtpStream audio;
     audio.mid = "screen-audio";
+    audio.bytes_sent_available = true;
     audio.media = OutboundAudio{};
     OutboundRtpStream microphone = audio;
     microphone.mid = "microphone";
@@ -95,17 +164,22 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
     const ScreenStatsTracker::Bindings published{{"screen", "u:1"}, {"screen-audio", "u:1"}};
     tracker.consume_published(stats, "u:1", published, start);
     auto& sent_high = stats.outbound[0];
+    EXPECT_FALSE(tracker.poll("u:1", start).interval.video_kbps);
     sent_high.bytes_sent += 1000000;
+    sent_high.nack_count += 5;
     sent_high.packets_sent += 200;
     auto video = *sent_high.video();
     video.frames_encoded += 120;
+    video.key_frames_encoded += 2;
     video.frames_sent += 120;
     video.total_encode_time_seconds += 0.06;
     sent_high.media = video;
     auto& sent_low = stats.outbound[1];
     sent_low.bytes_sent += 250000;
+    sent_low.nack_count += 2;
     sent_low.packets_sent += 100;
     video = *sent_low.video();
+    video.pli_count += 3;
     video.frames_encoded += 60;
     video.frames_sent += 60;
     video.total_encode_time_seconds += 0.03;
@@ -116,6 +190,13 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
     auto measured = tracker.poll("u:1", start + 2s);
     EXPECT_TRUE(measured.outgoing);
     EXPECT_EQ(measured.measured_kbps, 5128);
+    EXPECT_EQ(measured.interval.seconds, 2.0);
+    EXPECT_EQ(measured.interval.video_kbps, 5000.0);
+    EXPECT_EQ(measured.interval.audio_kbps, 128.0);
+    EXPECT_EQ(measured.interval.nacks, 7U);
+    EXPECT_EQ(measured.interval.plis, 3U);
+    EXPECT_EQ(measured.interval.keyframes, 2U);
+    EXPECT_FALSE(measured.interval.freezes);
     EXPECT_EQ(measured.video.width, 1920U);
     EXPECT_EQ(measured.video.height, 1080U);
     EXPECT_EQ(measured.video.codec, "video/AV1");
@@ -126,12 +207,15 @@ TEST(ScreenStatsPublished, MeasuresAllSimulcastLayersAndReportsTheActualEncoderF
     EXPECT_DOUBLE_EQ(measured.video.target_kbps, 5000);
     EXPECT_NEAR(measured.video.encode_ms, 0.5, 1e-9);
     video = *sent_high.video();
+    sent_low.bytes_sent = 0;
     video.encoder_implementation = "libaom";
     video.power_efficient_encoder = false;
     sent_high.media = video;
     tracker.consume_published(stats, "u:1", published, start + 3s);
     measured = tracker.poll("u:1", start + 3s);
     EXPECT_FALSE(measured.video.encoder_hardware);
+    EXPECT_FALSE(measured.interval.video_kbps);
+    EXPECT_EQ(measured.interval.audio_kbps, 0.0);
     EXPECT_NE(measured.video.encoder.find("libaom"), std::string::npos);
     tracker.consume_published(stats, "u:1", {}, start + 4s);
     EXPECT_EQ(tracker.poll("u:1", start + 4s), ScreenStreamStats{});
@@ -246,6 +330,7 @@ TEST(ScreenStatsPublished, ReusedMidAndRidStartANewRtpCounterBaseline) {
     stream.mid = "screen";
     stream.rid = "f";
     stream.id = "old-ssrc";
+    stream.bytes_sent_available = true;
     stream.codec = "video/AV1";
     stream.bytes_sent = 1000;
     stream.packets_sent = 10;
@@ -269,6 +354,7 @@ TEST(ScreenStatsPublished, ReusedMidAndRidStartANewRtpCounterBaseline) {
     tracker.consume_published(stats, "u:1", published, start + 1s);
     auto measured = tracker.poll("u:1", start + 1s);
     EXPECT_EQ(measured.measured_kbps, 0);
+    EXPECT_FALSE(measured.interval.video_kbps);
     EXPECT_DOUBLE_EQ(measured.video.frames_encoded_per_second, 0);
     EXPECT_DOUBLE_EQ(measured.video.frames_sent_per_second, 0);
     EXPECT_DOUBLE_EQ(measured.video.packets_per_second, 0);
@@ -282,6 +368,9 @@ TEST(ScreenStatsPublished, ReusedMidAndRidStartANewRtpCounterBaseline) {
     tracker.consume_published(stats, "u:1", published, start + 2s);
     measured = tracker.poll("u:1", start + 2s);
     EXPECT_EQ(measured.measured_kbps, 8);
+    EXPECT_EQ(measured.interval.video_kbps, 8.0);
+    EXPECT_FALSE(measured.interval.audio_kbps);
+    EXPECT_FALSE(measured.interval.nacks);
     EXPECT_DOUBLE_EQ(measured.video.frames_encoded_per_second, 30);
     EXPECT_DOUBLE_EQ(measured.video.frames_sent_per_second, 30);
     EXPECT_DOUBLE_EQ(measured.video.packets_per_second, 10);
@@ -392,6 +481,111 @@ TEST(ScreenStats, RatesAreOverTheIntervalBetweenSamples) {
     EXPECT_DOUBLE_EQ(second.video.packets_per_second, 100.0);
     EXPECT_DOUBLE_EQ(second.audio.packets_per_second, 50.0);
     EXPECT_EQ(second.measured_kbps, 160);
+}
+
+TEST(ScreenStats, ScreenDiagnosticsSeparateIncomingMediaAndOmitMissingOrResetCounters) {
+    auto watched = watching("alice", {"video", "audio"});
+    auto video = video_stats("video", 100, 8'000);
+    auto audio = audio_stats("audio", 50, 1'000);
+    video.bytes_received_available = audio.bytes_received_available = true;
+    video.jitter_available = audio.jitter_available = true;
+    video.jitter_seconds = 0.022;
+    audio.jitter_seconds = 0.006;
+    video.nack_count_available = true;
+    auto& picture = std::get<InboundVideo>(video.media);
+    picture.key_frames_decoded_available = picture.pli_count_available = picture.freeze_stats_available = true;
+    auto& sound = std::get<InboundAudio>(audio.media);
+    sound.concealed_samples_available = true;
+    sample(watched, {video, audio}, kStart);
+    EXPECT_FALSE(watched.poll("alice", kStart).interval.video_kbps);
+
+    video.bytes_received += 125'000;
+    audio.bytes_received += 4'000;
+    video.nack_count += 3;
+    picture.pli_count += 1;
+    picture.key_frames_decoded += 2;
+    picture.freeze_count += 1;
+    picture.total_freezes_duration_seconds += 0.25;
+    sound.concealed_samples += 240;
+    sample(watched, {video, audio}, kStart + 500ms);
+    const auto report = watched.poll("alice", kStart + 500ms).interval;
+    EXPECT_EQ(report.seconds, 0.5);
+    EXPECT_EQ(report.video_kbps, 2000.0);
+    EXPECT_EQ(report.audio_kbps, 64.0);
+    EXPECT_EQ(report.video_jitter_ms, 22.0);
+    EXPECT_EQ(report.audio_jitter_ms, 6.0);
+    EXPECT_EQ(report.concealed_per_second, 480.0);
+    EXPECT_EQ(report.nacks, 3U);
+    EXPECT_EQ(report.plis, 1U);
+    EXPECT_EQ(report.keyframes, 2U);
+    EXPECT_EQ(report.freezes, 1U);
+    EXPECT_EQ(report.freeze_ms, 250.0);
+
+    video.bytes_received = 0;
+    video.jitter_available = false;
+    audio.bytes_received_available = false;
+    sound.concealed_samples_available = false;
+    picture.key_frames_decoded = 0;
+    picture.freeze_count = 0;
+    sample(watched, {video, audio}, kStart + 1s);
+    const auto reset = watched.poll("alice", kStart + 1s).interval;
+    EXPECT_FALSE(reset.video_kbps);
+    EXPECT_FALSE(reset.audio_kbps);
+    EXPECT_FALSE(reset.video_jitter_ms);
+    EXPECT_FALSE(reset.concealed_per_second);
+    EXPECT_FALSE(reset.keyframes);
+    EXPECT_FALSE(reset.freezes);
+    EXPECT_FALSE(reset.freeze_ms);
+    EXPECT_FALSE(reset.nacks);
+    EXPECT_FALSE(reset.plis);
+}
+
+TEST(ScreenStats, NewIncomingLayerDoesNotReportPartialVideoTotalsOrInvalidateAudio) {
+    auto watched = watching("alice", {"video", "audio"});
+    auto first = video_stats("video", 100, 8'000);
+    first.id = "first";
+    first.bytes_received_available = true;
+    first.nack_count_available = true;
+    auto& picture = std::get<InboundVideo>(first.media);
+    picture.key_frames_decoded_available = picture.pli_count_available = picture.freeze_stats_available = true;
+    auto audio = audio_stats("audio", 50, 1'000);
+    audio.bytes_received_available = true;
+    std::get<InboundAudio>(audio.media).concealed_samples_available = true;
+    sample(watched, {first, audio}, kStart);
+
+    auto second = first;
+    second.id = "second";
+    second.bytes_received += 50'000;
+    second.nack_count = 2;
+    audio.bytes_received += 8'000;
+    sample(watched, {first, second, audio}, kStart + 1s);
+    const auto pending = watched.poll("alice", kStart + 1s).interval;
+    EXPECT_EQ(pending.audio_kbps, 64.0);
+    EXPECT_FALSE(pending.video_kbps);
+    EXPECT_FALSE(pending.nacks);
+    EXPECT_FALSE(pending.plis);
+    EXPECT_FALSE(pending.keyframes);
+    EXPECT_FALSE(pending.freezes);
+
+    second.bytes_received += 125'000;
+    second.nack_count = 0;
+    std::get<InboundVideo>(second.media).pli_count_available = false;
+    sample(watched, {second, first, audio}, kStart + 2s);
+    const auto fresh = watched.poll("alice", kStart + 2s).interval;
+    EXPECT_EQ(fresh.video_kbps, 1000.0);
+    EXPECT_FALSE(fresh.nacks);
+    EXPECT_FALSE(fresh.plis);
+    EXPECT_EQ(fresh.freezes, 0U);
+
+    first.bytes_received = 0;
+    audio.bytes_received = 0;
+    sample(watched, {first, second, audio}, kStart + 3s);
+    const auto reset = watched.poll("alice", kStart + 3s).interval;
+    EXPECT_FALSE(reset.video_kbps);
+    EXPECT_FALSE(reset.keyframes);
+    EXPECT_FALSE(reset.freezes);
+    EXPECT_FALSE(reset.audio_kbps);
+    EXPECT_FALSE(reset.concealed_per_second);
 }
 
 TEST(ScreenStats, ReceivedAndDecodedFrameRatesUseTheirOwnCounters) {

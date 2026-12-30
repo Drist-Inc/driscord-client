@@ -166,3 +166,15 @@ components:
         connection_server_index:
           x-cpp-type: int
           default: 0
+        audio_interval_ms:
+          type: number
+        audio_kbps:
+          type: number
+        audio_jitter_ms:
+          type: number
+        audio_packets_ps:
+          type: number
+        audio_lost_ps:
+          type: number
+        concealed_ps:
+          type: number

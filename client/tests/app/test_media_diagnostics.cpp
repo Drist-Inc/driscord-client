@@ -92,6 +92,44 @@ private slots:
 
     void init() { session_storage::clear(); }
 
+    void sendsIncomingVoiceRatesWithoutTrackIdentifiers() {
+        DiagnosticsHarness h;
+        QVERIFY(h.ready());
+        QVERIFY(h.joinConnected(10));
+        TelemetrySinkApi api;
+        TelemetrySinkApi receiver;
+        auto uploader =
+            Uploader::start(api, receiver, "windows", "0.1.51", {}, [](const std::string&) {}, Uploader::Scope::Media);
+        MediaDiagnostics diagnostics;
+        const auto start = std::chrono::steady_clock::now();
+        diagnostics.sample(h.call(), *uploader, start);
+        uploader->pump();
+        receiver.recorded.clear();
+
+        h.calls.simulateStats(h.call()->id(),
+                              {.remote_tracks = 2,
+                               .audio_interval_ms = 2000.0,
+                               .audio_kbps = 96.0,
+                               .audio_jitter_ms = 6.0,
+                               .audio_packets_ps = 99.0,
+                               .audio_lost_ps = 1.0,
+                               .concealed_ps = 480.0});
+        QTRY_COMPARE(h.call()->statsSnapshot().remote_tracks, std::size_t{2});
+        diagnostics.sample(h.call(), *uploader, start + 15s);
+        uploader->pump();
+        QCOMPARE(receiver.recorded.size(), std::size_t{1});
+        const auto& sample = receiver.recorded.front();
+        QCOMPARE(sample.source, std::string("voice"));
+        QCOMPARE(sample.direction, std::string("in"));
+        QCOMPARE(sample.stream, std::int64_t{0});
+        QCOMPARE(sample.interval_ms, std::optional<std::int64_t>{2000});
+        QCOMPARE(sample.audio_kbps, std::optional<std::int64_t>{96});
+        QCOMPARE(sample.audio_jitter_ms, std::optional<std::int64_t>{6});
+        QCOMPARE(sample.audio_packets_ps, std::optional<std::int64_t>{99});
+        QCOMPARE(sample.audio_lost_ps, std::optional<std::int64_t>{1});
+        QCOMPARE(sample.concealed_ps, std::optional<std::int64_t>{480});
+    }
+
     void suppressesStaleScreenAndVoiceSamplesWhileReconnecting() {
         DiagnosticsHarness h;
         QVERIFY(h.ready());
@@ -119,6 +157,13 @@ private slots:
         };
         QVERIFY(hasEvent("join", "room"));
         QVERIFY(hasEvent("publish", "screen"));
+        for (const auto& item : receiver.recorded) {
+            if (item.event == "sample" && item.source == "screen") {
+                QVERIFY(!item.video_kbps);
+                QVERIFY(!item.audio_kbps);
+                QVERIFY(!item.keyframes);
+            }
+        }
         QVERIFY(hasEvent("sample", "voice"));
         QVERIFY(hasEvent("sample", "screen"));
         receiver.recorded.clear();
@@ -161,6 +206,14 @@ private slots:
 
         // Next 15s tick with fresh stats resumes outgoing screen samples cleanly.
         h.calls.screenStatsValue = outgoingScreenStats(60.0, 60.0);
+        h.calls.screenStatsValue.interval = {
+            .seconds = 0.5,
+            .video_kbps = 4372.4,
+            .audio_kbps = 127.6,
+            .nacks = 3,
+            .plis = 0,
+            .keyframes = 1,
+        };
         diagnostics.sample(h.call(), *uploader, t0 + 115s);
         uploader->pump();
 
@@ -169,6 +222,13 @@ private slots:
             if (item.event == "sample" && item.source == "screen") {
                 QCOMPARE(item.encoded_fps, std::optional<std::int64_t>{60});
                 QCOMPARE(item.sent_fps, std::optional<std::int64_t>{60});
+                QCOMPARE(item.interval_ms, std::optional<std::int64_t>{500});
+                QCOMPARE(item.video_kbps, std::optional<std::int64_t>{4372});
+                QCOMPARE(item.audio_kbps, std::optional<std::int64_t>{128});
+                QCOMPARE(item.nack, std::optional<std::int64_t>{3});
+                QCOMPARE(item.pli, std::optional<std::int64_t>{0});
+                QCOMPARE(item.keyframes, std::optional<std::int64_t>{1});
+                QVERIFY(!item.freezes);
             }
         }
     }
@@ -247,6 +307,16 @@ private slots:
         // Fresh decoded frames arrive -> state must become "active" (not stuck in "waiting")
         // without emitting a duplicate first_frame event.
         h.calls.screenStatsValue = incomingStats(60.0);
+        h.calls.screenStatsValue.interval = {
+            .seconds = 1.0,
+            .video_kbps = 2400.0,
+            .audio_kbps = 100.0,
+            .video_jitter_ms = 25.0,
+            .audio_jitter_ms = 9.0,
+            .concealed_per_second = 48.0,
+            .freezes = 2,
+            .freeze_ms = 174.5,
+        };
         diagnostics.sample(h.call(), *uploader, t0 + 55s);
         uploader->pump();
         bool sawActiveSample = false;
@@ -255,6 +325,13 @@ private slots:
             if (item.event == "sample" && item.source == "screen") {
                 QCOMPARE(item.state, std::optional<std::string>{"active"});
                 QCOMPARE(item.decoded_fps, std::optional<std::int64_t>{60});
+                QCOMPARE(item.video_kbps, std::optional<std::int64_t>{2400});
+                QCOMPARE(item.audio_kbps, std::optional<std::int64_t>{100});
+                QCOMPARE(item.video_jitter_ms, std::optional<std::int64_t>{25});
+                QCOMPARE(item.audio_jitter_ms, std::optional<std::int64_t>{9});
+                QCOMPARE(item.concealed_ps, std::optional<std::int64_t>{48});
+                QCOMPARE(item.freezes, std::optional<std::int64_t>{2});
+                QCOMPARE(item.freeze_ms, std::optional<std::int64_t>{175});
                 sawActiveSample = true;
             }
         }

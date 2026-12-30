@@ -728,6 +728,8 @@ Participants* Call::participants() const { return m_participants; }
 
 Tiles* Call::tiles() const { return m_tiles; }
 
+const driscord::call::CallStatsSnapshot& Call::statsSnapshot() const { return m_statsSnapshot; }
+
 QVariantMap Call::stats() const {
     if (m_stats.isEmpty())
         m_stats = statsOf(m_statsSnapshot);

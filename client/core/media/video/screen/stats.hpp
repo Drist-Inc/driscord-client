@@ -75,6 +75,8 @@ namespace driscord::media {
     private:
         const std::function<std::string(const std::string&)> peer_key_;
         ScreenStatsTracker screens_;
+        std::vector<InboundRtpStream> microphones_;
+        std::optional<ScreenStatsTracker::TimePoint> voice_sampled_at_;
     };
 
 } // namespace driscord::media

@@ -115,6 +115,7 @@ public:
     Participants* participants() const;
     Tiles* tiles() const;
     QVariantMap stats() const;
+    [[nodiscard]] const driscord::call::CallStatsSnapshot& statsSnapshot() const;
     QString focusKey() const;
     bool focusEnded() const;
     QString pictureInPictureKey() const;

@@ -36,6 +36,29 @@ namespace {
         EXPECT_EQ(snapshot.history, (std::vector<RttSample>{{1'000, 20}}));
     }
 
+    TEST(RttHistory, IncomingAudioRatesBelongOnlyToTheLatestInterval) {
+        RttHistory history;
+        auto sample = stats(24, 3, 2);
+        sample.audio_interval_ms = 2000.0;
+        sample.audio_kbps = 96.0;
+        sample.audio_jitter_ms = 6.0;
+        sample.audio_packets_ps = 99.0;
+        sample.audio_lost_ps = 1.0;
+        sample.concealed_ps = 480.0;
+        history.add(2000, sample);
+        const auto snapshot = history.snapshot();
+        EXPECT_EQ(snapshot.audio_interval_ms, 2000.0);
+        EXPECT_EQ(snapshot.audio_kbps, 96.0);
+        EXPECT_EQ(snapshot.audio_jitter_ms, 6.0);
+        EXPECT_EQ(snapshot.audio_packets_ps, 99.0);
+        EXPECT_EQ(snapshot.audio_lost_ps, 1.0);
+        EXPECT_EQ(snapshot.concealed_ps, 480.0);
+
+        history.add(4000, stats(25));
+        EXPECT_FALSE(history.snapshot().audio_kbps);
+        EXPECT_FALSE(history.snapshot().concealed_ps);
+    }
+
     TEST(RttHistory, TheScreenEncoderFollowsTheLastSampleAndResets) {
         RttHistory history;
         auto sample = stats(20);

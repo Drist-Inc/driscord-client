@@ -28,6 +28,7 @@ namespace {
         to.packets_received = from.packets_received.value_or(0);
         to.packets_lost = from.packets_lost.value_or(0);
         to.jitter_seconds = from.jitter.value_or(0.0);
+        to.jitter_available = from.jitter.has_value();
         to.packets_received_available = from.packets_received.has_value();
         to.packets_lost_available = from.packets_lost.has_value();
     }
@@ -50,6 +51,7 @@ namespace {
             .frames_decoded = from.frames_decoded.value_or(0),
             .frames_decoded_available = from.frames_decoded.has_value(),
             .key_frames_decoded = from.key_frames_decoded.value_or(0),
+            .key_frames_decoded_available = from.key_frames_decoded.has_value(),
             .frames_dropped = from.frames_dropped.value_or(0),
             .total_decode_time_seconds = from.total_decode_time,
             .frame_width = from.frame_width.value_or(0),
@@ -82,6 +84,7 @@ namespace {
         lift_rtp_stream(report, from, to);
         lift_received_rtp_stream(from, to);
         to.bytes_received = from.bytes_received.value_or(0);
+        to.bytes_received_available = from.bytes_received.has_value();
         to.retransmitted_packets_received = from.retransmitted_packets_received.value_or(0);
         to.nack_count = from.nack_count.value_or(0);
         to.nack_count_available = from.nack_count.has_value();

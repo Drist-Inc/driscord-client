@@ -154,6 +154,9 @@ namespace {
         auto& video = report.inbound("in-zero", "video", "1");
         video.packets_received = 0;
         video.packets_lost = 0;
+        video.bytes_received = 0;
+        video.jitter = 0.0;
+        video.key_frames_decoded = 0;
         video.frames_received = 0;
         video.frames_decoded = 0;
         video.nack_count = 0;
@@ -170,6 +173,9 @@ namespace {
         ASSERT_NE(missing, nullptr);
         ASSERT_NE(missing->video(), nullptr);
         EXPECT_FALSE(missing->packets_received_available);
+        EXPECT_FALSE(missing->bytes_received_available);
+        EXPECT_FALSE(missing->jitter_available);
+        EXPECT_FALSE(missing->video()->key_frames_decoded_available);
         EXPECT_FALSE(missing->packets_lost_available);
         EXPECT_FALSE(missing->video()->frames_received.has_value());
         EXPECT_EQ(missing->video()->frames_decoded, 0U);
@@ -186,6 +192,9 @@ namespace {
         ASSERT_NE(zero, nullptr);
         ASSERT_NE(zero->video(), nullptr);
         EXPECT_TRUE(zero->packets_received_available);
+        EXPECT_TRUE(zero->bytes_received_available);
+        EXPECT_TRUE(zero->jitter_available);
+        EXPECT_TRUE(zero->video()->key_frames_decoded_available);
         EXPECT_TRUE(zero->packets_lost_available);
         ASSERT_TRUE(zero->video()->frames_received.has_value());
         EXPECT_EQ(*zero->video()->frames_received, 0U);

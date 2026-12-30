@@ -31,6 +31,7 @@ namespace driscord::media {
         uint64_t packets_received = 0;
         int64_t packets_lost = 0;
         double jitter_seconds = 0.0;
+        bool jitter_available = false;
         bool packets_received_available = false;
         bool packets_lost_available = false;
     };
@@ -50,6 +51,7 @@ namespace driscord::media {
         uint32_t frames_decoded = 0;
         bool frames_decoded_available = false;
         uint32_t key_frames_decoded = 0;
+        bool key_frames_decoded_available = false;
         uint32_t frames_dropped = 0;
         std::optional<double> total_decode_time_seconds;
         uint32_t frame_width = 0;
@@ -71,6 +73,7 @@ namespace driscord::media {
 
     struct InboundRtpStream : ReceivedRtpStream {
         uint64_t bytes_received = 0;
+        bool bytes_received_available = false;
         uint64_t retransmitted_packets_received = 0;
         uint32_t nack_count = 0;
         bool nack_count_available = false;
@@ -244,6 +247,12 @@ namespace driscord::media {
         std::string connection_server_name;
         std::string connection_region;
         int connection_server_index = 0;
+        std::optional<double> audio_interval_ms;
+        std::optional<double> audio_kbps;
+        std::optional<double> audio_jitter_ms;
+        std::optional<double> audio_packets_ps;
+        std::optional<double> audio_lost_ps;
+        std::optional<double> concealed_ps;
     };
 
     template<typename Value>
@@ -318,6 +327,23 @@ namespace driscord::media {
             bool operator==(const Sample&) const = default;
         };
 
+        // Rates and event deltas refer to the same pair of WebRTC reports.
+        struct Interval {
+            double seconds = 0.0;
+            std::optional<double> video_kbps;
+            std::optional<double> audio_kbps;
+            std::optional<double> video_jitter_ms;
+            std::optional<double> audio_jitter_ms;
+            std::optional<double> concealed_per_second;
+            std::optional<uint64_t> nacks;
+            std::optional<uint64_t> plis;
+            std::optional<uint64_t> keyframes;
+            std::optional<uint64_t> freezes;
+            std::optional<double> freeze_ms;
+
+            bool operator==(const Interval&) const = default;
+        };
+
         static constexpr size_t kHistory = kScreenStatsHistory;
 
         bool outgoing = false;
@@ -325,6 +351,7 @@ namespace driscord::media {
         Video video;
         Audio audio;
         std::vector<Sample> history;
+        Interval interval;
 
         bool operator==(const ScreenStreamStats&) const = default;
     };

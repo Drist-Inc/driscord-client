@@ -6,7 +6,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <optional>
 
 namespace driscord::telemetry {
     class Uploader;
@@ -44,7 +43,6 @@ private:
     std::int64_t call_id_ = 0;
     std::int64_t next_stream_id_ = 0;
     std::uint64_t scan_generation_ = 0;
-    std::optional<std::int64_t> last_packets_lost_;
     bool active_ = false;
     bool reconnecting_ = false;
 };

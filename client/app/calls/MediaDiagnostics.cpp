@@ -23,12 +23,9 @@ namespace {
         return static_cast<std::int64_t>(std::llround(std::clamp(value, 0.0, static_cast<double>(maximum))));
     }
 
-    std::optional<std::int64_t> metric(const QVariantMap& stats, const QString& name, std::int64_t maximum = 60'000) {
-        bool valid = false;
-        const auto value = static_cast<std::int64_t>(stats.value(name).toLongLong(&valid));
-        if (!valid || value < 0)
-            return std::nullopt;
-        return std::min<std::int64_t>(value, maximum);
+    template<typename T>
+    std::optional<std::int64_t> metric(const std::optional<T>& value, driscord::api::IntegerLimits limits) {
+        return value ? metric(static_cast<double>(*value), limits.maximum) : std::nullopt;
     }
 
     std::optional<std::string> codec_name(std::string codec) {
@@ -84,7 +81,6 @@ void MediaDiagnostics::sample(Call* call,
         call_ = call;
         active_ = call != nullptr;
         reconnecting_ = false;
-        last_packets_lost_.reset();
         last_sample_ = {};
         if (call) {
             if (call_id_ == kMaxId)
@@ -107,35 +103,28 @@ void MediaDiagnostics::sample(Call* call,
     }
 
     const bool connected = guarded->connected();
-    bool due = false;
-    std::chrono::milliseconds elapsed{};
-    if (connected) {
-        due = last_sample_ == std::chrono::steady_clock::time_point{} || now - last_sample_ >= kSampleInterval;
-        elapsed = last_sample_ == std::chrono::steady_clock::time_point{}
-                      ? std::chrono::milliseconds{}
-                      : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_sample_);
-        if (due)
-            last_sample_ = now;
-    } else {
-        last_packets_lost_.reset();
+    if (!connected)
         last_sample_ = {};
-    }
-
-    if (due && connected) {
-        const auto voice = guarded->stats();
+    const bool first = last_sample_ == std::chrono::steady_clock::time_point{};
+    const bool due = connected && (first || now - last_sample_ >= kSampleInterval);
+    if (due) {
+        last_sample_ = now;
+        const auto& voice = guarded->statsSnapshot();
         Sample sample{.call = call_id_, .stream = 0, .event = "sample", .source = "voice", .direction = "in"};
-        sample.interval_ms = metric(static_cast<double>(elapsed.count()), 86'400'000);
-        sample.rtt_ms = metric(voice, QStringLiteral("lastRttMs"));
-        const auto remote = metric(voice, QStringLiteral("remoteVoiceTracks"), 1000);
-        if (remote)
-            sample.audio_present = *remote > 0;
-        const auto packets_lost =
-            metric(voice, QStringLiteral("packetsLost"), std::numeric_limits<std::int64_t>::max());
-        if (packets_lost && last_packets_lost_ && elapsed.count() > 0 && *packets_lost >= *last_packets_lost_)
-            sample.audio_lost_ps = metric(1000.0 * static_cast<double>(*packets_lost - *last_packets_lost_) /
-                                              static_cast<double>(elapsed.count()),
-                                          kMaxMetric);
-        last_packets_lost_ = packets_lost;
+        sample.rtt_ms = metric(voice.last_rtt_ms, handlers::limits::kTelemetryMediaSampleRttMs);
+        sample.audio_present = voice.remote_tracks > 0;
+        if (first) {
+            sample.interval_ms = 0;
+        } else {
+            sample.interval_ms = metric(voice.audio_interval_ms, handlers::limits::kTelemetryMediaSampleIntervalMs);
+            sample.audio_kbps = metric(voice.audio_kbps, handlers::limits::kTelemetryMediaSampleAudioKbps);
+            sample.audio_jitter_ms =
+                metric(voice.audio_jitter_ms, handlers::limits::kTelemetryMediaSampleAudioJitterMs);
+            sample.audio_packets_ps =
+                metric(voice.audio_packets_ps, handlers::limits::kTelemetryMediaSampleAudioPacketsPs);
+            sample.audio_lost_ps = metric(voice.audio_lost_ps, handlers::limits::kTelemetryMediaSampleAudioLostPs);
+            sample.concealed_ps = metric(voice.concealed_ps, handlers::limits::kTelemetryMediaSampleConcealedPs);
+        }
         uploader.record_media(std::move(sample));
     }
 
@@ -174,7 +163,7 @@ void MediaDiagnostics::sample(Call* call,
             record(uploader, paused ? "paused" : "resumed", "screen", self ? "out" : "in", state.id);
         state.paused = paused;
 
-        if (!due || paused || !connected)
+        if (!due || paused)
             continue;
         if (!guarded)
             return;
@@ -205,7 +194,21 @@ void MediaDiagnostics::sample(Call* call,
                       .event = "sample",
                       .source = "screen",
                       .direction = self ? "out" : "in"};
-        sample.interval_ms = metric(static_cast<double>(elapsed.count()), 86'400'000);
+        // The WebRTC sampling interval is independent of the upload cadence.
+        const auto& interval = stats.interval;
+        if (interval.seconds > 0)
+            sample.interval_ms =
+                metric(interval.seconds * 1000.0, handlers::limits::kTelemetryMediaSampleIntervalMs.maximum);
+        sample.video_kbps = metric(interval.video_kbps, handlers::limits::kTelemetryMediaSampleVideoKbps);
+        sample.audio_kbps = metric(interval.audio_kbps, handlers::limits::kTelemetryMediaSampleAudioKbps);
+        sample.video_jitter_ms = metric(interval.video_jitter_ms, handlers::limits::kTelemetryMediaSampleVideoJitterMs);
+        sample.audio_jitter_ms = metric(interval.audio_jitter_ms, handlers::limits::kTelemetryMediaSampleAudioJitterMs);
+        sample.concealed_ps = metric(interval.concealed_per_second, handlers::limits::kTelemetryMediaSampleConcealedPs);
+        sample.nack = metric(interval.nacks, handlers::limits::kTelemetryMediaSampleNack);
+        sample.pli = metric(interval.plis, handlers::limits::kTelemetryMediaSamplePli);
+        sample.keyframes = metric(interval.keyframes, handlers::limits::kTelemetryMediaSampleKeyframes);
+        sample.freezes = metric(interval.freezes, handlers::limits::kTelemetryMediaSampleFreezes);
+        sample.freeze_ms = metric(interval.freeze_ms, handlers::limits::kTelemetryMediaSampleFreezeMs);
         sample.codec = codec_name(stats.video.codec);
         sample.state = state.waiting ? "waiting" : "active";
         if (!self) {

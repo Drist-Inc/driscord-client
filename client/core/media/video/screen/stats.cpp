@@ -20,7 +20,24 @@ namespace {
         double target_delay_seconds = 0.0;
     };
 
+    // Do not report a partial total when a simulcast layer has no usable baseline.
+    template<typename T>
+    void accumulate(std::optional<T>& total, const std::optional<T>& value, bool first) {
+        if (first || !value)
+            total = value;
+        else if (total)
+            *total += *value;
+    }
+
     struct Gained {
+        bool measured = false;
+        bool complete = true;
+        bool bytes_available = false;
+        bool concealed_available = false;
+        bool keyframes_available = false;
+        std::optional<double> jitter_ms;
+        std::optional<uint64_t> freezes;
+        std::optional<double> freeze_ms;
         uint64_t packets_received = 0;
         uint64_t bytes_received = 0;
         uint64_t packets_lost = 0;
@@ -39,6 +56,15 @@ namespace {
         JitterBuffer buffer;
 
         Gained& operator+=(const Gained& other) {
+            bytes_available = (!measured || bytes_available) && other.bytes_available;
+            concealed_available = (!measured || concealed_available) && other.concealed_available;
+            keyframes_available = (!measured || keyframes_available) && other.keyframes_available;
+            jitter_ms = std::max(jitter_ms, other.jitter_ms);
+            accumulate(nacks, other.nacks, !measured);
+            accumulate(plis, other.plis, !measured);
+            accumulate(freezes, other.freezes, !measured);
+            accumulate(freeze_ms, other.freeze_ms, !measured);
+            measured = true;
             packets_received += other.packets_received;
             bytes_received += other.bytes_received;
             packets_lost += other.packets_lost;
@@ -53,10 +79,6 @@ namespace {
             }
             timed_frames_decoded += other.timed_frames_decoded;
             decode_time_seconds += other.decode_time_seconds;
-            if (other.nacks)
-                nacks = nacks.value_or(0) + *other.nacks;
-            if (other.plis)
-                plis = plis.value_or(0) + *other.plis;
             frames_dropped += other.frames_dropped;
             key_frames_decoded += other.key_frames_decoded;
             concealed_samples += other.concealed_samples;
@@ -78,6 +100,10 @@ namespace {
         Gained gained;
         gained.packets_received = gain(current, previous, &InboundRtpStream::packets_received);
         gained.bytes_received = gain(current, previous, &InboundRtpStream::bytes_received);
+        gained.bytes_available = current.bytes_received_available && previous.bytes_received_available &&
+                                 current.bytes_received >= previous.bytes_received;
+        if (current.jitter_available && std::isfinite(current.jitter_seconds) && current.jitter_seconds >= 0)
+            gained.jitter_ms = current.jitter_seconds * 1000.0;
         gained.packets_lost = static_cast<uint64_t>(gain(current, previous, &InboundRtpStream::packets_lost));
         if (current.nack_count_available && previous.nack_count_available && current.nack_count >= previous.nack_count)
             gained.nacks = current.nack_count - previous.nack_count;
@@ -114,6 +140,15 @@ namespace {
                     }
                     gained.frames_dropped = gain(video, *before, &InboundVideo::frames_dropped);
                     gained.key_frames_decoded = gain(video, *before, &InboundVideo::key_frames_decoded);
+                    gained.keyframes_available = video.key_frames_decoded_available &&
+                                                 before->key_frames_decoded_available &&
+                                                 video.key_frames_decoded >= before->key_frames_decoded;
+                    const bool have_freezes = video.freeze_stats_available && before->freeze_stats_available;
+                    gained.freezes = monotonic_counter_delta(video.freeze_count, before->freeze_count, have_freezes);
+                    if (const auto seconds = monotonic_counter_delta(video.total_freezes_duration_seconds,
+                                                                     before->total_freezes_duration_seconds,
+                                                                     gained.freezes.has_value()))
+                        gained.freeze_ms = *seconds * 1000.0;
                     if (video.pli_count_available && before->pli_count_available &&
                         video.pli_count >= before->pli_count)
                         gained.plis = video.pli_count - before->pli_count;
@@ -122,6 +157,9 @@ namespace {
             [&](const InboundAudio& audio) {
                 if (const auto* before = previous.audio()) {
                     gained.concealed_samples = gain(audio, *before, &InboundAudio::concealed_samples);
+                    gained.concealed_available = audio.concealed_samples_available &&
+                                                 before->concealed_samples_available &&
+                                                 audio.concealed_samples >= before->concealed_samples;
                 }
             });
         return gained;
@@ -158,6 +196,59 @@ namespace {
             result.decode_ms = gained.decode_time_seconds * 1000.0 / gained.timed_frames_decoded;
     }
 
+    void voice_interval(VoiceCallStats& voice,
+                        const std::vector<InboundRtpStream>& current,
+                        const std::vector<InboundRtpStream>& previous,
+                        double seconds) {
+        if (current.empty() || current.size() != previous.size())
+            return;
+
+        std::optional<uint64_t> bytes, packets, concealed;
+        std::optional<int64_t> lost;
+        double jitter = 0.0;
+        size_t jitter_count = 0;
+        for (size_t i = 0; i < current.size(); ++i) {
+            const auto& stream = current[i];
+            const auto& before = previous[i];
+            // RTP reports are sorted by MID. Never subtract totals across a change of speakers.
+            if (stream.mid != before.mid || stream.id != before.id ||
+                (stream.bytes_received_available && before.bytes_received_available &&
+                 stream.bytes_received < before.bytes_received))
+                return;
+            accumulate(bytes,
+                       monotonic_counter_delta(stream.bytes_received,
+                                               before.bytes_received,
+                                               stream.bytes_received_available && before.bytes_received_available),
+                       i == 0);
+            accumulate(packets,
+                       monotonic_counter_delta(stream.packets_received,
+                                               before.packets_received,
+                                               stream.packets_received_available && before.packets_received_available),
+                       i == 0);
+            accumulate(lost,
+                       monotonic_counter_delta(stream.packets_lost,
+                                               before.packets_lost,
+                                               stream.packets_lost_available && before.packets_lost_available),
+                       i == 0);
+            accumulate(concealed, incoming_audio_stats_interval(stream, &before).concealed_samples, i == 0);
+            if (stream.jitter_available && std::isfinite(stream.jitter_seconds) && stream.jitter_seconds >= 0) {
+                jitter += stream.jitter_seconds;
+                ++jitter_count;
+            }
+        }
+        voice.audio_interval_ms = seconds * 1000.0;
+        if (bytes)
+            voice.audio_kbps = per_second(*bytes, seconds) * 0.008;
+        if (packets)
+            voice.audio_packets_ps = per_second(*packets, seconds);
+        if (lost)
+            voice.audio_lost_ps = static_cast<double>(*lost) / seconds;
+        if (concealed)
+            voice.concealed_ps = per_second(*concealed, seconds);
+        if (jitter_count)
+            voice.audio_jitter_ms = jitter * 1000.0 / static_cast<double>(jitter_count);
+    }
+
     bool stale(const std::optional<TimePoint>& sampled_at, TimePoint now) {
         return sampled_at && now - *sampled_at > ScreenStatsTracker::kStaleAfter;
     }
@@ -169,17 +260,29 @@ namespace driscord::media {
     CallStatsTracker::CallStatsTracker(std::function<std::string(const std::string&)> peer_key)
         : peer_key_(std::move(peer_key)) {}
 
-    void CallStatsTracker::reset_session() { screens_.reset_session(); }
+    void CallStatsTracker::reset_session() {
+        screens_.reset_session();
+        microphones_.clear();
+        voice_sampled_at_.reset();
+    }
 
     CallStatsTracker::Snapshot
     CallStatsTracker::consume(LiveKitPort::Stats stats, const std::string& self, ScreenStatsTracker::TimePoint now) {
-        auto voice_stats = stats.subscriber;
-        std::erase_if(voice_stats.inbound, [&](const auto& stream) {
+        std::optional<SessionStats> voice_stats{stats.subscriber};
+        auto& microphones = voice_stats->inbound;
+        std::erase_if(microphones, [&](const auto& stream) {
             const auto track = stats.received.find(stream.mid);
-            return track == stats.received.end() || track->second.info.source() != livekit::MICROPHONE;
+            return !stream.audio() || track == stats.received.end() ||
+                   track->second.info.source() != livekit::MICROPHONE;
         });
         Snapshot result;
         result.voice = summarize_voice_stats(true, voice_stats);
+        if (!voice_sampled_at_ || now > *voice_sampled_at_) {
+            if (voice_sampled_at_ && !stale(voice_sampled_at_, now))
+                voice_interval(result.voice, microphones, microphones_, utils::seconds(now - *voice_sampled_at_));
+            microphones_ = std::move(microphones);
+            voice_sampled_at_ = now;
+        }
         result.voice.voice_server_region = std::move(stats.voice_server_region);
         result.voice.connection_server_name = std::move(stats.connection_server_name);
         result.voice.connection_region = std::move(stats.connection_region);
@@ -278,6 +381,8 @@ namespace driscord::media {
             return;
         const double seconds = cache.sampled_at ? utils::seconds(now - *cache.sampled_at) : 0.0;
         ScreenStreamStats measured{.outgoing = true};
+        auto& report = measured.interval;
+        bool have_video = false, have_audio = false;
         std::vector<OutboundRtpStream> streams;
         uint64_t bytes = 0, encoded = 0;
         double encode_time = 0.0;
@@ -292,6 +397,19 @@ namespace driscord::media {
                 return previous.mid == stream.mid && previous.rid == stream.rid && previous.id == stream.id;
             });
             const bool interval_available = seconds > 0 && before != cache.outbound.end();
+            const auto delta = outgoing_stats_interval(stream, interval_available ? &*before : nullptr, seconds);
+            if (delta.measured)
+                report.seconds = seconds;
+            if (stream.is_video()) {
+                accumulate(report.video_kbps, delta.actual_kbps, !have_video);
+                accumulate(report.nacks, delta.nacks, !have_video);
+                accumulate(report.plis, delta.plis, !have_video);
+                accumulate(report.keyframes, delta.key_frames_encoded, !have_video);
+                have_video = true;
+            } else {
+                accumulate(report.audio_kbps, delta.actual_kbps, !have_audio);
+                have_audio = true;
+            }
             const auto packets = interval_available ? gain(stream, *before, &OutboundRtpStream::packets_sent) : 0;
             if (interval_available)
                 bytes += gain(stream, *before, &OutboundRtpStream::bytes_sent);
@@ -387,13 +505,14 @@ namespace driscord::media {
             const auto previous = std::ranges::find_if(cache.streams, [&](const auto& before) {
                 return before.mid == inbound.mid && before.id == inbound.id;
             });
-            if (previous == cache.streams.end()) {
+            auto& kind = inbound.is_video() ? video : audio;
+            if (previous == cache.streams.end() || previous->is_video() != inbound.is_video()) {
+                kind.complete = false;
                 continue;
             }
-            auto& kind = utils::Match(
-                inbound.media,
-                [&video](const InboundVideo&) -> Gained& { return video; },
-                [&audio](const InboundAudio&) -> Gained& { return audio; });
+            if (inbound.bytes_received_available && previous->bytes_received_available &&
+                inbound.bytes_received < previous->bytes_received)
+                kind.complete = false;
             kind += interval(inbound, *previous);
         }
 
@@ -441,6 +560,27 @@ namespace driscord::media {
                 },
             .history = std::move(cache.stats.history),
         };
+        auto& report = measured.interval;
+        if (video.complete && video.measured) {
+            report.seconds = seconds;
+            if (video.bytes_available)
+                report.video_kbps = per_second(video.bytes_received, seconds) * 0.008;
+            report.video_jitter_ms = video.jitter_ms;
+            report.nacks = video.nacks;
+            report.plis = video.plis;
+            if (video.keyframes_available)
+                report.keyframes = video.key_frames_decoded;
+            report.freezes = video.freezes;
+            report.freeze_ms = video.freeze_ms;
+        }
+        if (audio.complete && audio.measured) {
+            report.seconds = seconds;
+            if (audio.bytes_available)
+                report.audio_kbps = per_second(audio.bytes_received, seconds) * 0.008;
+            report.audio_jitter_ms = audio.jitter_ms;
+            if (audio.concealed_available)
+                report.concealed_per_second = measured.audio.concealed_samples_per_second;
+        }
         video_interval(measured.video, video, seconds);
         measured.history.push_back({.video = measured.video.delays, .audio = measured.audio.delays});
         if (measured.history.size() > ScreenStreamStats::kHistory) {

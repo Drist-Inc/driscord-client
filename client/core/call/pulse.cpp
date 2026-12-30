@@ -27,6 +27,12 @@ namespace driscord::call {
             .connection_server_name = latest_.connection_server_name,
             .connection_region = latest_.connection_region,
             .connection_server_index = latest_.connection_server_index,
+            .audio_interval_ms = latest_.audio_interval_ms,
+            .audio_kbps = latest_.audio_kbps,
+            .audio_jitter_ms = latest_.audio_jitter_ms,
+            .audio_packets_ps = latest_.audio_packets_ps,
+            .audio_lost_ps = latest_.audio_lost_ps,
+            .concealed_ps = latest_.concealed_ps,
         };
         int64_t sum = 0;
         int64_t measured = 0;
