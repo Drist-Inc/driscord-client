@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QTest>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -231,6 +232,70 @@ private slots:
                 QVERIFY(!item.freezes);
             }
         }
+    }
+
+    void incomingScreenWaitsForVideoWhenOnlyAudioHasStats() {
+        DiagnosticsHarness h;
+        QVERIFY(h.ready());
+        QVERIFY(h.joinConnected());
+        h.calls.simulatePeer(h.call()->id(),
+                             "u:99",
+                             "bob",
+                             99,
+                             handlers::VoiceMode::Active,
+                             driscord::call::Stream::Watched);
+        QTRY_COMPARE(h.call()->participants()->rowCount(), 1);
+
+        auto& stats = h.calls.screenStatsValue;
+        stats.history = {{.video = {}, .audio = {.actual_ms = 50.0}}};
+        stats.audio.packets_per_second = 50;
+        TelemetrySinkApi api;
+        TelemetrySinkApi receiver;
+        auto uploader =
+            Uploader::start(api, receiver, "windows", "0.1.51", {}, [](const std::string&) {}, Uploader::Scope::Media);
+        MediaDiagnostics diagnostics;
+        const auto start = std::chrono::steady_clock::now();
+        const auto screenSample = [](const auto& item) { return item.source == "screen" && item.event == "sample"; };
+        const auto eventCount = [&](const char* event) {
+            return std::ranges::count_if(receiver.recorded, [&](const auto& item) { return item.event == event; });
+        };
+
+        diagnostics.sample(h.call(), *uploader, start);
+        diagnostics.sample(h.call(), *uploader, start + 15s);
+        uploader->pump();
+        QCOMPARE(eventCount("waiting"), 1);
+        QCOMPARE(eventCount("first_frame"), 0);
+        QCOMPARE(std::ranges::count_if(receiver.recorded, screenSample), 2);
+        for (const auto& item : receiver.recorded) {
+            if (!screenSample(item))
+                continue;
+            QCOMPARE(item.state, std::optional<std::string>{"waiting"});
+            QCOMPARE(item.audio_packets_ps, std::optional<std::int64_t>{50});
+            QVERIFY(!item.received_fps);
+            QVERIFY(!item.decoded_fps);
+        }
+        receiver.recorded.clear();
+
+        stats.video.decoded_width = 1920;
+        stats.video.decoded_height = 1080;
+        diagnostics.sample(h.call(), *uploader, start + 30s);
+        uploader->pump();
+        QCOMPARE(eventCount("waiting"), 0);
+        QCOMPARE(eventCount("first_frame"), 1);
+        const auto sample = std::ranges::find_if(receiver.recorded, screenSample);
+        QVERIFY(sample != receiver.recorded.end());
+        QCOMPARE(sample->state, std::optional<std::string>{"active"});
+        QVERIFY(!sample->decoded_fps);
+        receiver.recorded.clear();
+
+        stats.video.frames_decoded_per_second = 30.0;
+        diagnostics.sample(h.call(), *uploader, start + 45s);
+        uploader->pump();
+        QCOMPARE(eventCount("first_frame"), 0);
+        const auto next = std::ranges::find_if(receiver.recorded, screenSample);
+        QVERIFY(next != receiver.recorded.end());
+        QCOMPARE(next->state, std::optional<std::string>{"active"});
+        QCOMPARE(next->decoded_fps, std::optional<std::int64_t>{30});
     }
 
     void incomingScreenClearsWaitingAfterReconnectOnceDecodedFramesResume() {

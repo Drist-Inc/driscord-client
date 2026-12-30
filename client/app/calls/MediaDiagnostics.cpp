@@ -168,25 +168,27 @@ void MediaDiagnostics::sample(Call* call,
         if (!guarded)
             return;
         const auto stats = guarded->screenStats(key);
-        if (!self && (!streaming || stats.history.empty()) && !state.waiting) {
-            record(uploader, "waiting", "screen", "in", state.id);
-            state.waiting = true;
-        }
-        if (!guarded || !streaming || stats.outgoing != self || (!self && stats.history.empty()))
-            continue;
-        if (self && stats.video.encoder.empty() && stats.measured_kbps <= 0 && stats.video.source_fps <= 0.0)
+        if (!guarded || stats.outgoing != self)
             continue;
 
-        if (!self && stats.video.frames_decoded_per_second && *stats.video.frames_decoded_per_second > 0.0) {
-            if (!state.first_frame) {
-                record(uploader, "first_frame", "screen", "in", state.id);
-                state.first_frame = true;
+        if (!self) {
+            // Audio alone can populate history. A decoded frame can also precede the first FPS interval.
+            const auto& fps = stats.video.frames_decoded_per_second;
+            const bool decoded = (fps && *fps > 0.0) || (stats.video.decoded_width && stats.video.decoded_height);
+            if (streaming && decoded) {
+                if (!state.first_frame) {
+                    record(uploader, "first_frame", "screen", "in", state.id);
+                    state.first_frame = true;
+                }
+                state.waiting = false;
+            } else if (!state.waiting && (!state.first_frame || !streaming || stats.history.empty())) {
+                record(uploader, "waiting", "screen", "in", state.id);
+                state.waiting = true;
             }
-            state.waiting = false;
-        } else if (!self && stats.video.frames_decoded_per_second && *stats.video.frames_decoded_per_second == 0.0 &&
-                   !state.first_frame && !state.waiting) {
-            record(uploader, "waiting", "screen", "in", state.id);
-            state.waiting = true;
+            if (!streaming || stats.history.empty())
+                continue;
+        } else if (stats.video.encoder.empty() && stats.measured_kbps <= 0 && stats.video.source_fps <= 0.0) {
+            continue;
         }
 
         Sample sample{.call = call_id_,
