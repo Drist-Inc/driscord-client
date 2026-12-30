@@ -45,7 +45,7 @@ components:
                 platform: {type: string, maxLength: 16}
                 events:
                     type: array
-                    description: Version 1 requires API events. Version 2 uses an empty array and a separate media batch.
+                    description: Version 1 carries API events or a single client.crash marker for the previous run. Version 2 uses an empty array and a separate media batch.
                     maxItems: 32
                     items:
                         $ref: '#/components/schemas/TelemetryEvent'
@@ -115,6 +115,7 @@ components:
                 video_present: {type: boolean}
         TelemetryEvent:
             type: object
+            description: For client.crash, operation_id is a known fatal signal or Windows exception with outcome crash, or unclean_exit with the same outcome. Use status 0, attempts 1 and empty span_id and request_id. Duration is previous uptime in milliseconds, zero when unknown.
             required: [seq, utc_ms, kind, operation_id, trace_id, span_id, request_id, attempts, duration_ms, status, outcome]
             properties:
                 seq: {type: integer, minimum: 1}
