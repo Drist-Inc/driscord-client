@@ -449,6 +449,9 @@ namespace {
         ScreenPlayout playout;
         ScreenPlayout::Clock::time_point now{};
         uint32_t timestamp = 0;
+        int received = 3480;
+        int lost = 22;
+        int nacks = 22;
 
         ScreenRepair() {
             stream.jitter_seconds = 0.002;
@@ -457,17 +460,23 @@ namespace {
             playout.observe(timestamp, now);
         }
 
-        auto sample(std::chrono::milliseconds slowest = 14ms, std::optional<double> rtt = 0.008, int fps = 120) {
+        auto sample(std::chrono::milliseconds slowest = 14ms,
+                    std::optional<double> rtt = 0.008,
+                    int fps = 120,
+                    std::chrono::milliseconds another = 0ms) {
             for (int i = 1; i <= 2 * fps; ++i) {
                 timestamp += kVideoRtpClockHz / fps;
-                playout.observe(timestamp,
-                                now + std::chrono::microseconds(1'000'000 * i / fps),
-                                i == 30 ? slowest : std::min(slowest, 4ms));
+                auto assembly = std::min(slowest, 4ms);
+                if (i == 30)
+                    assembly = slowest;
+                if (i == 90 && another > 0ms)
+                    assembly = another;
+                playout.observe(timestamp, now + std::chrono::microseconds(1'000'000 * i / fps), assembly);
             }
             now += 2s;
-            stream.packets_received += 3480;
-            stream.packets_lost += 22;
-            stream.nack_count += 22;
+            stream.packets_received += received;
+            stream.packets_lost += lost;
+            stream.nack_count += nacks;
             return playout.update(&stream, rtt, now);
         }
     };
@@ -481,6 +490,69 @@ namespace {
         EXPECT_EQ(fast.sample(), 60ms);
         EXPECT_EQ(fast.sample(), 56ms);
         EXPECT_EQ(fast.sample(), 54ms);
+    }
+
+    TEST(ScreenPlayout, RepeatedSlowRepairsWithShortRttProtectTheNextFrames) {
+        ScreenRepair repair;
+        std::get<InboundVideo>(repair.stream.media).frames_per_second = 60;
+        // The ICE RTT is 7 ms, but the second retransmission can take a full NACK retry interval.
+        EXPECT_EQ(repair.sample(110ms, 0.007, 60), 60ms);
+        for (int i = 0; i < 6; ++i) {
+            const auto before = repair.playout.delay();
+            const auto delay = repair.sample(205ms, 0.007, 60, 100ms);
+            EXPECT_GE(delay, before);
+            EXPECT_LE(delay - before, 17ms);
+        }
+        EXPECT_EQ(repair.playout.delay(), 115ms);
+        EXPECT_EQ(repair.sample(100ms, 0.007, 60, 205ms), 115ms);
+        EXPECT_EQ(repair.sample(14ms, 0.007, 60), 115ms);
+        for (int i = 0; i < 20; ++i) (void) repair.sample(14ms, 0.007, 60);
+        EXPECT_EQ(repair.playout.delay(), 54ms);
+    }
+
+    TEST(ScreenPlayout, SlowRepairsDoNotStackWithTheInitialIncreaseAndCleanDeliveryRecovers) {
+        for (const int fps : {60, 240}) {
+            ScreenRepair repair;
+            std::get<InboundVideo>(repair.stream.media).frames_per_second = fps;
+            repair.received = 2128;
+            repair.lost = repair.nacks = 0;
+            const auto stable = fps == 60 ? 17ms : 15ms;
+            EXPECT_EQ(repair.sample(4ms, 0.007, fps), stable);
+            repair.lost = 6;
+            repair.nacks = 15;
+            EXPECT_EQ(repair.sample(205ms, 0.007, fps, 105ms), 35ms);
+            for (int i = 0; i < 24; ++i) {
+                const auto before = repair.playout.delay();
+                const auto after = repair.sample(205ms, 0.007, fps, 105ms);
+                EXPECT_GE(after, before);
+                EXPECT_LE(after - before, 1000ms / fps);
+            }
+            EXPECT_GE(repair.playout.delay(), 117ms);
+            EXPECT_LE(repair.playout.delay(), 120ms);
+            repair.lost = repair.nacks = 0;
+            const auto high = repair.playout.delay();
+            EXPECT_EQ(repair.sample(4ms, 0.007, fps), high);
+            for (int i = 0; i < (fps == 60 ? 11 : 53); ++i) {
+                const auto before = repair.playout.delay();
+                const auto after = repair.sample(4ms, 0.007, fps);
+                EXPECT_LE(after, before);
+                EXPECT_LE(before - after, fps == 60 ? 10ms : 2ms);
+            }
+            EXPECT_EQ(repair.playout.delay(), stable);
+        }
+    }
+
+    TEST(ScreenPlayout, RepairReserveIsBoundedAndNeedsRetransmissions) {
+        ScreenRepair repair;
+        for (int i = 0; i < 20; ++i) (void) repair.sample(250ms, 0.007, 144, 250ms);
+        EXPECT_EQ(repair.playout.delay(), 120ms);
+        repair.stream.id = "new";
+        EXPECT_EQ(repair.sample(14ms, 0.007, 144), 0ms);
+        EXPECT_EQ(repair.sample(14ms, 0.007, 144), 54ms);
+
+        ScreenRepair missing;
+        missing.stream.nack_count_available = false;
+        for (int i = 0; i < 5; ++i) EXPECT_EQ(missing.sample(200ms, 0.007, 60, 100ms), 60ms);
     }
 
     TEST(ScreenPlayout, FastRepairRespectsShortRtpIntervalsEvenWhenTheReportedFpsIsLower) {

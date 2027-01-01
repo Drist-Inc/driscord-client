@@ -282,6 +282,7 @@ namespace driscord::media {
             double packets_lost_per_second = 0.0;
             std::optional<double> frames_decoded_per_second;
             std::optional<double> frames_received_per_second;
+            std::optional<double> buffer_output_fps;
             std::optional<double> nacks_per_second;
             std::optional<double> plis_per_second;
             double frames_dropped_per_second = 0.0;

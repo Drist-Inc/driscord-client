@@ -31,6 +31,7 @@ namespace driscord::media {
                 unsigned late = 0;
                 unsigned measured = 0;
                 std::chrono::microseconds max_assembly{};
+                std::chrono::microseconds second_longest_assembly{};
                 uint64_t rtp_span_ticks = 0;
                 unsigned rtp_intervals = 0;
             };

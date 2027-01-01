@@ -26,6 +26,7 @@ class StreamStats : public QObject {
     Q_PROPERTY(double videoPacketsLostPerSecond READ videoPacketsLostPerSecond NOTIFY changed)
     Q_PROPERTY(double videoFramesDecodedPerSecond READ videoFramesDecodedPerSecond NOTIFY changed)
     Q_PROPERTY(double videoFramesReceivedPerSecond READ videoFramesReceivedPerSecond NOTIFY changed)
+    Q_PROPERTY(double videoBufferOutputFps READ videoBufferOutputFps NOTIFY changed)
     Q_PROPERTY(double decodeMs READ decodeMs NOTIFY changed)
     Q_PROPERTY(double videoFramesDroppedPerSecond READ videoFramesDroppedPerSecond NOTIFY changed)
     Q_PROPERTY(double videoKeyFramesPerSecond READ videoKeyFramesPerSecond NOTIFY changed)
@@ -71,6 +72,7 @@ public:
     double videoPacketsLostPerSecond() const;
     double videoFramesDecodedPerSecond() const;
     double videoFramesReceivedPerSecond() const;
+    double videoBufferOutputFps() const;
     double decodeMs() const;
     double videoFramesDroppedPerSecond() const;
     double videoKeyFramesPerSecond() const;

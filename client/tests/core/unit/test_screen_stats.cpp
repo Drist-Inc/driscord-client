@@ -588,6 +588,88 @@ TEST(ScreenStats, NewIncomingLayerDoesNotReportPartialVideoTotalsOrInvalidateAud
     EXPECT_FALSE(reset.concealed_per_second);
 }
 
+TEST(ScreenStats, BufferOutputDistinguishesDrainingIdleMissingAndResetCounters) {
+    using driscord::media::screen_receive_video_stats;
+    auto before = video_stats("video", 500, 48'000);
+    before.id = "stream";
+    before.codec = "video/AV1";
+    before.packets_received_available = true;
+    before.jitter_buffer_emitted_count_available = true;
+    before.jitter_buffer_emitted_count = 1ULL << 33;
+    auto current = before;
+    EXPECT_FALSE(screen_receive_video_stats(current, nullptr, 1.0).buffer_output_fps);
+    EXPECT_EQ(screen_receive_video_stats(current, &before, 1.0).buffer_output_fps, 0.0);
+
+    current.jitter_buffer_emitted_count += 5;
+    const auto draining = screen_receive_video_stats(current, &before, 0.25);
+    EXPECT_EQ(draining.buffer_output_fps, 20.0);
+    EXPECT_FALSE(draining.frames_received_per_second);
+    EXPECT_EQ(draining.frames_decoded_per_second, 0.0);
+    EXPECT_FALSE(screen_receive_video_stats(current, &before, 0.0).buffer_output_fps);
+    EXPECT_FALSE(
+        screen_receive_video_stats(current, &before, std::numeric_limits<double>::quiet_NaN()).buffer_output_fps);
+
+    const auto unavailable = [&](const InboundRtpStream& changed) {
+        return !screen_receive_video_stats(changed, &before, 1.0).buffer_output_fps;
+    };
+    auto changed = current;
+    changed.jitter_buffer_emitted_count = 1;
+    EXPECT_TRUE(unavailable(changed));
+    changed = current;
+    changed.bytes_received = 0;
+    EXPECT_TRUE(unavailable(changed));
+    changed = current;
+    changed.packets_received = 0;
+    EXPECT_TRUE(unavailable(changed));
+    changed = current;
+    changed.id = "replacement";
+    EXPECT_TRUE(unavailable(changed));
+    changed = current;
+    changed.codec = "video/H264";
+    EXPECT_TRUE(unavailable(changed));
+    changed = current;
+    changed.jitter_buffer_emitted_count_available = false;
+    EXPECT_TRUE(unavailable(changed));
+    before.jitter_buffer_emitted_count_available = false;
+    EXPECT_TRUE(unavailable(current));
+}
+
+TEST(ScreenStats, BufferOutputRequiresEveryVideoLayerAndExcludesAudio) {
+    auto watched = watching("alice", {"video", "audio"});
+    auto first = video_stats("video", 100, 8'000);
+    first.id = "first";
+    first.jitter_buffer_emitted_count_available = true;
+    auto second = first;
+    second.id = "second";
+    auto audio = audio_stats("audio", 50, 1'000);
+    audio.jitter_buffer_emitted_count_available = true;
+    sample(watched, {first, audio}, kStart);
+
+    first.jitter_buffer_emitted_count += 20;
+    sample(watched, {first, second, audio}, kStart + 1s);
+    EXPECT_FALSE(watched.poll("alice", kStart + 1s).video.buffer_output_fps);
+
+    audio.jitter_buffer_emitted_count += 48'000;
+    first.jitter_buffer_emitted_count += 20;
+    second.jitter_buffer_emitted_count += 40;
+    sample(watched, {second, audio, first}, kStart + 2s);
+    EXPECT_EQ(watched.poll("alice", kStart + 2s).video.buffer_output_fps, 60.0);
+
+    second.jitter_buffer_emitted_count = 0;
+    first.jitter_buffer_emitted_count += 10;
+    sample(watched, {first, second}, kStart + 3s);
+    EXPECT_FALSE(watched.poll("alice", kStart + 3s).video.buffer_output_fps);
+    first.jitter_buffer_emitted_count += 20;
+    sample(watched, {first}, kStart + 4s);
+    EXPECT_FALSE(watched.poll("alice", kStart + 4s).video.buffer_output_fps);
+    first.jitter_buffer_emitted_count += 30;
+    sample(watched, {first}, kStart + 5s);
+    EXPECT_EQ(watched.poll("alice", kStart + 5s).video.buffer_output_fps, 30.0);
+    const auto stale = kStart + 6s + ScreenStatsTracker::kStaleAfter;
+    sample(watched, {first}, stale);
+    EXPECT_FALSE(watched.poll("alice", stale).video.buffer_output_fps);
+}
+
 TEST(ScreenStats, ReceivedAndDecodedFrameRatesUseTheirOwnCounters) {
     auto watched = watching("alice", {"video-0"});
     auto stream = video_stats("video-0", 100, 10'000);
@@ -743,6 +825,7 @@ TEST(ScreenStats, SharedReceiveStatsMatchesTheTrackerInterval) {
     auto previous = video_stats("video-0", 100, 10'000);
     previous.id = "in-video";
     previous.codec = "video/AV1";
+    previous.jitter_buffer_emitted_count_available = true;
     previous.nack_count = 4;
     previous.nack_count_available = true;
     auto& before = std::get<InboundVideo>(previous.media);
@@ -776,6 +859,7 @@ TEST(ScreenStats, SharedReceiveStatsMatchesTheTrackerInterval) {
     sample(watched, {current}, kStart + 2s);
     const auto stats = driscord::media::screen_receive_video_stats(current, &previous, 2.0);
     EXPECT_EQ(watched.poll("alice", kStart + 2s).video, stats);
+    EXPECT_EQ(stats.buffer_output_fps, 100.0);
     ASSERT_TRUE(stats.frames_received_per_second.has_value());
     EXPECT_DOUBLE_EQ(*stats.frames_received_per_second, 60.0);
     ASSERT_TRUE(stats.frames_decoded_per_second.has_value());

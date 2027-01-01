@@ -43,6 +43,7 @@ namespace driscord::media {
     inline constexpr auto kScreenPlayoutModerateMax = std::chrono::milliseconds(50);
     inline constexpr auto kScreenPlayoutUnstableMin = std::chrono::milliseconds(60);
     inline constexpr auto kScreenPlayoutUnstableMax = std::chrono::milliseconds(80);
+    inline constexpr auto kScreenSlowRepairMax = std::chrono::milliseconds(120);
     inline constexpr auto kScreenFastRepairMin = std::chrono::milliseconds(54);
     inline constexpr auto kScreenFastRepairMaxRtt = std::chrono::milliseconds(15);
     inline constexpr double kScreenFastRepairMaxLossFraction = 0.01;

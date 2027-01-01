@@ -23,15 +23,21 @@ namespace driscord::media::detail {
             return Milliseconds(std::lround(std::clamp(ms, double(low.count()), double(high.count()))));
         }
 
-        Milliseconds recovery_step(uint32_t shortest_ticks, double reported_fps, bool fast_repair) {
+        double shortest_frame_ms(uint32_t shortest_ticks, double reported_fps) {
             // Gaps stretch the average. Keep room between adjacent render deadlines even at the fastest observed rate.
             double fps = std::isfinite(reported_fps) && reported_fps > 0 ? reported_fps : 0.0;
             if (shortest_ticks)
                 fps = std::max(fps, double(kVideoRtpClockHz) / shortest_ticks);
             if (fps == 0.0)
                 fps = kMaxScreenFps;
+            return 1000.0 / fps;
+        }
+
+        Milliseconds recovery_step(uint32_t shortest_ticks, double reported_fps, bool fast_repair) {
             const auto limit = fast_repair ? kScreenFastRepairStep : kScreenPlayoutRecoveryStep;
-            return target(std::floor(1000.0 * kScreenPlayoutMaxStepFraction / fps), 1ms, limit);
+            return target(std::floor(shortest_frame_ms(shortest_ticks, reported_fps) * kScreenPlayoutMaxStepFraction),
+                          1ms,
+                          limit);
         }
     } // namespace
 
@@ -58,7 +64,12 @@ namespace driscord::media::detail {
         ++cadence_.intervals;
         if (assembly > 0ms) {
             ++cadence_.measured;
-            cadence_.max_assembly = std::max(cadence_.max_assembly, assembly);
+            if (assembly >= cadence_.max_assembly) {
+                cadence_.second_longest_assembly = cadence_.max_assembly;
+                cadence_.max_assembly = assembly;
+            } else {
+                cadence_.second_longest_assembly = std::max(cadence_.second_longest_assembly, assembly);
+            }
         }
         if (now - *previous > source + std::max(source / 2, std::chrono::duration<double>(kScreenCadenceTolerance)))
             ++cadence_.late;
@@ -338,6 +349,17 @@ namespace driscord::media::detail {
             desired = target(rtt + frame, kScreenPlayoutUnstableMin, kScreenPlayoutUnstableMax);
         } else if (impaired) {
             desired = target(rtt / 2 + frame, kScreenPlayoutModerateMin, kScreenPlayoutModerateMax);
+        }
+
+        // A lost packet can cost a whole retry interval even on a short path. Ignore a single outlier
+        // and grow the extra reserve by at most one frame per report to avoid a visible pause.
+        if (impaired && nack_count >= 2 && cadence.measured >= kScreenFastRepairMinIntervals &&
+            cadence.second_longest_assembly >= kScreenPlayoutModerateMin) {
+            const auto repair = std::chrono::ceil<Milliseconds>(cadence.second_longest_assembly);
+            const auto reserve = std::min(repair + kScreenPlayoutStableMin, kScreenSlowRepairMax);
+            const auto interval = shortest_frame_ms(cadence.shortest_ticks, video->frames_per_second);
+            const auto growth = target(std::floor(interval), kScreenPlayoutDeadband + 1ms, kScreenPlayoutStableMin);
+            desired = std::max(desired, std::min(reserve, delay_ + growth));
         }
 
         // The deadband filters small increases. Applying it on recovery could skip the final bounded step.

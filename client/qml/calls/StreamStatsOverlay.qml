@@ -218,8 +218,10 @@ Rectangle {
             StatLine {
                 objectName: "receivedVideoFrames"
                 visible: !root.outgoing
-                label: qsTr("V receive / decode FPS")
-                value: root.stats.rates(root.stats.videoFramesReceivedPerSecond, root.stats.videoFramesDecodedPerSecond)
+                readonly property bool hasBufferOutput: root.stats.videoBufferOutputFps >= 0
+                label: hasBufferOutput ? qsTr("V buffer out / decode FPS") : qsTr("V receive / decode FPS")
+                value: root.stats.rates(hasBufferOutput ? root.stats.videoBufferOutputFps : root.stats.videoFramesReceivedPerSecond,
+                                        root.stats.videoFramesDecodedPerSecond)
             }
             StatLine {
                 objectName: "videoFrames"

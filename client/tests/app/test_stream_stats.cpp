@@ -67,6 +67,33 @@ class TestStreamStats : public QObject {
     Q_OBJECT
 
 private slots:
+    void reportsBufferOutputSeparatelyFromReceivedAndDecodedFrames() {
+        FakeCall call;
+        call.value = measured();
+        call.value.video.frames_received_per_second = 40.0;
+        call.value.video.buffer_output_fps = 60.0;
+        call.value.video.frames_decoded_per_second = 58.0;
+        StreamStats stats;
+        stats.setCall(&call);
+        stats.setKey(QStringLiteral("u:received"));
+        stats.setActive(true);
+        auto* clipboard = QGuiApplication::clipboard();
+        QVERIFY(clipboard);
+        const auto restore = qScopeGuard([clipboard, previous = clipboard->text()] { clipboard->setText(previous); });
+        QCOMPARE(stats.videoFramesReceivedPerSecond(), 40.0);
+        QCOMPARE(stats.videoBufferOutputFps(), 60.0);
+        stats.copyToClipboard();
+        QVERIFY(clipboard->text().contains(QStringLiteral("V buffer out / decode FPS: 60 / 58")));
+        call.value.video.buffer_output_fps = 0.0;
+        QTRY_COMPARE(stats.videoBufferOutputFps(), 0.0);
+        stats.copyToClipboard();
+        QVERIFY(clipboard->text().contains(QStringLiteral("V buffer out / decode FPS: 0.0 / 58")));
+        call.value.video.buffer_output_fps.reset();
+        QTRY_COMPARE(stats.videoBufferOutputFps(), -1.0);
+        stats.copyToClipboard();
+        QVERIFY(clipboard->text().contains(QStringLiteral("V receive / decode FPS: 40 / 58")));
+    }
+
     void copiesTheReceivedFullResolutionAndTheScaledHardwareDecode() {
         FakeCall call;
         call.value = measured();

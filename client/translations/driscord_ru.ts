@@ -11662,9 +11662,14 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Декодированный размер</translation>
     </message>
     <message>
-        <location filename="../qml/calls/StreamStatsOverlay.qml" line="198"/>
+        <location filename="../qml/calls/StreamStatsOverlay.qml" line="222"/>
+        <source>V buffer out / decode FPS</source>
+        <translation>Из буфера / декодировано, кадр/с</translation>
+    </message>
+    <message>
+        <location filename="../qml/calls/StreamStatsOverlay.qml" line="222"/>
         <source>V receive / decode FPS</source>
-        <translation>Приём / декодирование видео, кадр/с</translation>
+        <translation>Приём / декодировано, кадр/с</translation>
     </message>
     <message>
         <location filename="../qml/calls/StreamStatsOverlay.qml" line="204"/>

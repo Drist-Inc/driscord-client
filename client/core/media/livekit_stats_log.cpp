@@ -191,6 +191,7 @@ namespace driscord::media::detail {
                            << " interval_s=" << seconds << " decoded_fps_snapshot=" << video->frames_per_second
                            << " window=" << window
                            << " received_fps=" << optional_value(measured.frames_received_per_second)
+                           << " buffer_output_fps=" << optional_value(measured.buffer_output_fps)
                            << " decoded_fps=" << optional_value(measured.frames_decoded_per_second)
                            << " decode_ms=" << optional_value(measured.decode_ms)
                            << " received_packets_delta=" << optional_value(packets)

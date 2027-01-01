@@ -108,8 +108,11 @@ QString StreamStats::textReport(bool outgoing) const {
             rates(audioConcealedSamplesPerSecond(), audioPacketsLostPerSecond()));
         row(overlayText("Received size"), videoResolution());
         row(overlayText("Decoded size"), decodedResolution());
-        row(overlayText("V receive / decode FPS"),
-            rates(videoFramesReceivedPerSecond(), videoFramesDecodedPerSecond()));
+        if (videoBufferOutputFps() >= 0)
+            row(overlayText("V buffer out / decode FPS"), rates(videoBufferOutputFps(), videoFramesDecodedPerSecond()));
+        else
+            row(overlayText("V receive / decode FPS"),
+                rates(videoFramesReceivedPerSecond(), videoFramesDecodedPerSecond()));
         row(overlayText("V keyframes - s⁻¹"),
             videoFramesDecodedPerSecond() >= 0 ? fixed(videoKeyFramesPerSecond(), 1) : QStringLiteral("--"));
         row(overlayText("Local decoder"), present(videoDecoder()));
@@ -196,6 +199,8 @@ double StreamStats::videoFramesDecodedPerSecond() const {
 double StreamStats::videoFramesReceivedPerSecond() const {
     return m_stats.video.frames_received_per_second.value_or(-1.0);
 }
+
+double StreamStats::videoBufferOutputFps() const { return m_stats.video.buffer_output_fps.value_or(-1.0); }
 
 double StreamStats::decodeMs() const { return m_stats.video.decode_ms.value_or(-1.0); }
 

@@ -46,6 +46,7 @@ namespace {
         bool has_video = false;
         bool decoded_interval_available = false;
         bool received_interval_available = false;
+        bool buffer_output_available = false;
         uint64_t timed_frames_decoded = 0;
         double decode_time_seconds = 0.0;
         std::optional<uint64_t> nacks;
@@ -75,6 +76,7 @@ namespace {
                     (!has_video || decoded_interval_available) && other.decoded_interval_available;
                 received_interval_available =
                     (!has_video || received_interval_available) && other.received_interval_available;
+                buffer_output_available = (!has_video || buffer_output_available) && other.buffer_output_available;
                 has_video = true;
             }
             timed_frames_decoded += other.timed_frames_decoded;
@@ -107,10 +109,11 @@ namespace {
         gained.packets_lost = static_cast<uint64_t>(gain(current, previous, &InboundRtpStream::packets_lost));
         if (current.nack_count_available && previous.nack_count_available && current.nack_count >= previous.nack_count)
             gained.nacks = current.nack_count - previous.nack_count;
-        const auto emitted = gain(current, previous, &InboundRtpStream::jitter_buffer_emitted_count);
-        if (emitted > 0) {
+        const auto emitted =
+            monotonic_counter_delta(current.jitter_buffer_emitted_count, previous.jitter_buffer_emitted_count);
+        if (emitted && *emitted > 0) {
             gained.buffer = JitterBuffer{
-                .emitted_count = emitted,
+                .emitted_count = *emitted,
                 .delay_seconds = gain(current, previous, &InboundRtpStream::jitter_buffer_delay_seconds),
                 .target_delay_seconds = gain(current, previous, &InboundRtpStream::jitter_buffer_target_delay_seconds),
             };
@@ -130,6 +133,12 @@ namespace {
                                                          current.bytes_received >= previous.bytes_received;
                     if (gained.received_interval_available)
                         gained.frames_received = *video.frames_received - *before->frames_received;
+                    gained.buffer_output_available =
+                        emitted && current.jitter_buffer_emitted_count_available &&
+                        previous.jitter_buffer_emitted_count_available && current.codec == previous.codec &&
+                        current.bytes_received >= previous.bytes_received &&
+                        (!current.packets_received_available || !previous.packets_received_available ||
+                         current.packets_received >= previous.packets_received);
                     if (gained.decoded_interval_available && video.total_decode_time_seconds &&
                         before->total_decode_time_seconds && std::isfinite(*video.total_decode_time_seconds) &&
                         std::isfinite(*before->total_decode_time_seconds) && *before->total_decode_time_seconds >= 0 &&
@@ -185,6 +194,8 @@ namespace {
             result.frames_decoded_per_second = per_second(gained.frames_decoded, seconds);
         if (gained.received_interval_available)
             result.frames_received_per_second = per_second(gained.frames_received, seconds);
+        if (gained.complete && gained.buffer_output_available)
+            result.buffer_output_fps = per_second(gained.buffer.emitted_count, seconds);
         if (gained.nacks)
             result.nacks_per_second = per_second(*gained.nacks, seconds);
         if (gained.plis)
@@ -538,6 +549,9 @@ namespace driscord::media {
         ScreenStreamStats::Video metadata;
         if (picture)
             metadata = screen_receive_video_stats(*picture, nullptr, 0);
+        if (video.buffer_output_available && std::ranges::count_if(streams, &InboundRtpStream::is_video) !=
+                                                 std::ranges::count_if(cache.streams, &InboundRtpStream::is_video))
+            video.buffer_output_available = false;
         const auto previous_at = std::exchange(cache.sampled_at, now);
         cache.streams = std::move(streams);
         if (!previous_at) {
