@@ -4340,6 +4340,32 @@ test("registration asks for an invite only on invite_required and retries with t
     assert.equal(invite.value, "");
 });
 
+function checkVoiceOverlayStreams(app, lang) {
+    const edit = app.document.querySelector(".voice-overlay-edit");
+    edit.click();
+    const snapshot = app.window.driscordMedia.snapshot();
+    const publish = detail => app.window.dispatchEvent(new CustomEvent("driscord-media-state", {detail}));
+    const update = (self, peer) => publish({...snapshot, screenSharing:self, participants:[
+        {...snapshot.participants[0], screenSharing:self},
+        {identity:"8", name:"Peer", local:false, speaking:false, camera:false, screenSharing:peer, voice:"deafened"},
+    ]});
+    // No subscribed video tracks. The same two rows must follow publication changes.
+    update(false, true);
+    const [local, remote] = app.document.querySelectorAll(".overlay-person");
+    const icons = row => [...row.querySelectorAll("svg")].filter(icon => icon.style.display !== "none")
+        .map(icon => icon.querySelector("use").getAttribute("href"));
+    assert.deepEqual(icons(local), ["#i-mic-off"]);
+    assert.deepEqual(icons(remote), ["#i-screen", "#i-mic-off", "#i-headphones-off"]);
+    assert.equal(remote.querySelector('svg[role="img"]').getAttribute("aria-label"),
+        lang === "en" ? "Streaming" : "Ведёт трансляцию");
+    update(true, false);
+    assert.deepEqual(icons(local), ["#i-screen", "#i-mic-off"]);
+    assert.deepEqual(icons(remote), ["#i-mic-off", "#i-headphones-off"]);
+    publish(snapshot);
+    assert.deepEqual(icons(local), ["#i-mic-off"]);
+    edit.click();
+}
+
 test("WEB-06: negative DOM parity guard proves desktop-only controls never mount across login, workspace, voice, and settings", async t => {
     const forbiddenSettingKeys = new Set([
         "user.advanced.channel",
@@ -4603,6 +4629,7 @@ test("WEB-06: negative DOM parity guard proves desktop-only controls never mount
                 for (const other of allPanels) {
                     if (other !== panel) assert.equal(other.hidden, true, `${lang}: inactive panel ${other.dataset.page} must stay hidden`);
                 }
+                if (page === "general") checkVoiceOverlayStreams(app, lang);
                 if (page === "advanced") {
                     const controls = panel.querySelectorAll(".diagnostic-controls");
                     assert.equal(controls.length, 2);

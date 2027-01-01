@@ -72,6 +72,12 @@ UiTestCase {
         compare(child(bob, "overlayParticipantName").textFormat, Text.PlainText);
         verify(child(bob, "overlayNameplate").width < overlay.width);
         compare(child(carol, "overlayMutedIcon").visible, true);
+        compare(child(bob, "overlayStreamingIcon").visible, false);
+        started.setRow({ key: "p1", camera: true });
+        compare(child(bob, "overlayStreamingIcon").visible, false);
+        started.setRow({ key: "p1", streaming: true, watching: false });
+        tryCompare(child(bob, "overlayStreamingIcon"), "visible", true);
+        compare(child(carol, "overlayStreamingIcon").visible, false);
 
         overlaySettings.onlySpeaking = true;
         tryCompare(overlay, "participantCount", 0);
@@ -91,6 +97,9 @@ UiTestCase {
         started.setRow({ key: "p1", voice: App.VoiceMode.Deafened });
         compare(child(bob, "overlayMutedIcon").visible, true);
         compare(child(bob, "overlayDeafenedIcon").visible, true);
+        compare(child(bob, "overlayStreamingIcon").visible, true);
+        started.setRow({ key: "p1", streaming: false });
+        tryCompare(child(bob, "overlayStreamingIcon"), "visible", false);
         started.removeRow("p1");
         tryCompare(overlay, "participantCount", 0);
         tryCompare(overlay, "visible", false);
@@ -143,6 +152,7 @@ UiTestCase {
         overlaySettings.onlySpeaking = true;
         const started = connectedCall([{ key: "p1", label: "Bob" }]);
         const overlay = load("VoiceOverlay", { call: started, shown: true });
+        started.setRow({ key: "me", streaming: true });
         tryCompare(overlay, "participantCount", 0);
         tryCompare(overlay, "visible", false);
 
@@ -155,6 +165,7 @@ UiTestCase {
                 tryVerify(() => {
                     const row = overlayRowFor(overlay.contentItem, key);
                     return row !== null && row.index >= 0 && row.speaking
+                        && child(row, "overlayStreamingIcon").visible === (key === "me")
                         && row.visible && row.height >= overlay.rowHeight;
                 });
             }

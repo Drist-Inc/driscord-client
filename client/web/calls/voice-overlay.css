@@ -38,6 +38,7 @@
 .overlay-person .overlay-plate { flex:0 1 auto; min-width:0; }
 .overlay-plate > span, .overlay-editor > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .overlay-plate svg { flex:none; width:var(--hud-icon); height:var(--hud-icon); color:var(--red); }
+.overlay-plate .overlay-streaming { color:var(--green); }
 .overlay-hud > .overlay-plate {
     display:block; line-height:var(--hud-face); margin-inline:var(--hud-inset); align-self:flex-start;
     overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:calc(100% - 2 * var(--hud-inset));

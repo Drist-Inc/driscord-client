@@ -413,6 +413,7 @@ OverlayWindow {
                 required property string avatarUrl
                 required property int voice
                 required property bool speaking
+                required property bool streaming
                 required property int index
 
                 objectName: "overlayParticipant"
@@ -459,6 +460,16 @@ OverlayWindow {
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                            }
+                            IconBox {
+                                objectName: "overlayStreamingIcon"
+                                visible: participant.streaming
+                                source: "qrc:/icons/monitor.svg"
+                                color: Theme.green
+                                size: root.iconSize
+                                Accessible.role: Accessible.Graphic
+                                Accessible.name: qsTr("Streaming")
                             }
                             IconBox {
                                 objectName: "overlayMutedIcon"

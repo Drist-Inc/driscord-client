@@ -12602,7 +12602,12 @@ Rooms and voice targets are saved locally. Voice is not connected.</source>
         <translation>Подключение</translation>
     </message>
     <message>
-        <location filename="../qml/calls/VoiceOverlay.qml" line="498"/>
+        <location filename="../qml/calls/VoiceOverlay.qml" line="472"/>
+        <source>Streaming</source>
+        <translation>Ведёт трансляцию</translation>
+    </message>
+    <message>
+        <location filename="../qml/calls/VoiceOverlay.qml" line="510"/>
         <source>+%1 more</source>
         <translation>+%1 ещё</translation>
     </message>

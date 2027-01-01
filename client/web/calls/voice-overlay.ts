@@ -76,7 +76,7 @@ export function createVoiceOverlay(participants:()=>OverlayPerson[]) {
         }
         if (preview) people.push({
             identity:"", name:profile?.name || (document.documentElement.lang === "en" ? "Voice overlay" : "Оверлей голоса"),
-            avatar:profile?.avatar, speaking:true,
+            avatar:profile?.avatar, speaking:true, screenSharing:false,
         });
         attach(popup);
         const right = corner.endsWith("Right");

@@ -1,8 +1,10 @@
-import {avatarTint, setAvatar, setAvatarMotion, setOverlaySettings} from "../settings.js";
+import {avatarTint, setAvatar, setAvatarMotion, setOverlaySettings, svg} from "../settings.js";
 import {iconButton} from "./popout.js";
 import type {OverlayHudMetrics, OverlayRect} from "./overlay-geometry.js";
 
-export type OverlayPerson = {identity:string; name:string; avatar?:string; speaking:boolean; voice?:string};
+export type OverlayPerson = {
+    identity:string; name:string; avatar?:string; speaking:boolean; voice?:string; screenSharing:boolean;
+};
 
 function item(className:string) {
     const node = document.createElement("div");
@@ -10,22 +12,18 @@ function item(className:string) {
     return node;
 }
 
-function statusIcon(name:string) {
-    const image = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    const use = document.createElementNS(image.namespaceURI!, "use");
-    use.setAttribute("href", "#i-" + name);
-    image.append(use);
-    return image;
-}
-
 function participantRow() {
     const row = item("overlay-person");
     const face = item("overlay-face");
     const plate = item("overlay-plate");
     const label = document.createElement("span");
-    const muted = statusIcon("mic-off");
-    const deafened = statusIcon("headphones-off");
-    plate.append(label, muted, deafened);
+    const streaming = svg("screen");
+    streaming.classList.add("overlay-streaming");
+    streaming.setAttribute("role", "img");
+    streaming.setAttribute("aria-label", "Ведёт трансляцию");
+    const muted = svg("mic-off");
+    const deafened = svg("headphones-off");
+    plate.append(label, streaming, muted, deafened);
     row.append(face, plate);
     let name:string | undefined;
     let url:string | undefined;
@@ -39,6 +37,7 @@ function participantRow() {
                 face.textContent = [...name][0]?.toUpperCase() ?? "";
                 setAvatar(face, url);
             }
+            streaming.style.display = person.screenSharing ? "" : "none";
             muted.style.display = person.voice === "muted" || person.voice === "deafened" ? "" : "none";
             deafened.style.display = person.voice === "deafened" ? "" : "none";
             row.classList.toggle("speaking", person.speaking);

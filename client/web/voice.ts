@@ -839,7 +839,7 @@ export function syncVoiceOverlay(state:Voice["state"], self?:ReturnType<ProfileL
     if (!overlay && !overlaySettings().editing && !(state !== "off" && overlaySettings().enabled)) return;
     overlay ??= createVoiceOverlay(() => activeParticipants.map(person => ({
         identity:person.identity, name:participantName(person), avatar:profileFor?.(person.identity)?.avatar,
-        speaking:person.speaking, voice:person.voice,
+        speaking:person.speaking, voice:person.voice, screenSharing:person.screenSharing,
     })));
     overlay.update(state, self);
 }
