@@ -912,11 +912,14 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
             });
             control.className = "media-stream-viewers-button";
             control.setAttribute("aria-expanded", "false");
-            control.addEventListener("click", event => event.stopPropagation());
             const count = document.createElement("span");
             count.className = "media-stream-viewers-count";
             control.append(count);
-            card.append(control, popup);
+            const row = document.createElement("div");
+            row.className = "media-stream-controls";
+            row.addEventListener("click", event => event.stopPropagation());
+            row.append(control);
+            card.append(row, popup);
         }
         const viewers = state.participants.filter(person => watchedStreams(person).includes(identity));
         const count = String(viewers.length);
@@ -1234,6 +1237,7 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
         });
         const tile = tiles[focus];
         const focusSlot = focus >= 0 ? slots[focus] : undefined;
+        popOut.placeButton(full ? undefined : tile);
         if (tile) zoomStates.get(tile)?.paint(focusSlot?.width, focusSlot?.height);
         syncBackdropVideo(backdrop, focusedVideo(tile, lastState.tracks), full, popOut.detached);
         onStreamFocus(focusedStream(tile, lastState.tracks) ? tile : undefined);
@@ -1291,6 +1295,7 @@ function videoLayout(media: BrowserMedia, error: (message: string) => void,
         speakerHasSpoken = false;
         stripOpen = true;
         popOut.restore();
+        popOut.placeButton();
         syncBackdropVideo(backdrop, false, false, false);
     };
     const render = (state: Snapshot) => {

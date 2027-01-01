@@ -449,6 +449,33 @@ test("voice chat keeps the QML stage minimum and fits browser-limited popouts", 
     }
 });
 
+test("the call popout follows the active viewer row and returns to the backdrop", async t => {
+    const {document} = createTestDom('<body><div id="call-backdrop"><div id="call-stage">' +
+        '<figure><div class="media-stream-controls"></div></figure><figure></figure></div></div></body>');
+    const window = Object.assign(new EventTarget(), {documentPictureInPicture:{}});
+    withTestGlobals(t, {window, document, MutationObserver:class {}});
+    const {callPopOut} = await importTypeScript("./calls/popout.ts");
+    const stage = document.getElementById("call-stage");
+    const popout = callPopOut(stage, () => {}, assert.fail, () => {}, () => {});
+    const button = document.getElementById("call-popout");
+    const [share, camera] = stage.querySelectorAll("figure");
+    const row = share.querySelector(".media-stream-controls");
+    popout.placeButton(share);
+    assert.equal(button.parentElement, row);
+    popout.placeButton();
+    assert.equal(button.parentElement, stage.parentElement);
+    popout.placeButton(share);
+    popout.placeButton(camera);
+    assert.equal(button.parentElement, stage.parentElement);
+    share.classList.add("ended");
+    popout.placeButton(share);
+    assert.equal(button.parentElement, row);
+    share.classList.remove("ended");
+    button.hidden = true;
+    popout.placeButton(share);
+    assert.equal(button.parentElement, stage.parentElement);
+});
+
 test("stream statistics follow the focused share and require its current video track", async () => {
     const {focusedStream} = await importTypeScript("./calls/tile.ts");
     const tracks = [{identity:"a",source:"screen_share",sid:"s1"}, {identity:"a",source:"camera",sid:"c1"},

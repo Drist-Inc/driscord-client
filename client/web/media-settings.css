@@ -552,7 +552,7 @@ input.discord-slider.media-input-sensitivity-range[type=range]::-webkit-slider-t
     grid-template-columns:minmax(0,1fr) auto; grid-template-rows:minmax(0,1fr);
 }
 /* Call controls are positioned relative to the stage column, including during splitter drags. */
-#call.call-detached > #call-stage { grid-area:1 / 1; margin:8px; }
+#call.call-detached > #call-stage { grid-area:1 / 1; margin:8px; container:detached-stage / inline-size; }
 #call.call-detached > :is(#call-popout-chat-toggle, .call-action-bar) { grid-area:1 / 1 / 2 / 2; }
 #call.call-detached > #call-popout-chat-toggle { top:var(--space-12); right:var(--space-12); }
 #call.call-detached > #call-popout-chat-toggle[aria-pressed=false]:not(:hover) { background:var(--overlay-panel); }
@@ -764,7 +764,7 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
 #call-stage.touch-layout:fullscreen .tile-controls :is(.back,.fullscreen),
 #call-stage .ended .tile-controls .stop,
 #call-stage .media-stream-placeholder:not(.loading) .tile-controls .stop,
-#call-stage.hide-overlays:fullscreen .expanded :is(.tile-controls,.media-participant-name,.media-zoom-pill,.media-stream-stats,.media-stream-viewers-button,.media-stream-viewers-popup) { display:none; }
+#call-stage.hide-overlays:fullscreen .expanded :is(.tile-controls,.media-participant-name,.media-zoom-pill,.media-stream-stats,.media-stream-controls,.media-stream-viewers-popup) { display:none; }
 #call-stage.touch-layout .expanded:not(.hide-controls) .media-participant-name {
     max-width:calc(100% - var(--action-width) - 36px);
 }
@@ -776,7 +776,7 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
 #call-stage .media-tile.expanded,
 #call-stage .media-participant-tile.expanded { z-index: 1; }
 #call-stage .strip-hidden { visibility: hidden; }
-#videos .media-tile:not(.expanded) .media-stream-viewers-button,
+#videos .media-tile:not(.expanded) .media-stream-controls,
 #videos .media-tile:not(.expanded) .media-stream-viewers-popup,
 #videos .media-tile:not(.expanded) .media-stream-stats { display: none; }
 #videos .media-tile.has-frame > video { position: absolute; inset: 0; }
@@ -959,6 +959,7 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
 #call-stage .minimal .media-participant-name:has(.media-participant-indicators:empty),
 #call-stage .minimal .media-participant-indicators svg:not(:last-child),
 #call-stage .ended .media-stream-viewers-button,
+#call-stage .ended .media-stream-viewers-popup,
 #call-stage .ended.minimal .media-participant-name,
 #call-stage .tiny .media-tile-initial { display:none; }
 .media-tile-tooltip {
@@ -976,15 +977,19 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
     content:""; background:var(--red); width:6px; height:6px; border-radius:50%;
 }
 
+#videos .media-stream-controls {
+    position:absolute; z-index:4; display:flex; gap:var(--space-8); height:28px;
+    top:calc(16px + var(--viewers-top, var(--safe-top, 0px)));
+    right:calc(var(--viewers-right, 16px) + var(--safe-right, 0px));
+}
+#videos .media-stream-controls #call-popout {
+    position:static; width:28px; height:100%; padding:5px;
+}
 #videos .media-stream-viewers-button {
-    position: absolute;
-    z-index: 4;
-    top: 8px;
-    right: 8px;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    height: 28px;
+    height: 100%;
     border: 0;
     border-radius: var(--control-radius);
     padding: 0 8px;
@@ -996,14 +1001,18 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
     line-height: 1;
     cursor: pointer;
 }
-#videos .expanded .media-stream-viewers-button {
-    top:calc(16px + var(--safe-top, 0px)); right:calc(16px + var(--safe-right, 0px));
+#call-stage:not(:fullscreen):has(~ #call-popout-chat-toggle:not([hidden])) {
+    --viewers-right:calc(var(--control-compact) + var(--space-8));
+}
+/* A narrow stage cannot fit the viewer count beside the centred layout toolbar. */
+@container detached-stage (width < 340px) {
+    #call-stage:not(:fullscreen) #videos .expanded { --viewers-right:16px; --viewers-top:28px; }
 }
 #videos .media-stream-viewers-button:hover { background: var(--overlay-panel); }
-body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-viewers-button) {
+body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-controls button) {
     box-shadow:inset 0 0 0 1px var(--classic-light); outline-offset:-2px;
 }
-body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-viewers-button):active {
+body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-controls button):active {
     box-shadow:inset 0 0 0 1px var(--classic-dark);
 }
 body.classic-chrome #videos .media-stream-viewers-button:active { background:var(--selected); color:var(--strong); }
@@ -1012,12 +1021,12 @@ body.classic-chrome #videos .media-stream-viewers-button:active { background:var
 #videos .media-stream-viewers-popup {
     position: absolute;
     z-index: 5;
-    top: calc(50px + var(--safe-top, 0px));
-    right: calc(16px + var(--safe-right, 0px));
+    top: calc(50px + var(--viewers-top, var(--safe-top, 0px)));
+    right: calc(min(var(--viewers-right, 16px), max(16px, 100% - 240px)) + var(--safe-right, 0px));
     display: grid;
     gap: 12px;
     width: min(240px, calc(100% - 16px));
-    max-height: calc(100% - 58px - var(--safe-top, 0px) - var(--bar-height, 0px));
+    max-height: calc(100% - 58px - var(--viewers-top, var(--safe-top, 0px)) - var(--bar-height, 0px));
     overflow: auto;
     box-sizing: border-box;
     padding: 12px;
@@ -1027,6 +1036,9 @@ body.classic-chrome #videos .media-stream-viewers-button:active { background:var
     box-shadow: inset 0 0 0 var(--popup-outline) var(--popup-border);
     font-size: var(--font-caption);
     font-weight:400; line-height:16px; user-select:text;
+}
+#videos .media-stream-controls:has(#call-popout:not([hidden])) + .media-stream-viewers-popup {
+    --viewers-right:calc(16px + 28px + var(--space-8));
 }
 #videos .media-stream-viewers-popup[hidden] { display: none; }
 body.classic-chrome #videos .media-stream-viewers-popup { box-shadow:var(--classic-bevel-out); }

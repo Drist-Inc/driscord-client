@@ -1564,6 +1564,47 @@ UiTestCase {
         return found;
     }
 
+    function test_streamViewersAndPopOutShareARowBelowTheClassicTitle() {
+        if (!Platform.supportsSeparateWindows)
+            skip("Call pop-out requires native desktop windows");
+        const saved = Theme.captureAppearanceState();
+        connectedCall([{ key: "p1", label: "Bob" }], ["p1"]);
+        const panel = callPanel();
+        try {
+            const popOut = child(panel, "callPopOutButton");
+            const home = popOut.parent;
+            call.toggleFocus(App.TileKind.Stream, "p1");
+            const tile = child(panel, "expandedTile");
+            const viewers = child(tile, "streamViewersButton");
+            const title = child(tile, "classicStreamTitlebar");
+            const mode = child(title, "classicCrtModeButton");
+            for (const theme of ["dark", "classic-98-graphite"]) {
+                Theme.applyAppearance({}, "dark", theme);
+                tryVerify(() => {
+                    if (!viewers.visible || !popOut.visible || popOut.parent === home)
+                        return false;
+                    const left = viewers.mapToItem(tile, viewers.width, 0);
+                    const right = popOut.mapToItem(tile, 0, 0);
+                    return left.y === right.y && viewers.height === popOut.height
+                        && Math.abs(right.x - left.x - Theme.space8) < 0.01
+                        && (!title.visible || right.y >= title.y + title.height);
+                });
+            }
+            verify(title.visible);
+            tryVerify(() => mode.width > 0
+                && Math.abs(title.width - mode.mapToItem(title, mode.width, 0).x - Theme.space4) <= 1);
+            endStream("p1");
+            const ended = child(panel, "expandedTile");
+            tryCompare(child(ended, "streamViewersButton"), "visible", false);
+            tryVerify(() => popOut.visible && popOut.mapToItem(ended, 0, 0).y >= ended.classicTitleHeight);
+            call.clearFocus();
+            tryCompare(popOut, "parent", home);
+        } finally {
+            panel.destroy();
+            Theme.restoreAppearanceState(saved);
+        }
+    }
+
     function test_streamViewersUpdateNamesCountAndEmptyState() {
         connectedCall([
             {

@@ -55,6 +55,11 @@ export function callPopOut(stage: HTMLElement, onChange: (detached: boolean) => 
     let chatToggle: HTMLButtonElement | null = null;
     let chatFocusBeforeMove: HTMLElement | null = null;
     let generation = 0;
+    function placeButton(tile?: HTMLElement) {
+        const row = !popup && !open.hidden ? tile?.querySelector(".media-stream-controls") : null;
+        const host = row ?? backdrop;
+        if (open.parentElement !== host) host.append(open);
+    }
     const observer = new MutationObserver(() => {
         syncTheme();
         syncChat();
@@ -177,6 +182,8 @@ export function callPopOut(stage: HTMLElement, onChange: (detached: boolean) => 
             host.id = "call";
             host.className = "call-detached";
             doc.body.append(host);
+            // Keep the return button in the main window when the stage moves.
+            placeButton();
             host.append(stage);
             const actions = document.querySelector(".call-action-bar");
             if (actions) host.append(actions);
@@ -213,5 +220,5 @@ export function callPopOut(stage: HTMLElement, onChange: (detached: boolean) => 
         }
     }
     window.addEventListener("pagehide", restore);
-    return {restore, returnToCall, get detached() { return !!popup; }};
+    return {restore, returnToCall, placeButton, get detached() { return !!popup; }};
 }

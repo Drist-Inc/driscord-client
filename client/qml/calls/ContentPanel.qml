@@ -1166,11 +1166,17 @@ Rectangle {
 
                 IconButton {
                     objectName: "callPopOutButton"
-                    visible: Platform.supportsSeparateWindows && root.voiceContent && !view.fullscreen
-                        && root.call.state !== App.Call.Ended
-                    anchors { top: parent.top; right: parent.right; margins: Theme.space16 }
+                    readonly property bool showButton: Platform.supportsSeparateWindows && root.voiceContent
+                        && !view.fullscreen && root.call.state !== App.Call.Ended
+                    readonly property Item streamSlot: showButton && !view.detached && view.enlarged
+                        ? view.focusedTile?.popOutSlot ?? null : null
+                    parent: streamSlot ?? tilesArea
+                    implicitWidth: streamSlot ? streamSlot.width : Theme.controlHeightCompact
+                    implicitHeight: implicitWidth
+                    visible: showButton
+                    anchors { top: parent.top; right: parent.right; margins: streamSlot ? 0 : Theme.space16 }
                     icon.source: view.detached ? "qrc:/icons/arrow-left.svg" : "qrc:/icons/picture-in-picture.svg"
-                    iconColor: Theme.textOnAccent
+                    iconColor: hovered || down ? Theme.textStrong : Theme.textOnAccent
                     restColor: Theme.scrim
                     ToolTip.visible: hovered || visualFocus
                     ToolTip.text: view.detached ? qsTr("Return to call") : qsTr("Open in separate window")

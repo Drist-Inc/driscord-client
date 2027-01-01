@@ -33,6 +33,7 @@ Rectangle {
     property bool fullscreen: false
     property bool fullscreenControlsVisible: false
     property real bottomOverlayInset: 0
+    readonly property Item popOutSlot: streamControls.visible ? windowSlot : null
     property bool showStats: false
     // Classic stream monitor display mode: 0 = Clean, 1 = CRT, 2 = CRT + OSD.
     property int classicDisplayMode: 0
@@ -667,15 +668,27 @@ Rectangle {
             root.activated()
     }
 
-    StreamViewers {
-        objectName: "streamViewersButton"
-        visible: root.overlaysVisible && root.isStream && root.expanded && !root.ended && !root.minimal
-        viewers: root.viewers
-        avatarTint: root.avatarTint
+    Row {
+        id: streamControls
+        visible: root.overlaysVisible && root.isStream && root.expanded && !root.minimal
+        spacing: Theme.space8
         anchors {
             top: parent.top; right: parent.right
             topMargin: root.contentInset + root.topSafeInset + root.classicTitleHeight
             rightMargin: root.contentInset + root.rightSafeInset
+        }
+        StreamViewers {
+            id: viewersButton
+            objectName: "streamViewersButton"
+            visible: !root.ended
+            viewers: root.viewers
+            avatarTint: root.avatarTint
+        }
+        Item {
+            id: windowSlot
+            visible: children.length > 0
+            width: viewersButton.height
+            height: width
         }
     }
 
