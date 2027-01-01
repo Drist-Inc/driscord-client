@@ -176,7 +176,7 @@ namespace driscord::media::detail {
     bool limit_screen_bitrate(ScreenEncodings encodings, VideoBitrateMode mode, const handlers::ChannelMedia& media) {
         // apply_video_bitrate already caps each codec individually, including the channel limit.
         const auto [primary, h264] = encodings;
-        if (!primary || !h264 || !primary->active || !h264->active)
+        if (!encodings.dual_active())
             return false;
         const int primary_bps = primary->max_bitrate_bps.value_or(0);
         const int h264_bps = h264->max_bitrate_bps.value_or(0);
@@ -197,6 +197,107 @@ namespace driscord::media::detail {
         apply(*primary, ceiling - h264_budget);
         apply(*h264, h264_budget);
         return true;
+    }
+
+    int ScreenEncodings::reserve_headroom() const {
+        if (!dual_active())
+            return 0;
+        primary->min_bitrate_bps.reset();
+        h264->min_bitrate_bps.reset();
+        // Keep the negotiated codec split. Only trim the portion near the SFU's shared cap.
+        constexpr int maximum = stream_defaults::kMaxDualCodecScreenBitrateBps;
+        constexpr int ceiling = maximum - maximum / 10;
+        const int backup = h264->max_bitrate_bps.value_or(0);
+        const int total = primary->max_bitrate_bps.value_or(0) + backup;
+        if (total <= ceiling)
+            return 0;
+        const int scaled = static_cast<int>(int64_t(backup) * ceiling / total);
+        primary->max_bitrate_bps = ceiling - scaled;
+        h264->max_bitrate_bps = scaled;
+        return total - ceiling;
+    }
+
+    void DualScreenProtection::update(const LiveKitPort::Stats& stats, int budget_bps) {
+        const auto interrupt_interval = [this] {
+            healthy_since_.reset();
+            loss_seen_ = false;
+        };
+        // Only active screen senders have a cap. A paused backup can keep its last RTCP report.
+        std::array<const OutboundRtpStream*, 2> pair{};
+        size_t count = 0;
+        for (const auto& stream : stats.publisher.outbound) {
+            const auto binding = stats.published.find(stream.mid);
+            if (binding == stats.published.end() || binding->second != livekit::SCREEN_SHARE || !stream.video() ||
+                stream.max_bitrate_bps.value_or(0) <= 0)
+                continue;
+            if (count == pair.size())
+                return interrupt_interval();
+            pair[count++] = &stream;
+        }
+        // A missing stats snapshot cannot establish recovery. Dynacast and unpublish
+        // explicitly reset protection when only one encoding remains.
+        if (count != pair.size() || pair[0]->mid == pair[1]->mid || !pair[0]->remote_report_time ||
+            !pair[1]->remote_report_time ||
+            std::chrono::abs(*pair[0]->remote_report_time - *pair[1]->remote_report_time) > kScreenStatsStale)
+            return interrupt_interval();
+        if (pair[1]->mid < pair[0]->mid)
+            std::swap(pair[0], pair[1]);
+
+        for (size_t i = 0; i < pair.size(); ++i) {
+            if (pair[i]->id != previous_[i].id || pair[i]->packets_sent < previous_[i].packets) {
+                *this = {};
+                break;
+            }
+        }
+        // A replay of both reports is a no-op. One stale report makes the pair incomplete.
+        if (previous_[0].packets && previous_[1].packets && *pair[0]->remote_report_time == previous_[0].time &&
+            *pair[1]->remote_report_time == previous_[1].time)
+            return;
+        bool continuous = true, sending = true;
+        double loss = 0.0;
+        for (size_t i = 0; i < pair.size(); ++i) {
+            const auto& stream = *pair[i];
+            const auto& last = previous_[i];
+            if (!stream.remote_fraction_lost ||
+                !(*stream.remote_fraction_lost >= 0.0 && *stream.remote_fraction_lost <= 1.0) ||
+                (last.packets && *stream.remote_report_time <= last.time))
+                return interrupt_interval();
+            const auto sent = stream.packets_sent - last.packets;
+            if (!last.packets || *stream.remote_report_time - last.time > kScreenStatsStale)
+                continuous = false;
+            if (!sent)
+                sending = false;
+            loss = std::max(loss, *stream.remote_fraction_lost);
+            // Stats polls can skip an RTCP interval. Include cumulative loss across the gap.
+            if (sent && last.lost && stream.remote_packets_lost &&
+                *stream.remote_report_time - last.time <= kScreenStatsStale) {
+                const auto lost = int64_t(*stream.remote_packets_lost) - *last.lost;
+                if (lost > 0 && uint64_t(lost) <= sent)
+                    loss = std::max(loss, double(lost) / sent);
+            }
+        }
+        for (size_t i = 0; i < pair.size(); ++i) {
+            const auto& stream = *pair[i];
+            previous_[i] = {stream.id, *stream.remote_report_time, stream.packets_sent, stream.remote_packets_lost};
+        }
+        if (!continuous || !sending)
+            interrupt_interval();
+        if (!sending)
+            return;
+        const auto now = std::min(previous_[0].time, previous_[1].time);
+        const bool high = loss >= livekit_config::kDualScreenLossHigh;
+        if (loss >= livekit_config::kDualScreenLossSevere || (high && loss_seen_))
+            active_ = true;
+        loss_seen_ = high;
+        const auto capacity = stats.publisher.candidate_pair.available_outgoing_bitrate_bps;
+        if (!active_ || loss > livekit_config::kDualScreenLossLow || (capacity && *capacity < budget_bps)) {
+            healthy_since_.reset();
+        } else if (!healthy_since_) {
+            healthy_since_ = now;
+        } else if (now - *healthy_since_ >= livekit_config::kDualScreenRecovery) {
+            active_ = false;
+            healthy_since_.reset();
+        }
     }
 
     bool ScreenVoiceProtection::active() const { return active_; }

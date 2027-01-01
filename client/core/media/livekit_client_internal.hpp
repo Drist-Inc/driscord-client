@@ -321,7 +321,7 @@ namespace driscord::media {
             void set_video_bitrate_mode(VideoBitrateMode mode, webrtc::PeerConnectionInterface* pc);
 
             void reset_publisher_budget();
-            void update_voice_protection(const LiveKitPort::Stats& stats, webrtc::PeerConnectionInterface* pc);
+            void update_screen_protection(const LiveKitPort::Stats& stats, webrtc::PeerConnectionInterface* pc);
             void retry_hardware(const LiveKitPort::Stats& stats, WebRtcRuntime::Impl& runtime);
             void update_capture_diagnostics(bool active) const;
             void clear();
@@ -429,6 +429,8 @@ namespace driscord::media {
             handlers::VoiceMode voice_mode_ = handlers::VoiceMode::Active;
             VideoBitrateMode video_bitrate_mode_ = kDefaultVideoBitrateMode;
             detail::ScreenVoiceProtection screen_voice_protection_;
+            detail::DualScreenProtection dual_screen_protection_;
+            std::optional<int> dual_headroom_bps_;
             std::optional<int> publisher_min_bitrate_bps_;
             int publisher_media_budget_bps_ = 0;
             handlers::ChannelMedia channel_media_;

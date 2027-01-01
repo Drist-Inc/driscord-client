@@ -160,6 +160,10 @@ namespace driscord::media {
         inline constexpr auto kStatsInterval = std::chrono::seconds(10);
         inline constexpr auto kPublishTimeout = std::chrono::seconds(15);
         inline constexpr int kStaticBitrateHeadroomDivisor = 10;
+        inline constexpr double kDualScreenLossHigh = 0.02;
+        inline constexpr double kDualScreenLossSevere = 0.05;
+        inline constexpr double kDualScreenLossLow = 0.01;
+        inline constexpr auto kDualScreenRecovery = std::chrono::seconds(10);
         inline constexpr double kVoiceLossHigh = 0.05;
         inline constexpr double kVoiceLossLow = 0.01;
         inline constexpr auto kVoiceSendDelayHigh = std::chrono::milliseconds(60);

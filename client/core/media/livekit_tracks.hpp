@@ -180,9 +180,29 @@ namespace driscord::media { namespace detail {
     struct ScreenEncodings {
         webrtc::RtpEncodingParameters* primary = nullptr;
         webrtc::RtpEncodingParameters* h264 = nullptr;
+
+        [[nodiscard]] bool dual_active() const { return primary && h264 && primary->active && h264->active; }
+        [[nodiscard]] int reserve_headroom() const;
     };
     bool
     limit_screen_bitrate(ScreenEncodings encodings, VideoBitrateMode mode, const handlers::ChannelMedia& media = {});
+    class DualScreenProtection final {
+    public:
+        void update(const LiveKitPort::Stats& stats, int budget_bps);
+        [[nodiscard]] bool active() const { return active_; }
+
+    private:
+        struct Report {
+            std::string id;
+            std::chrono::microseconds time{};
+            uint64_t packets = 0;
+            std::optional<int32_t> lost;
+        };
+        std::array<Report, 2> previous_{};
+        std::optional<std::chrono::microseconds> healthy_since_;
+        bool loss_seen_ = false;
+        bool active_ = false;
+    };
     class ScreenVoiceProtection final {
     public:
         void update(const LiveKitPort::Stats& stats, int budget_bps);

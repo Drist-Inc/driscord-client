@@ -1501,7 +1501,7 @@ namespace driscord::media {
             apply_avoid_hybrid_tile(&value);
             notify(callbacks.on_hybrid_tile_fallback);
         }
-        publications.update_voice_protection(value, publisher_pc());
+        publications.update_screen_protection(value, publisher_pc());
         publications.retry_hardware(value, *runtime);
         log_stats(value);
         latest_stats = std::move(value);

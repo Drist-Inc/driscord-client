@@ -533,6 +533,11 @@ namespace driscord::media {
             update_capture_diagnostics(true);
             if (notify_stopped && publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty())
                 notify(callbacks_.on_screen_share_stopped);
+            if (publication.source == livekit::SCREEN_SHARE) {
+                dual_screen_protection_ = {};
+                if (!publication.primary_cid.empty())
+                    apply_video_bitrates();
+            }
             if (publication.source == livekit::MICROPHONE ||
                 (publication.source == livekit::SCREEN_SHARE && publication.primary_cid.empty())) {
                 const bool was_protecting = screen_voice_protection_.active();
@@ -824,7 +829,18 @@ namespace driscord::media {
         if (pending_publication && pending_encodings)
             group_screen(*pending_publication, *pending_encodings);
         const auto screen_mode = publication_video_bitrate_mode(livekit::SCREEN_SHARE);
-        for (auto& [cid, encodings] : screens) detail::limit_screen_bitrate(encodings, screen_mode, channel_media_);
+        bool dual = false;
+        std::optional<int> headroom;
+        for (auto& [cid, encodings] : screens) {
+            if (!encodings.dual_active())
+                continue;
+            dual = true;
+            detail::limit_screen_bitrate(encodings, screen_mode, channel_media_);
+            if (dual_screen_protection_.active())
+                headroom = encodings.reserve_headroom();
+        }
+        if (!dual)
+            dual_screen_protection_ = {};
 
         for (const bool increasing : {false, true}) {
             for (auto& update : updates) {
@@ -843,6 +859,7 @@ namespace driscord::media {
                 }
             }
         }
+        dual_headroom_bps_ = headroom;
         update_capture_diagnostics(true);
         return true;
     }
@@ -869,12 +886,12 @@ namespace driscord::media {
                 }
             }
         }
-        // The extra startup headroom is not part of the media rate needed for recovery.
-        const int media_budget = video_bitrate ? video_bitrate + audio_bitrate : 0;
+        // Recovery must fit the current nominal media budget, without startup padding.
+        const int media_budget = video_bitrate ? video_bitrate + audio_bitrate + dual_headroom_bps_.value_or(0) : 0;
         const int budget = media_budget + video_bitrate / livekit_config::kStaticBitrateHeadroomDivisor;
         webrtc::BitrateSettings bitrate;
-        bitrate.min_bitrate_bps =
-            publication_video_bitrate_mode(livekit::SCREEN_SHARE) == VideoBitrateMode::Static ? budget : 0;
+        const bool fixed = publication_video_bitrate_mode(livekit::SCREEN_SHARE) == VideoBitrateMode::Static;
+        bitrate.min_bitrate_bps = fixed && !dual_headroom_bps_ ? budget : 0;
         // A temporary release of the floor must preserve the congestion estimate.
         if (*bitrate.min_bitrate_bps > 0 && publisher_media_budget_bps_ != media_budget)
             bitrate.start_bitrate_bps = budget;
@@ -888,6 +905,7 @@ namespace driscord::media {
         }
         LOG_INFO() << "LiveKit publisher bitrate mode=" << static_cast<int>(video_bitrate_mode_)
                    << " voice_protection=" << screen_voice_protection_.active()
+                   << " dual_screen_protection=" << dual_headroom_bps_.has_value()
                    << " min_bps=" << *bitrate.min_bitrate_bps << " start_budget_bps=" << budget;
         publisher_media_budget_bps_ = media_budget;
         publisher_min_bitrate_bps_ = bitrate.min_bitrate_bps;
@@ -935,22 +953,28 @@ namespace driscord::media {
                    << " previous=" << static_cast<int>(video_bitrate_mode_) << " current=" << static_cast<int>(mode);
         video_bitrate_mode_ = mode;
         screen_voice_protection_ = {};
+        dual_screen_protection_ = {};
         apply_video_bitrates();
         update_publisher_bitrate(pc);
     }
 
     void LiveKitClient::Impl::Publications::reset_publisher_budget() {
         screen_voice_protection_ = {};
+        dual_screen_protection_ = {};
+        dual_headroom_bps_.reset();
         publisher_min_bitrate_bps_.reset();
         publisher_media_budget_bps_ = 0;
     }
 
-    void LiveKitClient::Impl::Publications::update_voice_protection(const LiveKitPort::Stats& stats,
-                                                                    webrtc::PeerConnectionInterface* pc) {
+    void LiveKitClient::Impl::Publications::update_screen_protection(const LiveKitPort::Stats& stats,
+                                                                     webrtc::PeerConnectionInterface* pc) {
         if (video_bitrate_mode_ == VideoBitrateMode::Static && publisher_media_budget_bps_ > 0) {
             screen_voice_protection_.update(stats, publisher_media_budget_bps_);
+            dual_screen_protection_.update(stats, publisher_media_budget_bps_);
             const bool released = publisher_min_bitrate_bps_ == 0;
-            if (released != screen_voice_protection_.active() && apply_video_bitrates())
+            const bool protect = screen_voice_protection_.active() || dual_screen_protection_.active();
+            if ((released != protect || dual_headroom_bps_.has_value() != dual_screen_protection_.active()) &&
+                apply_video_bitrates())
                 update_publisher_bitrate(pc);
         }
     }

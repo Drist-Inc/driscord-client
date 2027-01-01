@@ -3197,6 +3197,178 @@ namespace {
         EXPECT_FALSE(protection.active());
     }
 
+    LiveKitPort::Stats dual_screen_stats() {
+        LiveKitPort::Stats stats;
+        for (const auto* mid : {"av1", "h264"}) {
+            stats.published[mid] = livekit::SCREEN_SHARE;
+            auto& stream = stats.publisher.outbound.emplace_back();
+            stream.mid = stream.id = mid;
+            stream.media = OutboundVideo{};
+            stream.max_bitrate_bps = 16'000'000;
+            stream.packets_sent = 3000;
+            stream.remote_report_time = 1s;
+            stream.remote_fraction_lost = 0.0;
+            stream.remote_packets_lost = 0;
+        }
+        return stats;
+    }
+
+    TEST(LiveKitLayers, DualScreenLossRequiresFreshReportsAndBothSendersToRecover) {
+        auto stats = dual_screen_stats();
+        detail::DualScreenProtection protection;
+        auto& streams = stats.publisher.outbound;
+        const auto sample = [&](double loss, bool send_backup = true) {
+            for (auto& stream : streams) {
+                if (send_backup || stream.mid != "h264")
+                    stream.packets_sent += 3000;
+                *stream.remote_report_time += 2s;
+                stream.remote_fraction_lost = stream.mid == "av1" ? loss : 0.0;
+            }
+            protection.update(stats, 32'000'000);
+            return protection.active();
+        };
+        EXPECT_FALSE(sample(0.03));
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active());
+        std::ranges::reverse(streams);
+        EXPECT_TRUE(sample(0.03));
+        protection.update({}, 32'000'000);
+        EXPECT_TRUE(protection.active());
+        stats.publisher.candidate_pair.available_outgoing_bitrate_bps = 29'000'000;
+        for (int i = 0; i < 7; ++i) EXPECT_TRUE(sample(0.0));
+        stats.publisher.candidate_pair.available_outgoing_bitrate_bps = 36'000'000;
+        for (int i = 0; i < 5; ++i) EXPECT_TRUE(sample(0.0));
+        EXPECT_TRUE(sample(0.0, false));
+        for (int i = 0; i < 5; ++i) EXPECT_TRUE(sample(0.005));
+        EXPECT_FALSE(sample(0.005));
+        EXPECT_TRUE(sample(0.06));
+        protection = {};
+        streams.front().max_bitrate_bps.reset();
+        EXPECT_FALSE(sample(0.10));
+        streams.front().max_bitrate_bps = 16'000'000;
+        stats.published["h264"] = livekit::CAMERA;
+        EXPECT_FALSE(sample(0.10));
+    }
+
+    TEST(LiveKitLayers, DualScreenDetectsSkippedLossAndResetsAcrossPublications) {
+        auto stats = dual_screen_stats();
+        auto& backup = stats.publisher.outbound.back();
+        detail::DualScreenProtection protection;
+        protection.update(stats, 32'000'000);
+        for (auto& stream : stats.publisher.outbound) {
+            stream.packets_sent += 3000;
+            *stream.remote_report_time += 2s;
+        }
+        backup.remote_packets_lost = 240;
+        protection.update(stats, 32'000'000);
+        EXPECT_TRUE(protection.active());
+        backup.id = "new backup";
+        backup.packets_sent = 10;
+        backup.remote_packets_lost = 0;
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active());
+        backup.remote_report_time.reset();
+        backup.remote_fraction_lost = 0.9;
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active());
+        backup.remote_report_time = 30s;
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active());
+        stats.publisher.outbound.front().remote_report_time = 30s;
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active()); // New report timestamps alone do not mean packets were sent.
+        for (auto& stream : stats.publisher.outbound) {
+            stream.packets_sent += 3000;
+            *stream.remote_report_time += 2s;
+        }
+        protection.update(stats, 32'000'000);
+        EXPECT_TRUE(protection.active());
+    }
+
+    TEST(LiveKitLayers, DualScreenSevereLossOnFirstReportButNotStaleOrReplayedReports) {
+        auto stats = dual_screen_stats();
+        detail::DualScreenProtection protection;
+        auto& first = stats.publisher.outbound.front();
+        auto& second = stats.publisher.outbound.back();
+        first.remote_fraction_lost = 16.0 / 256;
+        first.remote_report_time = 31s;
+        protection.update(stats, 32'000'000);
+        EXPECT_FALSE(protection.active());
+        second.remote_report_time = 31s;
+        protection.update(stats, 32'000'000);
+        EXPECT_TRUE(protection.active());
+        first.remote_fraction_lost = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            first.packets_sent += 3000;
+            *first.remote_report_time += 2s;
+            protection.update(stats, 32'000'000);
+        }
+        EXPECT_TRUE(protection.active());
+    }
+
+    TEST(LiveKitLayers, OneStaleScreenReportInterruptsRecovery) {
+        auto stats = dual_screen_stats();
+        detail::DualScreenProtection protection;
+        auto& first = stats.publisher.outbound.front();
+        auto& second = stats.publisher.outbound.back();
+        const auto sample = [&](int seconds, double loss, bool fresh) {
+            first.remote_report_time = std::chrono::seconds(seconds);
+            first.packets_sent += 3000;
+            first.remote_fraction_lost = loss;
+            if (fresh) {
+                second.remote_report_time = first.remote_report_time;
+                second.packets_sent += 3000;
+            }
+            protection.update(stats, 32'000'000);
+            return protection.active();
+        };
+        EXPECT_TRUE(sample(2, 0.06, true));
+        for (int t = 4; t <= 12; t += 2) EXPECT_TRUE(sample(t, 0.0, true));
+        EXPECT_TRUE(sample(14, 0.06, false));
+        for (int t = 16; t <= 24; t += 2) EXPECT_TRUE(sample(t, 0.0, true));
+        EXPECT_FALSE(sample(26, 0.0, true));
+    }
+
+    TEST(LiveKitLayers, DualScreenHeadroomPreservesSplitChannelLimitAndSingleSender) {
+        webrtc::RtpEncodingParameters primary, backup;
+        const detail::ScreenEncodings pair{&primary, &backup};
+        const auto configure = [&](int a, int b) {
+            primary.min_bitrate_bps = primary.max_bitrate_bps = a;
+            backup.min_bitrate_bps = backup.max_bitrate_bps = b;
+        };
+        const auto mode = VideoBitrateMode::Static;
+        configure(15'000'000, 25'000'000);
+        EXPECT_TRUE(detail::limit_screen_bitrate(pair, mode));
+        EXPECT_EQ(pair.reserve_headroom(), 3'200'000);
+        EXPECT_EQ(primary.max_bitrate_bps, 10'800'000);
+        EXPECT_EQ(backup.max_bitrate_bps, 18'000'000);
+        EXPECT_FALSE(primary.min_bitrate_bps);
+        EXPECT_FALSE(backup.min_bitrate_bps);
+        EXPECT_EQ(pair.reserve_headroom(), 0);
+        configure(15'000'000, 25'000'000);
+        EXPECT_TRUE(detail::limit_screen_bitrate(pair, mode));
+        EXPECT_EQ(primary.min_bitrate_bps, 12'000'000);
+        EXPECT_EQ(backup.min_bitrate_bps, 20'000'000);
+        configure(30'000'000, 30'000'000);
+        EXPECT_TRUE(detail::limit_screen_bitrate(pair, mode));
+        EXPECT_EQ(pair.reserve_headroom(), 3'200'000);
+        EXPECT_EQ(primary.max_bitrate_bps, 12'600'000);
+        EXPECT_EQ(backup.max_bitrate_bps, 16'200'000);
+        configure(8'000'000, 8'000'000);
+        EXPECT_TRUE(detail::limit_screen_bitrate(pair, mode, {.stream_max_bitrate = 8000}));
+        EXPECT_EQ(pair.reserve_headroom(), 0);
+        EXPECT_EQ(primary.max_bitrate_bps, 4'000'000);
+        EXPECT_EQ(backup.max_bitrate_bps, 4'000'000);
+        configure(6'000'000, 10'000'000);
+        EXPECT_EQ(pair.reserve_headroom(), 0);
+        EXPECT_FALSE(primary.min_bitrate_bps);
+        EXPECT_EQ(backup.max_bitrate_bps, 10'000'000);
+        configure(16'000'000, 20'000'000);
+        backup.active = false;
+        EXPECT_EQ(pair.reserve_headroom(), 0);
+        EXPECT_EQ(primary.min_bitrate_bps, 16'000'000);
+    }
+
     TEST(LiveKitLayers, ChannelLimitCoversBothScreenCodecs) {
         for (const int kbps : {4000, 30000}) {
             const handlers::ChannelMedia channel{.stream_max_bitrate = kbps};
