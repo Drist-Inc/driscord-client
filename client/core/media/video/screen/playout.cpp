@@ -22,6 +22,17 @@ namespace driscord::media::detail {
         Milliseconds target(double ms, Milliseconds low, Milliseconds high) {
             return Milliseconds(std::lround(std::clamp(ms, double(low.count()), double(high.count()))));
         }
+
+        Milliseconds recovery_step(uint32_t shortest_ticks, double reported_fps, bool fast_repair) {
+            // Gaps stretch the average. Keep room between adjacent render deadlines even at the fastest observed rate.
+            double fps = std::isfinite(reported_fps) && reported_fps > 0 ? reported_fps : 0.0;
+            if (shortest_ticks)
+                fps = std::max(fps, double(kVideoRtpClockHz) / shortest_ticks);
+            if (fps == 0.0)
+                fps = kMaxScreenFps;
+            const auto limit = fast_repair ? kScreenFastRepairStep : kScreenPlayoutRecoveryStep;
+            return target(std::floor(1000.0 * kScreenPlayoutMaxStepFraction / fps), 1ms, limit);
+        }
     } // namespace
 
     void ScreenPlayout::observe(uint32_t rtp_timestamp, Clock::time_point now, std::chrono::microseconds assembly) {
@@ -41,6 +52,8 @@ namespace driscord::media::detail {
         // describe the cadence of moving video.
         if (source >= kCaptureIdleRepeatEvery)
             return;
+        if (!cadence_.intervals || ticks < cadence_.shortest_ticks)
+            cadence_.shortest_ticks = ticks;
         cadence_.ticks += ticks;
         ++cadence_.intervals;
         if (assembly > 0ms) {
@@ -327,18 +340,19 @@ namespace driscord::media::detail {
             desired = target(rtt / 2 + frame, kScreenPlayoutModerateMin, kScreenPlayoutModerateMax);
         }
 
-        // A 3 ms deadband can hide a change in the repair budget or strand the last 2 ms of recovery.
+        // The deadband filters small increases. Applying it on recovery could skip the final bounded step.
         const auto deadband = fast_repair ? 0ms : kScreenPlayoutDeadband;
         if (desired > delay_ + deadband || (unstable && delay_ < unstable_min))
             delay_ = desired;
-        if (desired + deadband >= delay_) {
+        // A counter reset or a decoder drop on a clean path must not keep the network reserve indefinitely.
+        const bool interrupted = video->frames_dropped > before->dropped || video->freeze_count > before->freezes;
+        if (desired >= delay_ || (impaired && interrupted)) {
             hold_until_ = now + kScreenPlayoutHold;
             if (unstable && slow_repair)
                 hold_until_ += client_config::kStatsInterval;
         } else if (now >= hold_until_) {
-            // Large jumps can make queued frames miss WebRTC's decode deadline during repair.
-            const auto next = delay_ - (fast_repair ? kScreenFastRepairStep : kScreenPlayoutRecoveryStep);
-            delay_ = next <= desired + deadband ? desired : next;
+            const auto step = recovery_step(cadence.shortest_ticks, video->frames_per_second, fast_repair);
+            delay_ = std::max(desired, delay_ - step);
             hold_until_ = now + client_config::kStatsInterval;
         }
         return delay_;

@@ -26,6 +26,7 @@ namespace driscord::media {
         private:
             struct Cadence {
                 uint64_t ticks = 0;
+                uint32_t shortest_ticks = 0;
                 unsigned intervals = 0;
                 unsigned late = 0;
                 unsigned measured = 0;
