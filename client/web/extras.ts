@@ -1262,15 +1262,18 @@ export function mountExtras(client: Client, view: View) {
     picker.type="file"; picker.multiple=true;
     picker.onchange=()=>{ if(picker.files) attach(picker.files);picker.value=""; };
     get("attach").onclick=()=>picker.click();
-    input.onpaste=event=>{
-        if (!event.clipboardData || !canAcceptFiles()) return;
+    const chatPane=get("chat-pane");
+    chatPane.addEventListener("paste",event=>{
+        if (event.defaultPrevented || !event.clipboardData || !canAcceptFiles()) return;
+        const target = event.target as Element;
+        if (target !== input && target.closest("input,textarea,select,[contenteditable],dialog,[popover]")) return;
         const clip = clipboardAttachment(event.clipboardData);
         if (!clip) return;
         event.preventDefault();
         if (clip.kind === "files") attach(clip.files,true);
         else void pasteImage(clip.image);
-    };
-    const chatPane=get("chat-pane");
+        input.focus({preventScroll:true});
+    });
     const channelCards = mountChannelCards(chatPane, face, view.openChannel);
     const dropHint=text("div","Перетащите файлы сюда, чтобы прикрепить их");
     dropHint.className="chat-drop-hint";

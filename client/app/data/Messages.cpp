@@ -83,6 +83,12 @@ namespace {
     }
 
     QString text(const std::string& value) { return QString::fromStdString(value); }
+
+    bool composerAllowsAttachments(const Messages& messages) {
+        const auto state = messages.composer();
+        return messages.composing() != Messages::Composing::Edit &&
+               (state == Messages::Composer::Ready || state == Messages::Composer::Refused);
+    }
 } // namespace
 
 Messages::Messages(ApiClient* api,
@@ -255,7 +261,7 @@ Messages::Core::Listener Messages::listener() {
             [this] {
                 if (m_destroying)
                     return;
-                m_media->syncLocation(m_core.location(), m_core.thread_root());
+                m_media->syncLocation(m_core);
                 const auto root = m_core.thread_root().value_or(handlers::MessageId{});
                 if (root != m_threadRoot) {
                     m_threadRoot = root;
@@ -968,7 +974,7 @@ void Messages::showBlocks() {
 }
 
 void Messages::placed() {
-    m_media->syncLocation(m_core.location(), m_core.thread_root());
+    m_media->syncLocation(m_core);
     m_refused = false;
     m_cache->forgetShown();
     showTextChannels();
@@ -1317,7 +1323,7 @@ void Messages::loadOlder() { m_core.older(); }
 int Messages::remaining(const QString& text) const { return static_cast<int>(messages::remaining(text.toStdString())); }
 
 bool Messages::canSend(const QString& text, bool withFiles) const {
-    return m_core.can_send(text.toStdString(), withFiles);
+    return (!withFiles || !m_media->pendingPastes()) && m_core.can_send(text.toStdString(), withFiles);
 }
 
 bool Messages::forwarding() const { return m_core.forwarding() == Core::Forwarding::Sending; }
@@ -1374,7 +1380,10 @@ void Messages::forward(const QVariantMap& source, const QVariantMap& destination
 }
 
 void Messages::resetForward() { m_core.reset_forward(); }
-void Messages::send(const QString& text, bool withFiles) { m_core.send(text.toStdString(), withFiles); }
+void Messages::send(const QString& text, bool withFiles) {
+    if (!withFiles || !m_media->pendingPastes())
+        m_core.send(text.toStdString(), withFiles);
+}
 
 void Messages::edit(qlonglong messageId, const QString& text) {
     m_core.edit(handlers::MessageId{messageId}, text.toStdString());
@@ -1422,20 +1431,19 @@ void Messages::pickBrowserAttachments() {
 }
 
 bool Messages::attachClipboard() {
-    const auto state = composer();
     return m_media->attachClipboard(m_core,
                                     canAttach(),
-                                    state == Composer::Ready || state == Composer::Refused,
+                                    composerAllowsAttachments(*this),
                                     [self = QPointer<Messages>(this)](const QUrl& url) {
                                         if (!self || self->m_ended || self->m_core.ended())
                                             return;
-                                        if (!url.isEmpty())
+                                        if (!url.isEmpty() && self->canAttach() && composerAllowsAttachments(*self))
                                             self->attach(url);
                                         self->showUploads();
                                     });
 }
 
-void Messages::detach(int uploadId) { m_core.detach(static_cast<std::uint64_t>(uploadId)); }
+void Messages::detach(int uploadId) { m_media->detach(m_core, uploadId); }
 
 void Messages::stream(qlonglong attachmentId, AttachmentMediaPlayer* player) {
     m_media->stream(m_core, attachmentId, player);

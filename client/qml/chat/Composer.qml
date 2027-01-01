@@ -719,6 +719,10 @@ Item {
         root.readyUploads = ready;
     }
 
+    function isPaste(event): bool {
+        return input.isPaste(event);
+    }
+
     function focusInput() {
         input.focusInput();
     }

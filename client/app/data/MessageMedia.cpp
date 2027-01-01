@@ -192,8 +192,20 @@ MessageMedia::~MessageMedia() {
 
 RecordModel* MessageMedia::uploads() const { return m_uploads; }
 
-void MessageMedia::syncLocation(const handlers::MessageLocation& location,
-                                std::optional<handlers::MessageId> threadRoot) {
+std::size_t MessageMedia::pendingPastes() const {
+    return std::ranges::count_if(m_pendingPastes, [this](const PendingPaste& paste) {
+        return paste.location == m_location && paste.threadRoot == m_threadRoot;
+    });
+}
+
+std::size_t MessageMedia::availableUploads(const Core& core) const {
+    const auto used = core.uploads().size() + pendingPastes();
+    return used < Core::kMaxUploads ? Core::kMaxUploads - used : 0;
+}
+
+void MessageMedia::syncLocation(const Core& core) {
+    const auto location = core.location();
+    const auto threadRoot = core.thread_root();
     if (location == m_location && threadRoot == m_threadRoot)
         return;
     m_location = location;
@@ -203,6 +215,8 @@ void MessageMedia::syncLocation(const handlers::MessageLocation& location,
 #ifdef Q_OS_WASM
     m_browserDownloads.clear();
 #endif
+    if (!m_pendingPastes.isEmpty())
+        showUploads(core);
 }
 
 void MessageMedia::cancelCopy() {
@@ -278,12 +292,22 @@ void MessageMedia::attach(Core& core, const QUrl& file) {
     attachFile(core, info->path, info->name, info->size, file.isLocalFile() ? QUrl::fromLocalFile(info->path) : file);
 }
 
+void MessageMedia::detach(Core& core, int uploadId) {
+    if (uploadId >= 0)
+        return core.detach(static_cast<std::uint64_t>(uploadId));
+    const auto pasteId = static_cast<std::uint64_t>(-static_cast<std::int64_t>(uploadId));
+    if (m_pendingPastes.removeIf([pasteId](const PendingPaste& paste) { return paste.id == pasteId; }))
+        showUploads(core);
+}
+
 void MessageMedia::attachFile(Core& core,
                               const QString& path,
                               const QString& name,
                               qint64 size,
                               const QUrl& preview,
                               std::shared_ptr<QTemporaryFile> file) {
+    if (!availableUploads(core))
+        return;
     const auto before = core.uploads().size();
     core.attach(path.toStdString(), name.toStdString(), size);
     if (core.uploads().size() == before)
@@ -299,20 +323,39 @@ bool MessageMedia::attachClipboard(Core& core,
                                    bool canAttach,
                                    bool composerAllows,
                                    std::function<void(const QUrl&)> onSaved) {
+    if (!canAttach || !composerAllows)
+        return false;
     const auto* clipboard = QGuiApplication::clipboard();
     const auto* data = clipboard ? clipboard->mimeData() : nullptr;
-    if (!data || !canAttach || !composerAllows)
+    if (!data)
         return false;
-    const auto urls = data->urls();
+    const auto urls = data->hasUrls() ? data->urls() : QList<QUrl>{};
     if (!urls.isEmpty() &&
         std::ranges::all_of(urls, [](const QUrl& url) { return document_files::path(url).has_value(); })) {
         for (const auto& url : urls) attach(core, url);
         return true;
     }
-    if (!data->hasImage() || data->hasText() || !m_pasted || !m_pasted->isValid())
+    // Snipping Tool publishes the registered Windows PNG format. Take a snapshot
+    // while the clipboard is valid and decode it off the GUI thread.
+    QString pngFormat;
+#ifdef Q_OS_WIN
+    const auto windowsPng = QStringLiteral("application/x-qt-windows-mime;value=\"PNG\"");
+    if (data->hasFormat(windowsPng))
+        pngFormat = windowsPng;
+#endif
+    if (pngFormat.isEmpty() && data->hasFormat(QStringLiteral("image/png")))
+        pngFormat = QStringLiteral("image/png");
+    if (pngFormat.isEmpty() && !data->hasImage())
         return false;
-    const auto image = qvariant_cast<QImage>(data->imageData());
-    if (image.isNull()) {
+    if (!availableUploads(core))
+        return true;
+    auto png = pngFormat.isEmpty() ? QByteArray{} : data->data(pngFormat);
+    QImage image;
+    if (!png.startsWith("\x89PNG\r\n\x1a\n")) {
+        png.clear();
+        image = qvariant_cast<QImage>(data->imageData());
+    }
+    if ((png.isEmpty() && image.isNull()) || !m_pasted || !m_pasted->isValid()) {
         m_notices->show(trMsg("Could not attach the pasted image"));
         return true;
     }
@@ -331,12 +374,15 @@ bool MessageMedia::attachClipboard(Core& core,
     QThreadPool::globalInstance()->start([self = QPointer<MessageMedia>(this),
                                           onSaved = std::move(onSaved),
                                           pasted = m_pasted,
-                                          image,
+                                          image = std::move(image),
+                                          png = std::move(png),
                                           path,
                                           pasteId,
                                           location,
                                           threadRoot]() mutable {
-        const bool saved = image.save(path, "PNG");
+        if (!png.isEmpty())
+            image = QImage::fromData(png, "PNG");
+        const bool saved = !image.isNull() && image.save(path, "PNG");
         post([self, onSaved = std::move(onSaved), pasted, path, pasteId, location, threadRoot, saved] {
             if (!self || self->m_ended)
                 return;
@@ -364,7 +410,7 @@ bool MessageMedia::attachClipboard(Core& core,
 
 void MessageMedia::pickBrowserAttachments(Core& core, std::function<bool()> canPick) {
 #ifdef Q_OS_WASM
-    const auto available = Core::kMaxUploads - core.uploads().size();
+    const auto available = availableUploads(core);
     if (!available || m_attachmentPicker || !canPick())
         return;
     do {
@@ -378,7 +424,7 @@ void MessageMedia::pickBrowserAttachments(Core& core, std::function<bool()> canP
                 m_attachmentPicker = 0;
                 return;
             }
-            if (m_ended || !canPick() || core.uploads().size() >= Core::kMaxUploads)
+            if (m_ended || !canPick() || !availableUploads(core))
                 return;
             const auto filename = QString::fromUtf8(name);
             if (size == 0 || size > message_config::kFileBytes) {

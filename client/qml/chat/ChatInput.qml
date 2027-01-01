@@ -75,6 +75,10 @@ Flickable {
         background: null
         font.pixelSize: Math.round(Theme.fontLg * Theme.chatTextScale)
         Accessible.name: root.placeholderText
+        Keys.onShortcutOverride: event => {
+            if (root.isPaste(event))
+                event.accepted = true;
+        }
         Keys.onPressed: event => {
             if (event.matches(StandardKey.Undo)) {
                 root.undoText();
@@ -103,8 +107,13 @@ Flickable {
                     return;
                 }
             }
-            if (event.matches(StandardKey.Paste) && root.messages !== null && root.messages.attachClipboard()) {
-                event.accepted = true;
+            if (root.isPaste(event)) {
+                if (root.messages !== null && root.messages.attachClipboard()) {
+                    event.accepted = true;
+                } else if (!event.matches(StandardKey.Paste)) {
+                    input.paste();
+                    event.accepted = true;
+                }
                 return;
             }
             if (event.key === Qt.Key_Escape && root.cancellable) {
@@ -371,6 +380,12 @@ Flickable {
         root.mentionHistoryIndex = 0;
         root.settingSerializedText = false;
         root.serializedTextLoaded();
+    }
+
+    function isPaste(event): bool {
+        // Windows can report the layout character instead of V for the physical V key.
+        return event.matches(StandardKey.Paste)
+            || (Qt.platform.os === "windows" && event.modifiers === Qt.ControlModifier && event.nativeScanCode === 0x2f);
     }
 
     function focusInput() {

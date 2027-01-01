@@ -463,20 +463,27 @@ test("stream statistics follow the focused share and require its current video t
     assert.equal(focusedStream(tile(tracks[0]), tracks.slice(1)), undefined);
 });
 
-test("clipboard keeps text and real files separate from image-only paste", async () => {
+test("clipboard prefers image bytes over text and keeps local files intact", async () => {
     const {clipboardAttachment} = await importTypeScript("./chat/clipboard.ts");
     const png = {name:"image.png",type:"image/png"};
     const photo = {name:"picture.jpg",type:"image/jpeg"};
     const data = (files, ...types) => ({files,types,items:[]});
     assert.equal(clipboardAttachment(data([], "text/plain")), undefined);
-    assert.equal(clipboardAttachment(data([png], "Files","text/plain")), undefined);
+    assert.equal(clipboardAttachment(data([], "text/plain","text/html")), undefined);
     assert.equal(clipboardAttachment(data([], "text/uri-list")), undefined);
+    assert.deepEqual(clipboardAttachment(data([png],"Files","text/plain")), {kind:"image",image:png});
+    assert.deepEqual(clipboardAttachment(data([png],"Files","text/html","text/plain")), {kind:"image",image:png});
     assert.deepEqual(clipboardAttachment(data([png],"Files")), {kind:"image",image:png});
     assert.deepEqual(clipboardAttachment(data([photo],"Files")), {kind:"files",files:[photo]});
     assert.deepEqual(clipboardAttachment(data([png],"Files","text/uri-list","text/plain")), {kind:"files",files:[png]});
     assert.deepEqual(clipboardAttachment(data([png,photo],"Files")), {kind:"files",files:[png,photo]});
-    assert.deepEqual(clipboardAttachment({files:[],types:["Files"],
-        items:[{kind:"file",type:"image/jpeg",getAsFile:()=>photo}]}), {kind:"image",image:photo});
+    const text = {kind:"string",type:"text/html"};
+    const missing = {kind:"file",type:"image/png",getAsFile:()=>null};
+    const image = {kind:"file",type:"image/jpeg",getAsFile:()=>photo};
+    const mixed = {files:[],types:["Files","text/html","text/plain"]};
+    assert.equal(clipboardAttachment({...mixed,items:[text,missing]}), undefined);
+    assert.deepEqual(clipboardAttachment({...mixed,items:[text,missing,image]}), {kind:"image",image:photo});
+    assert.deepEqual(clipboardAttachment({...mixed,files:[png],items:[image]}), {kind:"image",image:png});
 });
 
 test("Web Locks reserve a message for one renderer even without shared storage", async t => {

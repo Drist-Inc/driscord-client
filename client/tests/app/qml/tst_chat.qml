@@ -2629,6 +2629,31 @@ UiTestCase {
         composer.destroy();
     }
 
+    function test_screenshotPasteFromHistoryKeepsTheDraftAndLeavesSearchAlone() {
+        channel();
+        messages.clipboardFiles = true;
+        messages.canAttach = true;
+        const view = chat();
+        const input = child(view, "chatInputArea");
+        tryCompare(input, "activeFocus", true);
+        input.text = "draft";
+        const history = child(view, "messageList");
+        history.forceActiveFocus();
+        tryCompare(history, "activeFocus", true);
+        keySequence(StandardKey.Paste);
+        compare(calls("attachClipboard").length, 1);
+        compare(input.text, "draft");
+        tryCompare(input, "activeFocus", true);
+        keySequence(StandardKey.Paste);
+        compare(calls("attachClipboard").length, 2);
+        compare(calls("send").length, 0);
+        view.openSearch();
+        tryCompare(child(view, "messageSearchInput"), "activeFocus", true);
+        keySequence(StandardKey.Paste);
+        compare(calls("attachClipboard").length, 2);
+        view.destroy();
+    }
+
     function test_theComposerCountsDownAndRefusesTextOverTheLimit() {
         channel();
         const composer = make("Composer", {

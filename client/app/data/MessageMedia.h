@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -31,8 +32,9 @@ public:
     ~MessageMedia() override;
 
     RecordModel* uploads() const;
+    std::size_t pendingPastes() const;
 
-    void syncLocation(const handlers::MessageLocation& location, std::optional<handlers::MessageId> threadRoot);
+    void syncLocation(const Core& core);
     void cancelCopy();
     void cancelAttachmentPicker();
 
@@ -40,6 +42,7 @@ public:
     void recordUploadFailure(const Core& core, const QString& problem, const QString& notice);
 
     void attach(Core& core, const QUrl& file);
+    void detach(Core& core, int uploadId);
     bool attachClipboard(Core& core, bool canAttach, bool composerAllows, std::function<void(const QUrl&)> onSaved);
     void pickBrowserAttachments(Core& core, std::function<bool()> canPick);
 
@@ -70,6 +73,7 @@ private:
         std::optional<handlers::MessageId> threadRoot;
     };
 
+    std::size_t availableUploads(const Core& core) const;
     void attachFile(Core& core,
                     const QString& path,
                     const QString& name,

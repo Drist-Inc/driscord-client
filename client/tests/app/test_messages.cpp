@@ -2182,6 +2182,95 @@ private slots:
         QCOMPARE(h.session->call()->channelId(), handlers::ChannelId{20});
     }
 
+    void pendingPasteBlocksSendingWithFilesAndCanBeCancelled() {
+        Chat h;
+        QVERIFY(h.openChat());
+        auto* messages = h.messages();
+        auto* uploads = messages->uploads();
+        QImage image(4, 4, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QGuiApplication::clipboard()->setImage(image);
+        QVERIFY(messages->attachClipboard());
+        QGuiApplication::clipboard()->clear();
+
+        QCOMPARE(uploads->count(), 1);
+        const int id = uploads->get(0).value("id").toInt();
+        QVERIFY(id < 0);
+        QVERIFY(!messages->canSend("caption"));
+        QVERIFY(messages->canSend("caption", false));
+        messages->send("caption");
+        QCOMPARE(messages->sending(), Messages::Sending::Idle);
+        messages->detach(id);
+        QCOMPARE(uploads->count(), 0);
+        QVERIFY(messages->canSend("caption"));
+
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(uploads->count(), 0);
+        QVERIFY(h.uploads.isEmpty());
+        QVERIFY(h.sends.isEmpty());
+    }
+
+    void pendingPasteReservesTheLastAttachmentSlot() {
+        Chat h;
+        QVERIFY(h.openChat());
+        auto* messages = h.messages();
+        auto* uploads = messages->uploads();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto file = QUrl::fromLocalFile(dir.filePath("note.txt"));
+        writeFile(file.toLocalFile(), 8, 0);
+        const auto last = Messages::maxUploads() - 1;
+        for (int i = 0; i < last; ++i) messages->attach(file);
+        QTRY_VERIFY(messages->canSend(""));
+        QCOMPARE(uploads->count(), last);
+
+        QImage image(4, 4, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QGuiApplication::clipboard()->setImage(image);
+        QVERIFY(messages->attachClipboard());
+        QVERIFY(messages->attachClipboard());
+        QGuiApplication::clipboard()->clear();
+        messages->attach(file);
+        QCOMPARE(uploads->count(), Messages::maxUploads());
+        QVERIFY(uploads->get(last).value("id").toInt() < 0);
+        QVERIFY(!messages->canSend(""));
+
+        QTRY_VERIFY(messages->canSend(""));
+        QCOMPARE(h.uploads.size(), Messages::maxUploads());
+        QVERIFY(uploads->get(last).value("id").toInt() > 0);
+        QVERIFY(uploads->get(last).value("name").toString().endsWith(QStringLiteral(".png")));
+    }
+
+    void pastedImagesStayOutOfEditsAndOtherThreads() {
+        Chat h;
+        h.page(kHistory, {message(1, 42, "original", stamp(0, 9, 0))}, false);
+        QVERIFY(h.openChat());
+        auto* messages = h.messages();
+        QImage image(4, 4, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QGuiApplication::clipboard()->setImage(image);
+        QVERIFY(messages->attachClipboard());
+        messages->startEdit(1);
+        QCOMPARE(messages->composing(), Messages::Composing::Edit);
+        QVERIFY(!messages->attachClipboard());
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(messages->uploads()->count(), 0);
+
+        messages->composeNew();
+        QVERIFY(messages->attachClipboard());
+        QGuiApplication::clipboard()->clear();
+        messages->openThread(1);
+        QVERIFY(messages->inThread());
+        QCOMPARE(messages->uploads()->count(), 0);
+        QVERIFY(messages->canSend("reply"));
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(messages->uploads()->count(), 0);
+        QVERIFY(h.uploads.isEmpty());
+    }
+
     void copiedFilesArePastedAsAttachments() {
         Chat h;
         QVERIFY(h.openChat());
@@ -2211,6 +2300,56 @@ private slots:
         QCOMPARE(messages->uploads()->count(), 2);
         QVERIFY(messages->uploads()->get(1).value("name").toString().endsWith(QStringLiteral(".png")));
         clipboard->clear();
+        QTRY_COMPARE(h.uploads.size(), 2);
+        const auto preview = QUrl(messages->uploads()->get(1).value("thumbnail").toString());
+        QCOMPARE(QImage(preview.toLocalFile()), image);
+    }
+
+    void screenshotPaste_data() {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<bool>("withText");
+        QTest::newRow("png-only") << QStringLiteral("image/png") << false;
+        QTest::newRow("browser") << QStringLiteral("image/png") << true;
+        QTest::newRow("qt-image-and-text") << QString() << true;
+        QTest::newRow("qt-image-fallback") << QStringLiteral("broken") << false;
+#ifdef Q_OS_WIN
+        QTest::newRow("snipping-tool") << QStringLiteral("application/x-qt-windows-mime;value=\"PNG\"") << false;
+#endif
+    }
+
+    void screenshotPaste() {
+        QFETCH(QString, format);
+        QFETCH(bool, withText);
+        Chat h;
+        QVERIFY(h.openChat());
+        auto* messages = h.messages();
+        auto* clipboard = QGuiApplication::clipboard();
+        QImage image(12, 9, QImage::Format_ARGB32);
+        image.fill(QColor(220, 5, 25, 180));
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&buffer, "PNG"));
+        auto* data = new QMimeData;
+        if (format == QStringLiteral("broken")) {
+            data->setData(QStringLiteral("image/png"), QByteArrayLiteral("invalid"));
+            data->setImageData(image);
+        } else if (format.isEmpty())
+            data->setImageData(image);
+        else
+            data->setData(format, png);
+        if (withText)
+            data->setText(QStringLiteral("https://example.org/picture.png"));
+        clipboard->setMimeData(data);
+        h.uploadReplies.append({.hold = true});
+        QVERIFY(messages->attachClipboard());
+        clipboard->clear();
+        QTRY_COMPARE(h.uploads.size(), 1);
+        QCOMPARE(messages->uploads()->count(), 1);
+        const auto preview = QUrl(messages->uploads()->get(0).value("thumbnail").toString());
+        QVERIFY(preview.isLocalFile());
+        QCOMPARE(QImage(preview.toLocalFile()), image);
+        QVERIFY(h.uploads[0].body.contains("filename=\"image-1.png\""));
     }
 
     void systemMessagesSayWhoCameOrWentAndStandAlone() {

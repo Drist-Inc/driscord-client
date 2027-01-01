@@ -210,6 +210,20 @@ Rectangle {
         }
     }
 
+    // Let editors handle their own paste. A click in history can leave the
+    // message list or a read-only message focused when returning from a snip.
+    Keys.onPressed: event => {
+        if (!composer.isPaste(event) || !root.attachable || composer.editing || !root.canFocusComposer())
+            return;
+        const item = root.Window.window?.activeFocusItem;
+        if (item instanceof TextInput || (item instanceof TextEdit && !item.readOnly))
+            return;
+        if (root.messages.attachClipboard()) {
+            event.accepted = true;
+            composer.focusInput();
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Copy]
         enabled: root.visible && root.selecting && !root.menuVisible && !root.forwardDialogVisible && !root.deleteSelectedDialogVisible
@@ -1611,10 +1625,14 @@ Rectangle {
         (emojiPickerLoader.item as ChatEmojiPicker)?.close();
     }
 
-    function focusComposer() {
-        if (!root.mobile && root.visible && !root.selecting && composer.inputAvailable && root.panel === ChatView.Panel.Closed
+    function canFocusComposer(): bool {
+        return !root.mobile && root.visible && !root.selecting && composer.inputAvailable && root.panel === ChatView.Panel.Closed
                 && !root.lightboxVisible && !root.menuVisible && !root.linkDialogVisible && !root.deleteDialogVisible && !root.emojiPickerVisible
-                && !root.notificationSettingsVisible)
+                && !root.notificationSettingsVisible && !root.forwardDialogVisible && !root.deleteSelectedDialogVisible;
+    }
+
+    function focusComposer() {
+        if (root.canFocusComposer())
             composer.focusInput();
     }
 
