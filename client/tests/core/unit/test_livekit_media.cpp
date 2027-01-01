@@ -3329,6 +3329,172 @@ namespace {
         EXPECT_FALSE(sample(26, 0.0, true));
     }
 
+    struct ScreenRecoveryTraffic {
+        LiveKitPort::Stats stats = dual_screen_stats();
+        detail::ScreenBitrateRecovery recovery;
+        int screen_bps = 9'709'835 + 16'183'059;
+        int budget_bps = screen_bps + 64'000;
+
+        ScreenRecoveryTraffic() {
+            stats.collected_at = utils::MetricsClock::time_point{};
+            stats.publisher.candidate_pair.available_outgoing_bitrate_bps = 3'500'000;
+            stats.publisher.candidate_pair.current_round_trip_time_seconds = 0.03;
+            auto& senders = stats.publisher.outbound;
+            senders[0].max_bitrate_bps = 9'709'835;
+            senders[1].max_bitrate_bps = 16'183'059;
+            auto& mic = senders.emplace_back();
+            mic.id = mic.mid = "mic";
+            stats.published[mic.mid] = livekit::MICROPHONE;
+            for (auto& sender : senders) {
+                sender.bytes_sent_available = sender.retransmitted_packets_sent_available = true;
+                sender.remote_report_time = 1s;
+                sender.remote_fraction_lost = 0.0;
+                sender.remote_packets_lost = 0;
+            }
+        }
+
+        bool sample(int payload_bps = 3'150'000) {
+            *stats.collected_at += 2s;
+            for (auto& sender : stats.publisher.outbound) {
+                *sender.remote_report_time += 2s;
+                const auto bytes =
+                    sender.is_video() ? int64_t(payload_bps) * *sender.max_bitrate_bps / screen_bps / 4 : 16'000;
+                sender.bytes_sent += bytes;
+                sender.packets_sent += bytes / (sender.is_video() ? 1100 : 160);
+            }
+            return recovery.update(stats, screen_bps, budget_bps, true);
+        }
+
+        void first_step() {
+            for (int i = 0; i < 2; ++i) {
+                EXPECT_FALSE(sample());
+                EXPECT_EQ(recovery.minimum_bps(), 0);
+            }
+            EXPECT_FALSE(sample());
+            EXPECT_EQ(recovery.minimum_bps(), 4'375'000);
+        }
+    };
+
+    TEST(LiveKitLayers, StaticScreenCanRecoverOnProvenTrafficWhileEstimateStaysLow) {
+        ScreenRecoveryTraffic path;
+        path.first_step();
+        int steps = 1;
+        for (int i = 0; i < 12; ++i) {
+            const int before = path.recovery.minimum_bps();
+            ASSERT_GT(before, 0);
+            ASSERT_LT(before, path.budget_bps);
+            if (path.sample(before * 9 / 10)) {
+                EXPECT_EQ(steps, 10);
+                EXPECT_EQ(i, 11);
+                EXPECT_GT(before, 24'000'000);
+                return;
+            }
+            const auto next = path.recovery.minimum_bps();
+            EXPECT_LE(next - before, std::min(before / 4, 3'000'000));
+            if (next > before)
+                ++steps;
+        }
+        FAIL() << "Fresh reports and increasing delivery never restored the nominal screen budget";
+    }
+
+    TEST(LiveKitLayers, HigherTransportEstimateAloneCannotConfirmAScreenStep) {
+        ScreenRecoveryTraffic path;
+        auto& streams = path.stats.publisher.outbound;
+        streams[0].max_bitrate_bps = 10'800'000;
+        streams[1].max_bitrate_bps = 18'000'000;
+        path.screen_bps = 28'800'000;
+        path.budget_bps = 32'064'000;
+        auto& estimate = path.stats.publisher.candidate_pair.available_outgoing_bitrate_bps;
+        estimate = 25'500'000;
+        for (int i = 0; i < 3; ++i) EXPECT_FALSE(path.sample(26'000'000));
+        ASSERT_EQ(path.recovery.minimum_bps(), 28'500'000);
+        estimate = path.recovery.minimum_bps();
+        for (int i = 0; i < 2; ++i) EXPECT_FALSE(path.sample(26'000'000));
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+        for (int i = 0; i < 60; ++i) EXPECT_FALSE(path.sample(26'000'000));
+    }
+
+    TEST(LiveKitLayers, LateEncoderGrowthCanConfirmNextStepOnlyOnFreshFeedback) {
+        ScreenRecoveryTraffic path;
+        path.first_step();
+        *path.stats.collected_at += 80ms;
+        EXPECT_FALSE(path.sample());
+        EXPECT_EQ(path.recovery.minimum_bps(), 4'375'000);
+        *path.stats.collected_at += 80ms;
+        EXPECT_FALSE(path.sample(3'937'500));
+        EXPECT_EQ(path.recovery.minimum_bps(), 5'468'750);
+        EXPECT_FALSE(path.sample(3'937'500));
+        EXPECT_FALSE(path.sample(3'937'500));
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+    }
+
+    TEST(LiveKitLayers, OneFreshReportAfterAGapCannotStartScreenRecovery) {
+        ScreenRecoveryTraffic path;
+        EXPECT_FALSE(path.sample());
+        *path.stats.publisher.outbound.front().remote_report_time -= 2s;
+        EXPECT_FALSE(path.sample());
+        EXPECT_FALSE(path.sample());
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+        EXPECT_FALSE(path.sample());
+        EXPECT_EQ(path.recovery.minimum_bps(), 4'375'000);
+    }
+
+    TEST(LiveKitLayers, MissingReportCannotExtendTheWaitForEncoderGrowth) {
+        ScreenRecoveryTraffic path;
+        path.first_step();
+        EXPECT_FALSE(path.sample());
+        ASSERT_GT(path.recovery.minimum_bps(), 0);
+        *path.stats.publisher.outbound.front().remote_report_time -= 2s;
+        EXPECT_FALSE(path.sample());
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+    }
+
+    TEST(LiveKitLayers, StrongAverageCannotHideADropBeforeRestoringScreenMinimums) {
+        ScreenRecoveryTraffic path;
+        path.first_step();
+        for (int i = 0; i < 9; ++i) EXPECT_FALSE(path.sample(path.recovery.minimum_bps() * 9 / 10));
+        ASSERT_GT(path.recovery.minimum_bps(), 24'000'000);
+        EXPECT_FALSE(path.sample(24'500'000));
+        EXPECT_FALSE(path.sample(24'500'000));
+        EXPECT_FALSE(path.sample(14'100'000));
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+    }
+
+    TEST(LiveKitLayers, ScreenStepRequiresFreshFeedbackAndHealthyVoiceAndVideo) {
+        const auto check = [](auto disturb) {
+            ScreenRecoveryTraffic path;
+            path.first_step();
+            disturb(path.stats);
+            EXPECT_FALSE(path.sample(3'937'500));
+            EXPECT_EQ(path.recovery.minimum_bps(), 0);
+            EXPECT_FALSE(path.recovery.last_step_sample());
+        };
+        check([](auto& s) { s.publisher.outbound.back().total_packet_send_delay_seconds += 3.0; });
+        check([](auto& s) { s.publisher.outbound[0].remote_fraction_lost = 0.02; });
+        check([](auto& s) { s.publisher.outbound[1].remote_packets_lost = 20; });
+        check([](auto& s) { s.publisher.outbound[1].retransmitted_packets_sent += 20; });
+        check([](auto& s) { s.publisher.outbound[1].bytes_sent_available = false; });
+        check([](auto& s) { s.publisher.outbound[1].mid = s.publisher.outbound[0].mid; });
+        check([](auto& s) { s.publisher.outbound.back().remote_report_time.reset(); });
+        check([](auto& s) { s.publisher.outbound.pop_back(); });
+        check([](auto& s) { s.publisher.candidate_pair.current_round_trip_time_seconds = 0.15; });
+        check([](auto& s) { s.publisher.candidate_pair.available_outgoing_bitrate_bps = 2'940'000; });
+        check([](auto& s) { *s.collected_at += 5s; });
+    }
+
+    TEST(LiveKitLayers, RepeatedMicrophoneReportCannotExtendOrConfirmStep) {
+        ScreenRecoveryTraffic path;
+        path.first_step();
+        const auto last = path.recovery.last_step_sample();
+        for (int i = 0; i < 3; ++i) {
+            *path.stats.publisher.outbound.back().remote_report_time -= 2s;
+            EXPECT_FALSE(path.sample(3'937'500));
+            if (i < 2)
+                EXPECT_EQ(path.recovery.last_step_sample(), last);
+        }
+        EXPECT_EQ(path.recovery.minimum_bps(), 0);
+    }
+
     TEST(LiveKitLayers, DualScreenHeadroomPreservesSplitChannelLimitAndSingleSender) {
         webrtc::RtpEncodingParameters primary, backup;
         const detail::ScreenEncodings pair{&primary, &backup};

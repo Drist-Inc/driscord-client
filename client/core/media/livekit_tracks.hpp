@@ -216,6 +216,37 @@ namespace driscord::media { namespace detail {
         double send_delay_seconds_ = 0;
         bool active_ = false;
     };
+
+    // Temporary transport minimum while the screen senders still have no minimum.
+    class ScreenBitrateRecovery final {
+    public:
+        [[nodiscard]] bool update(const LiveKitPort::Stats& stats, int screen_bps, int budget_bps, bool require_mic);
+        [[nodiscard]] int minimum_bps() const { return minimum_bps_; }
+        [[nodiscard]] auto last_step_sample() const { return minimum_bps_ ? sampled_at_ : std::nullopt; }
+
+    private:
+        using Clock = utils::MetricsClock;
+        struct Report {
+            [[nodiscard]] bool healthy(const OutboundRtpStream& stream) const;
+            void save(const OutboundRtpStream& stream);
+            std::string id;
+            std::chrono::microseconds time{};
+            uint64_t packets = 0;
+            uint64_t bytes = 0;
+            double delay = 0;
+            std::optional<int32_t> lost;
+            std::optional<uint64_t> retransmissions;
+        };
+        std::array<Report, 3> previous_{};
+        std::optional<Clock::time_point> sampled_at_;
+        Clock::time_point window_start_{};
+        unsigned intervals_ = 0;
+        double video_bits_ = 0;
+        double required_bps_ = 0;
+        std::optional<double> baseline_rtt_;
+        double last_capacity_ = 0;
+        int minimum_bps_ = 0;
+    };
     [[nodiscard]] int64_t participant_joined_at_ms(const livekit::ParticipantInfo& participant);
     [[nodiscard]] bool participant_is_older_connection(const livekit::ParticipantInfo& candidate,
                                                        const livekit::ParticipantInfo& current);

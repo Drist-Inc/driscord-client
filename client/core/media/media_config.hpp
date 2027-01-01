@@ -169,6 +169,14 @@ namespace driscord::media {
         inline constexpr auto kVoiceSendDelayHigh = std::chrono::milliseconds(60);
         inline constexpr auto kVoiceSendDelayLow = std::chrono::milliseconds(20);
         inline constexpr auto kVoiceRecovery = std::chrono::seconds(6);
+        inline constexpr auto kScreenRecoveryStart = std::chrono::seconds(4);
+        inline constexpr auto kScreenRecoveryStep = std::chrono::seconds(2);
+        inline constexpr auto kScreenRecoveryConfirm = std::chrono::seconds(6);
+        inline constexpr int kScreenRecoveryMaxStepBps = 3'000'000;
+        inline constexpr double kScreenRecoveryGrowth = 0.25;
+        inline constexpr double kScreenRecoveryEstimateDrop = 0.15;
+        inline constexpr double kScreenRecoveryPayloadShare = 0.85;
+        inline constexpr auto kScreenRecoveryQueueLimit = std::chrono::milliseconds(40);
         inline constexpr auto kNegotiationTimeout = std::chrono::seconds(15);
         inline constexpr auto kPreviewRenewInterval = std::chrono::seconds(1);
         inline constexpr auto kPreviewLease = std::chrono::seconds(3);

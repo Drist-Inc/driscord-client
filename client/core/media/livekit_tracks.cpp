@@ -351,6 +351,153 @@ namespace driscord::media::detail {
         }
     }
 
+    bool ScreenBitrateRecovery::Report::healthy(const OutboundRtpStream& stream) const {
+        using namespace livekit_config;
+        const bool video = stream.is_video();
+        if (stream.id != id || *stream.remote_report_time < time ||
+            *stream.remote_report_time - time > kScreenStatsStale || stream.packets_sent <= packets ||
+            (video && stream.bytes_sent <= bytes))
+            return false;
+        const auto sent = stream.packets_sent - packets;
+        const auto average = std::chrono::duration<double>((stream.total_packet_send_delay_seconds - delay) / sent);
+        if (!(average >= average.zero() && average <= (video ? kScreenRecoveryQueueLimit : kVoiceSendDelayLow)))
+            return false;
+        const double tolerated = sent * kDualScreenLossLow;
+        if (lost && stream.remote_packets_lost && int64_t(*stream.remote_packets_lost) - *lost > tolerated)
+            return false;
+        return !video || !retransmissions ||
+               (stream.retransmitted_packets_sent_available && stream.retransmitted_packets_sent >= *retransmissions &&
+                stream.retransmitted_packets_sent - *retransmissions <= tolerated);
+    }
+
+    void ScreenBitrateRecovery::Report::save(const OutboundRtpStream& stream) {
+        id = stream.id;
+        time = *stream.remote_report_time;
+        packets = stream.packets_sent;
+        bytes = stream.bytes_sent;
+        delay = stream.total_packet_send_delay_seconds;
+        lost = stream.remote_packets_lost;
+        if (stream.retransmitted_packets_sent_available)
+            retransmissions = stream.retransmitted_packets_sent;
+    }
+
+    bool
+    ScreenBitrateRecovery::update(const LiveKitPort::Stats& stats, int screen_bps, int budget_bps, bool require_mic) {
+        using namespace livekit_config;
+        const auto release = [this] {
+            *this = {};
+            return false;
+        };
+        // A forced minimum also raises the estimate. Stay below the natural recovery threshold.
+        const int ceiling = std::min(screen_bps, budget_bps - budget_bps / 20);
+        const auto capacity = stats.publisher.candidate_pair.available_outgoing_bitrate_bps;
+        if (!stats.collected_at || ceiling <= 0 || !capacity || !std::isfinite(*capacity) || *capacity <= 0 ||
+            *capacity >= budget_bps || (!minimum_bps_ && *capacity >= ceiling) ||
+            *capacity < last_capacity_ * (1 - kScreenRecoveryEstimateDrop))
+            return release();
+
+        // Match every active screen sender against the caps actually applied by the publisher.
+        std::array<const OutboundRtpStream*, 3> streams{};
+        int64_t reported_bps = 0;
+        for (const auto& stream : stats.publisher.outbound) {
+            const auto binding = stats.published.find(stream.mid);
+            if (binding == stats.published.end())
+                continue;
+            if (binding->second == livekit::MICROPHONE && stream.audio()) {
+                if (streams[2])
+                    return release();
+                streams[2] = &stream;
+            } else if (binding->second == livekit::SCREEN_SHARE && stream.video() &&
+                       stream.max_bitrate_bps.value_or(0) > 0) {
+                if (streams[1] || (streams[0] && streams[0]->mid == stream.mid))
+                    return release();
+                streams[streams[0] ? 1 : 0] = &stream;
+                reported_bps += *stream.max_bitrate_bps;
+            }
+        }
+        if (reported_bps != screen_bps || (require_mic && !streams[2]))
+            return release();
+        if (streams[1] && streams[1]->mid < streams[0]->mid)
+            std::swap(streams[0], streams[1]);
+
+        const auto now = *stats.collected_at;
+        if (sampled_at_ && (now <= *sampled_at_ || now - *sampled_at_ > kScreenStatsStale))
+            return release();
+        if (const auto rtt = stats.publisher.candidate_pair.current_round_trip_time_seconds) {
+            if (!std::isfinite(*rtt) || *rtt < 0 ||
+                (baseline_rtt_ && std::chrono::duration<double>(*rtt - *baseline_rtt_) > kVoiceSendDelayHigh))
+                return release();
+            baseline_rtt_ = std::min(*rtt, baseline_rtt_.value_or(*rtt));
+        }
+
+        bool repeated = false;
+        for (size_t i = 0; i < streams.size(); ++i) {
+            const auto* stream = streams[i];
+            const auto& last = previous_[i];
+            if (!stream) {
+                if (!last.id.empty())
+                    return release();
+                continue;
+            }
+            if (stream->id.empty() || !stream->remote_report_time || !stream->remote_fraction_lost ||
+                !(*stream->remote_fraction_lost >= 0 && *stream->remote_fraction_lost <= kDualScreenLossLow) ||
+                (stream->is_video() && !stream->bytes_sent_available) || (sampled_at_ && !last.healthy(*stream)))
+                return release();
+            if (sampled_at_ && *stream->remote_report_time == last.time)
+                repeated = true;
+        }
+        const bool intermediate = minimum_bps_ > 0 && minimum_bps_ < ceiling;
+        // A missing report must not extend the grace period for a slow encoder.
+        if (repeated) {
+            if (intermediate && intervals_ && now - window_start_ >= 2 * kScreenRecoveryStep)
+                return release();
+            return false;
+        }
+        double bits = 0;
+        for (size_t i = 0; i < streams.size(); ++i) {
+            if (!streams[i])
+                continue;
+            if (sampled_at_ && streams[i]->is_video())
+                bits += 8.0 * (streams[i]->bytes_sent - previous_[i].bytes);
+            previous_[i].save(*streams[i]);
+        }
+        const auto previous_sample = sampled_at_;
+        if (!sampled_at_)
+            window_start_ = now;
+        else
+            ++intervals_;
+        sampled_at_ = now;
+        last_capacity_ = *capacity;
+        video_bits_ += bits;
+
+        // Confirm growth with actual payload on the local sampling clock, never with RTCP timestamps.
+        const auto elapsed = now - window_start_;
+        const auto wait = intermediate   ? kScreenRecoveryStep
+                          : minimum_bps_ ? kScreenRecoveryConfirm
+                                         : kScreenRecoveryStart;
+        if (elapsed < wait || (!intermediate && intervals_ < 2))
+            return false;
+        // An encoder may need one poll to apply the new rate. Check the next interval independently.
+        const double latest = bits / std::chrono::duration<double>(now - *previous_sample).count();
+        const double delivered = intermediate ? latest : video_bits_ / std::chrono::duration<double>(elapsed).count();
+        const int base = minimum_bps_ ? minimum_bps_ : static_cast<int>(*capacity);
+        const double required = std::max(base * kScreenRecoveryPayloadShare, required_bps_);
+        if (delivered < required || latest < required) {
+            if (intermediate && elapsed < 2 * kScreenRecoveryStep)
+                return false;
+            return release();
+        }
+        if (minimum_bps_ == ceiling)
+            return true;
+        const int step = std::min(static_cast<int>(base * kScreenRecoveryGrowth), kScreenRecoveryMaxStepBps);
+        minimum_bps_ = std::min(ceiling, base + step);
+        required_bps_ = delivered + (minimum_bps_ - base) / 3.0;
+        window_start_ = now;
+        intervals_ = 0;
+        video_bits_ = 0;
+        return false;
+    }
+
     int64_t participant_joined_at_ms(const livekit::ParticipantInfo& participant) {
         if (participant.joined_at_ms() > 0)
             return participant.joined_at_ms();

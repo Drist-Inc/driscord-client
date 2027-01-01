@@ -322,6 +322,7 @@ namespace driscord::media {
 
             void reset_publisher_budget();
             void update_screen_protection(const LiveKitPort::Stats& stats, webrtc::PeerConnectionInterface* pc);
+            [[nodiscard]] auto recovery_sample() const { return screen_recovery_.last_step_sample(); }
             void retry_hardware(const LiveKitPort::Stats& stats, WebRtcRuntime::Impl& runtime);
             void update_capture_diagnostics(bool active) const;
             void clear();
@@ -430,9 +431,12 @@ namespace driscord::media {
             VideoBitrateMode video_bitrate_mode_ = kDefaultVideoBitrateMode;
             detail::ScreenVoiceProtection screen_voice_protection_;
             detail::DualScreenProtection dual_screen_protection_;
+            detail::ScreenBitrateRecovery screen_recovery_;
             std::optional<int> dual_headroom_bps_;
             std::optional<int> publisher_min_bitrate_bps_;
             int publisher_media_budget_bps_ = 0;
+            int publisher_screen_bps_ = 0;
+            bool publisher_protected_ = false;
             handlers::ChannelMedia channel_media_;
         };
 

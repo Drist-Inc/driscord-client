@@ -276,6 +276,7 @@ namespace driscord::media {
             return;
         }
         latest_stats.reset();
+        publications.update_screen_protection({}, publisher_pc());
         state = State::Resuming;
         ready_wait = 0;
         transport_connected = false;
@@ -1502,6 +1503,13 @@ namespace driscord::media {
             notify(callbacks.on_hybrid_tile_fallback);
         }
         publications.update_screen_protection(value, publisher_pc());
+        // Maintenance waits for both GetStats callbacks. A stalled callback must not pin a temporary minimum.
+        if (const auto sample = publications.recovery_sample(); sample && sample == value.collected_at) {
+            after(kScreenStatsStale, [this, attempt = signal_attempt, sample] {
+                if (state == State::Joined && attempt == signal_attempt && publications.recovery_sample() == sample)
+                    publications.update_screen_protection({}, publisher_pc());
+            });
+        }
         publications.retry_hardware(value, *runtime);
         log_stats(value);
         latest_stats = std::move(value);
