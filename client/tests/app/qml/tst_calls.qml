@@ -1576,24 +1576,26 @@ UiTestCase {
             call.toggleFocus(App.TileKind.Stream, "p1");
             const tile = child(panel, "expandedTile");
             const viewers = child(tile, "streamViewersButton");
+            const bottom = child(tile, "tileControls");
             const title = child(tile, "classicStreamTitlebar");
             const mode = child(title, "classicCrtModeButton");
-            for (const theme of ["dark", "classic-98-graphite"]) {
-                Theme.applyAppearance({}, "dark", theme);
+            for (const theme of ["light", "dark", "classic-98-graphite"]) {
+                Theme.applyAppearance({}, theme === "light" ? "light" : "dark", theme);
                 tryVerify(() => {
                     if (!viewers.visible || !popOut.visible || popOut.parent === home)
                         return false;
                     const left = viewers.mapToItem(tile, viewers.width, 0);
                     const right = popOut.mapToItem(tile, 0, 0);
+                    const lowerEdge = bottom.mapToItem(tile, bottom.width, bottom.height);
                     return left.y === right.y && viewers.height === popOut.height
                         && Math.abs(right.x - left.x - Theme.space8) < 0.01
-                        && (!title.visible || right.y >= title.y + title.height);
+                        && Math.abs(right.x + popOut.width - lowerEdge.x) < 0.01
+                        && Math.abs(tile.width - lowerEdge.x - Theme.space12) < 0.01
+                        && Math.abs(right.y - tile.classicTitleHeight - (tile.height - lowerEdge.y)) < 0.01;
                 });
             }
             verify(title.visible);
-            tryVerify(() => mode.width > 0
-                && Math.abs(title.width - mode.mapToItem(title, mode.width, 0).x - Theme.space4) <= 1);
-            tryVerify(() => Math.abs(mode.mapToItem(tile, mode.width, 0).x
+            tryVerify(() => mode.width > 0 && Math.abs(mode.mapToItem(tile, mode.width, 0).x
                 - popOut.mapToItem(tile, popOut.width, 0).x) <= 0.5);
             endStream("p1");
             const ended = child(panel, "expandedTile");

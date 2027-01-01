@@ -49,6 +49,7 @@ Rectangle {
     property real panY: 0
     readonly property real maxZoom: 4
     readonly property int actionSize: Platform.isMobile ? 44 : Theme.controlHeightCompact
+    readonly property int controlInset: Theme.space12
     // Keep the decoded avatar shared across tile sizes and the stream placeholder.
     readonly property int avatarSourcePixelSize: 512
     readonly property real topSafeInset: Platform.isMobile && root.fullscreen ? root.SafeArea.margins.top : 0
@@ -364,11 +365,10 @@ Rectangle {
         }
 
         RowLayout {
-            id: classicTitleRow
             anchors {
                 fill: parent
                 leftMargin: Theme.space8
-                rightMargin: Theme.space4
+                rightMargin: root.controlInset - classicMonitorTitlebar.anchors.rightMargin
             }
             spacing: Theme.space8
 
@@ -675,9 +675,8 @@ Rectangle {
         spacing: Theme.space8
         anchors {
             top: parent.top
-            right: root.classicMonitorChrome ? classicMonitorTitlebar.right : parent.right
-            topMargin: root.contentInset + root.topSafeInset + root.classicTitleHeight
-            rightMargin: root.classicMonitorChrome ? classicTitleRow.anchors.rightMargin : root.contentInset + root.rightSafeInset
+            right: tileControls.right
+            topMargin: root.controlInset + root.topSafeInset + root.classicTitleHeight
         }
         StreamViewers {
             id: viewersButton
@@ -734,7 +733,12 @@ Rectangle {
             && (Platform.isMobile ? root.fullscreen || root.touchControlsVisible
                                   : !root.ended && (tileHover.hovered || shareSettingsButton.visualFocus || pictureInPictureButton.visualFocus))
         spacing: Theme.space8
-        anchors { right: parent.right; bottom: parent.bottom; bottomMargin: Theme.space12 + root.bottomOverlayInset; rightMargin: Theme.space12 + root.rightSafeInset }
+        anchors {
+            right: parent.right
+            bottom: parent.bottom
+            bottomMargin: root.controlInset + root.bottomOverlayInset
+            rightMargin: root.controlInset + root.rightSafeInset
+        }
 
         TileControl {
             objectName: "collapseTileButton"
