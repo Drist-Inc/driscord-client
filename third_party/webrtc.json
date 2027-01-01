@@ -1,25 +1,25 @@
 {
   "repository": "Drist-Inc/webrtc",
-  "release": "v160-driscord.10",
-  "revision": "211b6bb06709e6ede7bec4ca844067a53b03d635",
+  "release": "v160-driscord.12",
+  "revision": "156d64f93a88e5ca27179a02c29110ff72548899",
   "targets": {
     "linux": {
-      "sha256": "2fe14b4fb21beaca52950dec874c8060bf9327f1ca6de739d27bfdd5196f1e3e",
-      "archive_sha256": "9a9deb56c1f02ea8125263f5bb6d48b511071ab18cf8488ff98855068d8e6708"
+      "sha256": "aea7d9532bda84949dcbd8a3bc9a83385f2f33d9c45b68e8a717ef9825f39333",
+      "archive_sha256": "593ada1883aac691455b03173e67af1b23e2d537fe2d99daaf2b92e511cb2126"
     },
     "windows": {
-      "sha256": "592298ea3dc62c5520453c5b9e7f88fb1ac00192d0042279f4210ae52190fc8c",
-      "archive_sha256": "d95e42ebab356771b3c80cb69345648e961a4edd329039f52fea3eccac8502b0",
+      "sha256": "6819e7b4d39af83171a9a6ae4aea81014a4ca12e2e2d5a25f6d91a86a1bd4597",
+      "archive_sha256": "329ef7b34188631f4a9bd0a1139e7f8a9dd68d9a3b6e650848f99af13d70290e",
       "builtins_sha256": "5466f692b3dbf40e0f37462e6a5818dc18d6340efbefa44f213337211c6c8ff2"
     },
     "mac": {
-      "sha256": "7c25edcbf64c7ba70f76d8d5f7b40869b54289084a2992207f9bb4c805ea759d",
-      "archive_sha256": "6bbcfa5d1328f63e23267bb456f0fb8baafa08da2e3e98a64a20c92793001662",
+      "sha256": "4fe610b1e4f0fec68b3924d3ecb16377d00767feccc25abd4e4fe970831441b3",
+      "archive_sha256": "f19e6e03f1d68e56f096ac60f19c17842b258a21bc3678b51444b449da0bc77a",
       "builtins_sha256": "6060485df30f9f124a74f8a96dd8ed8a3bf9bfa050c8c908cc8dce3c854681c1"
     },
     "android": {
-      "sha256": "85b1553a68bdaf8c16c65e21ebd4c017c109732bdf3be38e655f807603e9467b",
-      "archive_sha256": "0c8fa82dd172cf00ce4b558621b891aca708344e564d37bf92128a8abb1234ec",
+      "sha256": "cd1b7e677cae4d2886d13ad266ec592c4cf981209feded609486508b3556239a",
+      "archive_sha256": "3d3e3faa3d652ca2a12cc1ae99980c8b67677d3572ac4d649d7a323dd32609af",
       "jar_sha256": "7cf7b6377b6d7608e9d70e83761e9d4f13ebe88f5aebe4ed14f1a9c2a72a84aa",
       "builtins_sha256": "5b0e41d7349c806c1c0079f37d3093376a934e3992df17eaa4c67eb8177b6265"
     }
