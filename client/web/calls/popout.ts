@@ -64,6 +64,7 @@ export function callPopOut(stage: HTMLElement, onChange: (detached: boolean) => 
         const root = popup.document.documentElement;
         root.lang = document.documentElement.lang;
         root.dataset.theme = document.documentElement.dataset.theme ?? "";
+        root.dataset.themeId = document.documentElement.dataset.themeId ?? "";
         root.style.cssText = document.documentElement.style.cssText;
         popup.document.body.className = document.body.className;
     }
@@ -186,7 +187,7 @@ export function callPopOut(stage: HTMLElement, onChange: (detached: boolean) => 
             chatToggle.hidden = true;
             host.append(chatToggle);
             syncTheme();
-            observer.observe(document.documentElement, {attributes: true, attributeFilter: ["style", "data-theme", "lang"]});
+            observer.observe(document.documentElement, {attributes: true, attributeFilter: ["style", "data-theme", "data-theme-id", "lang"]});
             observer.observe(document.body, {attributes: true, attributeFilter: ["class"]});
             if (app) observer.observe(app, {attributes: true, attributeFilter: ["data-voice-chat-available", "data-voice-chat-open"]});
             doc.addEventListener("pointerdown", event => {

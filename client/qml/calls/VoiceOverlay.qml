@@ -241,9 +241,9 @@ OverlayWindow {
     Rectangle {
         anchors.fill: parent
         visible: root.editing
-        color: Theme.overlayPanel
+        color: Theme.classicChrome ? Theme.bgSecondary : Theme.overlayPanel
         border { width: 2; color: Theme.brand }
-        radius: Theme.radiusControl
+        radius: Theme.cornerRadius(Theme.radiusControl)
     }
 
     MouseArea {
@@ -280,7 +280,7 @@ OverlayWindow {
             objectName: "overlayEditDoneButton"
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
             icon.source: "qrc:/icons/check.svg"
-            iconColor: Theme.textOnAccent
+            iconColor: Theme.classicChrome ? Theme.textStrong : Theme.textOnAccent
             Accessible.name: qsTr("Done editing overlay")
             ToolTip.visible: hovered
             ToolTip.text: qsTr("Done")
@@ -318,6 +318,19 @@ OverlayWindow {
         }
     }
 
+    component OverlayPlate: Rectangle {
+        implicitHeight: root.avatarSize
+        radius: Theme.cornerRadius(Theme.radiusSurface * root.rowScale)
+        color: Theme.classicChrome ? Theme.classicCrtBg : Theme.overlayPanel
+
+        ClassicBevel {
+            anchors.fill: parent
+            visible: Theme.classicChrome
+            raised: false
+            singleLine: true
+        }
+    }
+
     ColumnLayout {
         id: content
         x: root.framePadding
@@ -326,13 +339,10 @@ OverlayWindow {
         height: root.hudHeight
         spacing: root.rowSpacing
 
-        Rectangle {
+        OverlayPlate {
             id: connectionStatus
             visible: root.call !== null && !root.call.connected
             implicitWidth: connectionLabel.implicitWidth + 2 * root.rowPadding
-            implicitHeight: root.avatarSize
-            color: Theme.overlayPanel
-            radius: Theme.radiusSurface * root.rowScale
             Layout.alignment: root.atLeft ? Qt.AlignLeft : Qt.AlignRight
             Layout.maximumWidth: Math.max(0, root.hudWidth - 2 * root.rowInset)
             Layout.leftMargin: root.rowInset
@@ -344,7 +354,7 @@ OverlayWindow {
                 anchors { fill: parent; leftMargin: root.rowPadding; rightMargin: root.rowPadding }
                 text: root.call && root.call.state === App.Call.Reconnecting ? qsTr("Reconnecting") : qsTr("Connecting")
                 textFormat: Text.PlainText
-                color: Theme.yellow
+                color: Theme.classicChrome ? Theme.classicCrtWarn : Theme.yellow
                 font.pixelSize: root.captionSize
                 font.weight: Font.DemiBold
                 verticalAlignment: Text.AlignVCenter
@@ -369,20 +379,17 @@ OverlayWindow {
                 animating: false
                 anchors.verticalCenter: parent.verticalCenter
             }
-            Rectangle {
+            OverlayPlate {
                 objectName: "overlayPreviewNameplate"
                 width: Math.min(previewLabel.implicitWidth + 2 * root.rowPadding,
                     Math.max(0, root.hudWidth - root.avatarSize - root.rowPadding - 2 * root.rowInset))
-                height: root.avatarSize
-                radius: Theme.radiusSurface * root.rowScale
-                color: Theme.overlayPanel
                 anchors.verticalCenter: parent.verticalCenter
                 Text {
                     id: previewLabel
                     anchors { fill: parent; leftMargin: root.rowPadding; rightMargin: root.rowPadding }
                     text: root.previewName
                     textFormat: Text.PlainText
-                    color: Theme.textOnAccent
+                    color: Theme.classicChrome ? Theme.classicCrtText : Theme.textOnAccent
                     font { pixelSize: root.captionSize; weight: Font.DemiBold }
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -437,14 +444,11 @@ OverlayWindow {
                         animateWhileInactive: true
                         size: root.avatarSize
                     }
-                    Rectangle {
+                    OverlayPlate {
                         objectName: "overlayNameplate"
                         implicitWidth: nameContent.implicitWidth + 2 * root.rowPadding
                         width: Math.min(implicitWidth, Math.max(0, participants.width
                             - root.avatarSize - root.rowPadding - 2 * root.rowInset))
-                        height: root.avatarSize
-                        color: Theme.overlayPanel
-                        radius: Theme.radiusSurface * root.rowScale
 
                         RowLayout {
                             id: nameContent
@@ -455,7 +459,7 @@ OverlayWindow {
                                 objectName: "overlayParticipantName"
                                 text: participant.label
                                 textFormat: Text.PlainText
-                                color: Theme.textOnAccent
+                                color: Theme.classicChrome ? Theme.classicCrtText : Theme.textOnAccent
                                 font.pixelSize: root.captionSize
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
@@ -466,7 +470,7 @@ OverlayWindow {
                                 objectName: "overlayStreamingIcon"
                                 visible: participant.streaming
                                 source: "qrc:/icons/monitor.svg"
-                                color: Theme.green
+                                color: Theme.classicChrome ? Theme.classicCrtPrimary : Theme.green
                                 size: root.iconSize
                                 Accessible.role: Accessible.Graphic
                                 Accessible.name: qsTr("Streaming")
@@ -475,14 +479,14 @@ OverlayWindow {
                                 objectName: "overlayMutedIcon"
                                 visible: participant.voice !== App.VoiceMode.Active
                                 source: "qrc:/icons/mic-off.svg"
-                                color: Theme.red
+                                color: Theme.classicChrome ? Theme.classicCrtCrit : Theme.red
                                 size: root.iconSize
                             }
                             IconBox {
                                 objectName: "overlayDeafenedIcon"
                                 visible: participant.voice === App.VoiceMode.Deafened
                                 source: "qrc:/icons/headphones-off.svg"
-                                color: Theme.red
+                                color: Theme.classicChrome ? Theme.classicCrtCrit : Theme.red
                                 size: root.iconSize
                             }
                         }
@@ -491,14 +495,11 @@ OverlayWindow {
             }
         }
 
-        Rectangle {
+        OverlayPlate {
             id: overflow
             objectName: "overlayOverflow"
             visible: root.hudMetrics.overflowVisible
             implicitWidth: overflowLabel.implicitWidth + 2 * root.rowPadding
-            implicitHeight: root.avatarSize
-            color: Theme.overlayPanel
-            radius: Theme.radiusSurface * root.rowScale
             Layout.alignment: root.atLeft ? Qt.AlignLeft : Qt.AlignRight
             Layout.maximumWidth: Math.max(0, root.hudWidth - 2 * root.rowInset)
             Layout.leftMargin: root.rowInset
@@ -509,7 +510,7 @@ OverlayWindow {
                 anchors { fill: parent; leftMargin: root.rowPadding; rightMargin: root.rowPadding }
                 text: qsTr("+%1 more").arg(root.hiddenCount)
                 textFormat: Text.PlainText
-                color: Theme.textMuted
+                color: Theme.classicChrome ? Theme.classicCrtText : Theme.textMuted
                 font.pixelSize: root.captionSize
                 font.weight: Font.DemiBold
                 verticalAlignment: Text.AlignVCenter

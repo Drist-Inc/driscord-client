@@ -6,7 +6,7 @@ import QtQuick.Window as QuickWindow
 import driscord
 import driscord as App
 
-Button {
+IconButton {
     id: root
 
     required property App.AvatarTint avatarTint
@@ -14,9 +14,12 @@ Button {
     readonly property var hostWindow: QuickWindow.Window.window
     readonly property int viewerCount: viewers.length
 
-    implicitWidth: countRow.implicitWidth + 16
-    implicitHeight: 28
-    padding: Theme.space8
+    implicitWidth: countRow.implicitWidth + 2 * Theme.space8
+    implicitHeight: Theme.dp(28)
+    horizontalPadding: Theme.space8
+    iconColor: down ? Theme.textStrong : Theme.textOnAccent
+    restColor: Theme.scrim
+    hoverColor: Theme.overlayPanel
     hoverEnabled: true
     Accessible.name: qsTr("Viewers (%1)").arg(viewerCount)
     Loader {
@@ -30,24 +33,19 @@ Button {
     onClicked: viewersPopup.visible ? viewersPopup.close() : viewersPopup.open()
     onVisibleChanged: if (!visible) viewersPopup.close()
 
-    background: Rectangle {
-        radius: Theme.radiusControl
-        color: root.hovered ? Theme.overlayPanel : Theme.scrim
-    }
-
     contentItem: Row {
         id: countRow
         spacing: Theme.space8
         IconBox {
             source: "qrc:/icons/eye.svg"
-            color: Theme.textOnAccent
-            size: 16
+            color: root.iconColor
+            size: Theme.dp(16)
             anchors.verticalCenter: countRow.verticalCenter
         }
         Text {
             textFormat: Text.PlainText
             text: root.viewerCount
-            color: Theme.textOnAccent
+            color: root.iconColor
             font { pixelSize: Theme.fontCaption; weight: Font.Medium }
             anchors.verticalCenter: countRow.verticalCenter
         }
@@ -70,10 +68,15 @@ Button {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         background: Rectangle {
-            radius: Theme.radiusSurface
+            radius: Theme.cornerRadius(Theme.radiusSurface)
             color: Theme.popup
             border.color: Theme.popupBorder
-            border.width: Theme.popupOutlineWidth
+            border.width: Theme.classicChrome ? 0 : Theme.popupOutlineWidth
+
+            ClassicBevel {
+                anchors.fill: parent
+                visible: Theme.classicChrome
+            }
         }
 
         contentItem: ColumnLayout {

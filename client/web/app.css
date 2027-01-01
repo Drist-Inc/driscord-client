@@ -653,6 +653,7 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     --classic-light:#ffffff; --classic-inner-light:#eeeeee; --classic-inner-dark:#808080; --classic-dark:#404040;
     --classic-title-start:#000080; --classic-title-end:#0670ad; --classic-title-text:#ffffff;
     --classic-field:#ffffff; --classic-led:#28ee5c; --link-text:#000080;
+    --classic-crt-bg:#071209; --classic-crt-text:#9ef6b4; --classic-crt-warn:#d6a21c; --classic-crt-crit:#e40000;
     --classic-bevel-out:inset 1px 1px 0 var(--classic-light), inset -1px -1px 0 var(--classic-dark), inset 2px 2px 0 var(--classic-inner-light), inset -2px -2px 0 var(--classic-inner-dark);
     --classic-bevel-in:inset 1px 1px 0 var(--classic-inner-dark), inset -1px -1px 0 var(--classic-light), inset 2px 2px 0 var(--classic-dark), inset -2px -2px 0 var(--classic-inner-light);
 }
@@ -660,6 +661,7 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     --classic-light:#626975; --classic-inner-light:#4b515b; --classic-inner-dark:#23262b; --classic-dark:#111316;
     --classic-title-start:#0d2558; --classic-title-end:#1f5b99; --classic-title-text:#ffffff;
     --classic-field:#191b1f; --classic-led:#28ee5c; --link-text:#7db8ff;
+    --classic-crt-bg:#071209; --classic-crt-text:#9ef6b4; --classic-crt-warn:#e6b022; --classic-crt-crit:#f04444;
     --classic-bevel-out:inset 1px 1px 0 var(--classic-light), inset -1px -1px 0 var(--classic-dark), inset 2px 2px 0 var(--classic-inner-light), inset -2px -2px 0 var(--classic-inner-dark);
     --classic-bevel-in:inset 1px 1px 0 var(--classic-inner-dark), inset -1px -1px 0 var(--classic-light), inset 2px 2px 0 var(--classic-dark), inset -2px -2px 0 var(--classic-inner-light);
 }
@@ -667,11 +669,13 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     --classic-light:#889180; --classic-inner-light:#4c5844; --classic-inner-dark:#282e22; --classic-dark:#282e22;
     --classic-title-start:#4c5844; --classic-title-end:#4c5844; --classic-title-text:#ffffff;
     --classic-field:#3e4637; --classic-led:#84b86a; --link-text:#d8cb74;
+    --classic-crt-bg:#3e4637; --classic-crt-text:#d8ded3; --classic-crt-warn:#c4b550; --classic-crt-crit:#d9534f;
     --classic-bevel-out:inset 1px 1px 0 var(--classic-light), inset -1px -1px 0 var(--classic-dark);
     --classic-bevel-in:inset 1px 1px 0 var(--classic-dark), inset -1px -1px 0 var(--classic-light);
 }
 body.classic-chrome {
     --small-radius:0px; --control-radius:0px; --surface-radius:0px; --composer-radius:0px;
+    --classic-bevel-thin-in:inset 1px 1px 0 var(--classic-inner-dark), inset -1px -1px 0 var(--classic-light);
 }
 body.classic-chrome button,
 body.classic-chrome input:not([type=checkbox]):not([type=radio]):not([type=range]),

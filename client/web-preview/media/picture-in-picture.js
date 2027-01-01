@@ -26,6 +26,36 @@ function button(document, name, label, click) {
     return element;
 }
 
+function applyTheme(card) {
+    // Classic themes override the inherited corner radii on the body.
+    const bodyStyle = getComputedStyle(document.body);
+    const token = (name, fallback) => bodyStyle.getPropertyValue(name).trim() || fallback;
+    const metric = (name, fallback) => {
+        const value = Number.parseFloat(bodyStyle.getPropertyValue(name));
+        return Number.isFinite(value) && value > 0 ? `${value}px` : `${fallback}px`;
+    };
+    card.style.setProperty("--pip-radius", token("--surface-radius", "12px"));
+    card.style.setProperty("--pip-deepest", token("--deepest", "#090a0d"));
+    card.style.setProperty("--pip-strong", token("--strong", "#fff"));
+    card.style.setProperty("--pip-on-scrim", token("--text-on-accent", "#fff"));
+    card.style.setProperty("--pip-hover", token("--hover", "#ffffff30"));
+    card.style.setProperty("--pip-focus", token("--focus-ring", "#fff"));
+    card.style.setProperty("--pip-brand", token("--brand", "#5865f2"));
+    card.style.setProperty("--pip-scrim", token("--scrim", "rgba(0,0,0,.68)"));
+    card.style.setProperty("--pip-button-radius", token("--control-radius", "8px"));
+    card.style.setProperty("--pip-track", token("--overlay-border", "#ffffff22"));
+    card.style.setProperty("--pip-selected", token("--selected", "#2c2c30"));
+    card.style.setProperty("--pip-control", metric("--control-compact", 32));
+    card.style.setProperty("--pip-control-height", metric("--control-height", 40));
+    card.style.setProperty("--pip-space-4", metric("--space-4", 4));
+    card.style.setProperty("--pip-space-8", metric("--space-8", 8));
+    card.style.setProperty("--pip-font-md", metric("--font-md", 14));
+    card.style.setProperty("--pip-font-caption", metric("--font-caption", 12));
+    card.style.setProperty("--pip-font", `${bodyStyle.fontSize} ${bodyStyle.fontFamily}`);
+    card.style.setProperty("--pip-button-edge", token("--classic-light", "transparent"));
+    card.style.setProperty("--pip-button-edge-down", token("--classic-dark", "transparent"));
+}
+
 export function toggleScreenMute(sound) {
     const muted = sound.muted || sound.volume <= 0;
     const volume = !muted ? sound.volume : Math.max(0.01, sound.lastAudibleVolume || 1);
@@ -55,6 +85,7 @@ export function createScreenPictureInPicture() {
     function finish(state) {
         if (state.finished) return;
         state.finished = true;
+        state.themeObserver?.disconnect();
         state.window?.removeEventListener("pagehide", state.onPageHide);
         if (state.video) {
             state.detachVideo(state.video);
@@ -122,13 +153,6 @@ export function createScreenPictureInPicture() {
 
     function mount(state, view) {
         const pipDocument = view.document;
-        const pageStyle = getComputedStyle(document.documentElement);
-        const bodyStyle = getComputedStyle(document.body);
-        const color = (name, fallback) => pageStyle.getPropertyValue(name).trim() || fallback;
-        const metric = (name, fallback) => {
-            const value = Number.parseFloat(pageStyle.getPropertyValue(name));
-            return Number.isFinite(value) && value > 0 ? `${value}px` : `${fallback}px`;
-        };
         pipDocument.documentElement.style.cssText = "height:100%;color-scheme:dark";
         pipDocument.body.replaceChildren();
         pipDocument.body.style.cssText = "height:100%;margin:0;overflow:hidden";
@@ -141,20 +165,20 @@ export function createScreenPictureInPicture() {
         const style = pipDocument.createElement("style");
         style.textContent = `
             * { box-sizing:border-box; }
-            #screen-pip { position:relative; display:grid; width:100%; height:100%; overflow:hidden; border-radius:var(--pip-radius); background:var(--pip-deepest); color:var(--pip-strong); font:var(--pip-font); }
+            #screen-pip { position:relative; display:grid; width:100%; height:100%; overflow:hidden; border-radius:var(--pip-radius); background:var(--pip-deepest); color:var(--pip-on-scrim); font:var(--pip-font); }
             #screen-pip video { width:100%; height:100%; max-height:none; object-fit:contain; background:var(--pip-deepest); }
             #screen-pip header { position:absolute; inset:0 0 auto; display:flex; align-items:flex-start; gap:var(--pip-space-8); height:72px; padding:12px; background:linear-gradient(var(--pip-scrim),var(--pip-scrim) 50%,transparent); pointer-events:none; opacity:0; }
             #screen-pip header .screen-pip-button { pointer-events:auto; }
             #screen-pip footer { position:absolute; inset:auto 0 0; display:flex; align-items:center; justify-content:flex-end; gap:var(--pip-space-4); padding:0 12px 16px; opacity:0; }
             #screen-pip:hover :is(header,footer), #screen-pip:has(:focus-visible) :is(header,footer) { opacity:1; }
-            #screen-pip-title { flex:1; min-width:0; overflow:hidden; color:var(--pip-strong); font-size:var(--pip-font-md); font-weight:700; white-space:nowrap; text-overflow:ellipsis; }
-            .screen-pip-button { display:grid; place-items:center; flex:none; width:var(--pip-control); height:var(--pip-control); padding:var(--pip-space-8); border:0; border-radius:var(--pip-button-radius); color:var(--pip-strong); background:color-mix(in srgb,var(--pip-deepest) 45%,transparent); cursor:pointer; }
-            .screen-pip-button:hover { background:var(--pip-hover); }
-            .screen-pip-button:active { background:var(--pip-selected); }
+            #screen-pip-title { flex:1; min-width:0; overflow:hidden; font-size:var(--pip-font-md); font-weight:700; white-space:nowrap; text-overflow:ellipsis; }
+            .screen-pip-button { display:grid; place-items:center; flex:none; width:var(--pip-control); height:var(--pip-control); padding:var(--pip-space-8); border:0; border-radius:var(--pip-button-radius); color:var(--pip-on-scrim); background:var(--pip-scrim); cursor:pointer; box-shadow:inset 0 0 0 1px var(--pip-button-edge); }
+            .screen-pip-button:hover { color:var(--pip-strong); background:var(--pip-hover); }
+            .screen-pip-button:active { color:var(--pip-strong); background:var(--pip-selected); box-shadow:inset 0 0 0 1px var(--pip-button-edge-down); }
             .screen-pip-button:focus-visible { outline:2px solid var(--pip-focus); outline-offset:-2px; }
             .screen-pip-button svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
             #screen-pip-volume { position:relative; display:flex; align-items:center; }
-            #screen-pip-volume-popup { position:absolute; bottom:100%; left:50%; display:flex; flex-direction:column; align-items:center; gap:var(--pip-space-4); width:var(--pip-control-height); height:min(calc(var(--pip-control-height) * 3),max(32px,calc(100vh - var(--pip-control) - 20px))); padding:4px 4px 8px; border-radius:var(--pip-button-radius); color:var(--pip-strong); background:var(--pip-scrim); transform:translateX(-50%); }
+            #screen-pip-volume-popup { position:absolute; bottom:100%; left:50%; display:flex; flex-direction:column; align-items:center; gap:var(--pip-space-4); width:var(--pip-control-height); height:min(calc(var(--pip-control-height) * 3),max(32px,calc(100vh - var(--pip-control) - 20px))); padding:4px 4px 8px; border-radius:var(--pip-button-radius); background:var(--pip-scrim); transform:translateX(-50%); }
             #screen-pip-volume-popup[hidden] { display:none; }
             #screen-pip-volume-value { font-size:var(--pip-font-caption); line-height:16px; }
             #screen-pip-volume-range {
@@ -162,30 +186,17 @@ export function createScreenPictureInPicture() {
                 appearance:none; writing-mode:vertical-lr; direction:rtl;
                 background:linear-gradient(to top,var(--pip-brand) var(--fill),var(--pip-track) var(--fill)) center / 2px calc(100% - 16px) no-repeat;
             }
-            #screen-pip-volume-range::-webkit-slider-thumb { appearance:none; width:16px; height:16px; background:var(--pip-strong); border-radius:50%; }
-            #screen-pip-volume-range::-moz-range-thumb { width:16px; height:16px; border:none; background:var(--pip-strong); border-radius:50%; }
+            #screen-pip-volume-range::-webkit-slider-thumb { appearance:none; width:16px; height:16px; background:var(--pip-on-scrim); border-radius:50%; }
+            #screen-pip-volume-range::-moz-range-thumb { width:16px; height:16px; border:none; background:var(--pip-on-scrim); border-radius:50%; }
         `;
         pipDocument.head.append(style);
 
         const card = pipDocument.createElement("main");
         card.id = "screen-pip";
-        card.style.setProperty("--pip-radius", metric("--surface-radius", 12));
-        card.style.setProperty("--pip-deepest", color("--deepest", "#090a0d"));
-        card.style.setProperty("--pip-strong", color("--strong", "#fff"));
-        card.style.setProperty("--pip-hover", color("--hover", "#ffffff30"));
-        card.style.setProperty("--pip-focus", color("--focus-ring", "#fff"));
-        card.style.setProperty("--pip-brand", color("--brand", "#5865f2"));
-        card.style.setProperty("--pip-scrim", color("--scrim", "rgba(0,0,0,.68)"));
-        card.style.setProperty("--pip-button-radius", metric("--control-radius", 8));
-        card.style.setProperty("--pip-track", color("--overlay-border", "#ffffff22"));
-        card.style.setProperty("--pip-selected", color("--selected", "#2c2c30"));
-        card.style.setProperty("--pip-control", metric("--control-compact", 32));
-        card.style.setProperty("--pip-control-height", metric("--control-height", 40));
-        card.style.setProperty("--pip-space-4", metric("--space-4", 4));
-        card.style.setProperty("--pip-space-8", metric("--space-8", 8));
-        card.style.setProperty("--pip-font-md", metric("--font-md", 14));
-        card.style.setProperty("--pip-font-caption", metric("--font-caption", 12));
-        card.style.setProperty("--pip-font", `${bodyStyle.fontSize} ${bodyStyle.fontFamily}`);
+        applyTheme(card);
+        state.themeObserver = new MutationObserver(() => applyTheme(card));
+        state.themeObserver.observe(document.documentElement, {attributeFilter:["style", "data-theme", "data-theme-id"]});
+        state.themeObserver.observe(document.body, {attributeFilter:["class"]});
         const video = pipDocument.createElement("video");
         video.autoplay = true;
         video.playsInline = true;

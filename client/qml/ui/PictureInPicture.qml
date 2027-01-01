@@ -26,7 +26,8 @@ App.StreamWindow {
     readonly property bool freeCefLayout: root.layout === "cef"
     readonly property color cardColor: root.audioLayout ? root.presentation.backgroundColor ?? Theme.bgFloating : Theme.bgDeepest
     readonly property bool lightAudioCard: root.audioLayout && root.relativeLuminance(root.cardColor) >= 0.18
-    readonly property color foreground: root.lightAudioCard ? Theme.bgDeepest : Theme.textStrong
+    readonly property color foreground: !root.audioLayout ? Theme.textOnAccent
+        : root.lightAudioCard ? Theme.bgDeepest : Theme.textStrong
     readonly property color progressOutline: root.lightAudioCard ? root.cardColor : Theme.dropShadow
     readonly property bool centeredAudioActions: root.audioLayout &&
         (root.presentation.actions ?? []).some(action => action.icon === "play" || action.icon === "pause")
@@ -44,7 +45,7 @@ App.StreamWindow {
     property bool presentationRequested: true
     property bool presentationReady: false
     readonly property bool presenting: root.visible && root.visibility !== Window.Minimized
-    readonly property real videoRadius: root.audioLayout ? Theme.radiusControl : root.cornerRadius
+    readonly property real videoRadius: root.audioLayout ? Theme.cornerRadius(Theme.radiusControl) : root.cornerRadius
     readonly property Item videoItem: videoLoader.item as Item
     readonly property Templates.Control focusedControl: chrome.Window.activeFocusItem as Templates.Control
     readonly property bool controlsShown: audioHint.running || windowHover.hovered || interaction.containsMouse || seekSlider?.pressed === true || volumeSlider?.pressed === true ||
@@ -84,7 +85,7 @@ App.StreamWindow {
     activateOnPointer: root.freeCefLayout
     transientParent: null
     color: "transparent"
-    cornerRadius: Theme.radiusSurface
+    cornerRadius: Theme.cornerRadius(Theme.radiusSurface)
     width: root.audioLayout ? minimumWidth : 480
     height: root.audioLayout ? 128 : 270
     minimumWidth: root.audioLayout ? Theme.controlHeightCompact * 12 : root.aspectRatioLocked ? 280 : Theme.controlHeightCompact * 7
@@ -259,7 +260,7 @@ App.StreamWindow {
                 text: root.label
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: Theme.textStrong
+                color: root.foreground
                 font.pixelSize: Theme.fontMd
                 font.weight: Font.Bold
             }
@@ -374,7 +375,7 @@ App.StreamWindow {
                             + " / " + root.formatTime(root.timeline?.duration ?? 0)
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        color: Theme.textStrong
+                        color: root.foreground
                         font.pixelSize: Theme.fontCaption
                         style: Text.Outline
                         styleColor: Theme.dropShadow
@@ -420,7 +421,7 @@ App.StreamWindow {
                             visible: !root.freeCefLayout && root.hasVolume && (muteButton.hovered || muteButton.visualFocus ||
                                 volumeHover.hovered || volumeBridgeHover.hovered || volumeSlider.pressed || volumeSlider.visualFocus || volumeClose.running)
                             color: root.lightAudioCard ? Theme.bgDeepest : Theme.scrim
-                            radius: Theme.radiusControl
+                            radius: Theme.cornerRadius(Theme.radiusControl)
                             MouseArea {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.AllButtons
@@ -444,7 +445,7 @@ App.StreamWindow {
                                 text: Math.round(volumeSlider.value) + "%"
                                 textFormat: Text.PlainText
                                 font.pixelSize: Theme.fontCaption
-                                color: Theme.textStrong
+                                color: root.audioLayout ? Theme.textStrong : root.foreground
                             }
                             DiscordSlider {
                                 id: volumeSlider
@@ -498,7 +499,7 @@ App.StreamWindow {
                                     width: Theme.space16
                                     height: width
                                     radius: width / 2
-                                    color: Theme.textStrong
+                                    color: root.audioLayout ? Theme.textStrong : root.foreground
                                 }
                             }
                         }
@@ -757,8 +758,9 @@ App.StreamWindow {
         implicitHeight: implicitWidth
         focusPolicy: Qt.TabFocus
         hoverEnabled: true
-        iconColor: enabled ? root.foreground : Theme.textDim
-        restColor: Theme.rgbaColor(Theme.bgDeepest.r, Theme.bgDeepest.g, Theme.bgDeepest.b, root.lightAudioCard ? 0.1 : 0.45)
+        iconColor: !enabled ? Theme.textDim : !root.audioLayout && (hovered || down) ? Theme.textStrong : root.foreground
+        restColor: !root.audioLayout ? Theme.scrim
+            : Theme.rgbaColor(Theme.bgDeepest.r, Theme.bgDeepest.g, Theme.bgDeepest.b, root.lightAudioCard ? 0.1 : 0.45)
         hoverColor: root.lightAudioCard ? Theme.rgbaColor(Theme.bgDeepest.r, Theme.bgDeepest.g, Theme.bgDeepest.b, 0.18) : Theme.bgHover
         pressedColor: root.lightAudioCard ? Theme.rgbaColor(Theme.bgDeepest.r, Theme.bgDeepest.g, Theme.bgDeepest.b, 0.24) : Theme.bgSelected
         Accessible.name: label
@@ -770,12 +772,6 @@ App.StreamWindow {
                 visible: true
                 text: button.tipText
             }
-        }
-        background: Rectangle {
-            radius: Theme.radiusControl
-            color: button.down ? button.pressedColor : button.hovered ? button.hoverColor : button.restColor
-            border.width: button.visualFocus ? Theme.space2 : 0
-            border.color: Theme.focusRing
         }
     }
 }

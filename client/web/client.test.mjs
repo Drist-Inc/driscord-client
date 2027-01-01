@@ -1449,6 +1449,30 @@ test("VoiceOverlay leaves another PiP alone and closes its own late window after
     assert.equal(existing.closed, false);
 });
 
+test("VoiceOverlay PiP follows the exact classic theme even when its base palette stays dark", async t => {
+    let enter;
+    const document = {
+        documentElement:{dataset:{theme:"dark",themeId:"classic-98-graphite"},style:{}},
+        body:{className:"classic-chrome"}, querySelectorAll:()=>[], querySelector:()=>null,
+    };
+    const child = {documentElement:{dataset:{},style:{}}, body:{}};
+    const api = {requestWindow:async()=>({document:child, addEventListener(){}})};
+    const mediaSession = {setActionHandler:(_, handler)=>{enter=handler;}};
+    withTestGlobals(t, {window:{documentPictureInPicture:api}, navigator:{mediaSession}, document});
+    const {overlayWindow} = await importTypeScript("./calls/overlay-window.ts");
+    const pip = overlayWindow(() => {});
+    pip.update(true, {width:240,height:100});
+    await enter();
+    assert.equal(child.documentElement.dataset.themeId, "classic-98-graphite");
+    for (const id of ["classic-hl1","classic-98","dark"]) {
+        document.documentElement.dataset.themeId = id;
+        document.body.className = id === "dark" ? "" : "classic-chrome";
+        pip.syncTheme();
+        assert.equal(child.documentElement.dataset.themeId, id);
+        assert.equal(child.body.className, document.body.className);
+    }
+});
+
 test("VoiceOverlay HUD metrics follow QML scaling and overflow rules", async () => {
     const {measureOverlayHud} = await importTypeScript("./calls/overlay-geometry.ts");
     const base = {areaHeight:600, boundsHeight:568, participantCount:3, disconnected:false, editing:false, handleAbove:false};

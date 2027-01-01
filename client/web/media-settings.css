@@ -754,7 +754,8 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
     padding:4px; background:var(--scrim); color:var(--text-on-accent); border-radius:var(--control-radius);
 }
 #call-stage .tile-controls button:hover, #call-stage .grid-fullscreen-exit:hover { background:var(--hover); }
-#call-stage .tile-controls button.stop:hover { background:var(--danger); }
+#call-stage .tile-controls button:is(:hover,:active) { color:var(--strong); }
+#call-stage .tile-controls button.stop:hover:not(:active) { background:var(--danger); color:var(--text-on-accent); }
 #call-stage .tile-controls button:active, #call-stage .grid-fullscreen-exit:active { background:var(--selected); }
 #call-stage .tile-controls button:focus-visible { outline-offset:-2px; }
 #call-stage .tile-controls svg, #call-stage .grid-fullscreen-exit svg { width:18px; height:18px; }
@@ -999,6 +1000,13 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
     top:calc(16px + var(--safe-top, 0px)); right:calc(16px + var(--safe-right, 0px));
 }
 #videos .media-stream-viewers-button:hover { background: var(--overlay-panel); }
+body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-viewers-button) {
+    box-shadow:inset 0 0 0 1px var(--classic-light); outline-offset:-2px;
+}
+body.classic-chrome :is(#call-stage .tile-controls button, #videos .media-stream-viewers-button):active {
+    box-shadow:inset 0 0 0 1px var(--classic-dark);
+}
+body.classic-chrome #videos .media-stream-viewers-button:active { background:var(--selected); color:var(--strong); }
 #videos .media-stream-viewers-button svg { width: 16px; height: 16px; }
 #videos .media-stream-viewers-count { text-align: center; }
 #videos .media-stream-viewers-popup {
@@ -1021,6 +1029,8 @@ body:has(.soundboard-popup[open]) #call.call-detached { --chrome-opacity:1; }
     font-weight:400; line-height:16px; user-select:text;
 }
 #videos .media-stream-viewers-popup[hidden] { display: none; }
+body.classic-chrome #videos .media-stream-viewers-popup { box-shadow:var(--classic-bevel-out); }
+body.classic-chrome #videos .media-stream-viewer-avatar { border-radius:0; }
 #videos .media-stream-viewers-popup > strong { font-size:var(--font-md); line-height:19px; }
 #videos .media-stream-viewers-popup > small { color:var(--muted); font-size:inherit; }
 #videos .media-stream-viewers-list:not([hidden]) {

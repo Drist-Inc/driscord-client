@@ -17,6 +17,7 @@ export function overlayWindow(refresh:()=>void) {
         const root = child.document.documentElement;
         root.lang = document.documentElement.lang;
         root.dataset.theme = document.documentElement.dataset.theme ?? "";
+        root.dataset.themeId = document.documentElement.dataset.themeId ?? "";
         root.style.cssText = document.documentElement.style.cssText;
         child.document.body.className = document.body.className;
     }

@@ -114,7 +114,7 @@ export function createVoiceOverlay(participants:()=>OverlayPerson[]) {
         else refresh();
     });
     const theme = new MutationObserver(() => { pip.syncTheme(); refresh(); });
-    theme.observe(document.documentElement, {attributeFilter:["style","data-theme","lang"]});
+    theme.observe(document.documentElement, {attributeFilter:["style","data-theme","data-theme-id","lang"]});
     theme.observe(document.body, {attributeFilter:["class"]});
     new MutationObserver(refresh).observe(document.body, {subtree:true, attributeFilter:["open"]});
     return {update, refresh};

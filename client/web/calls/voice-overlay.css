@@ -46,6 +46,16 @@
 .at-right .overlay-hud > .overlay-plate { align-self:flex-end; }
 .overlay-status { color:var(--yellow); }
 .overlay-more { color:var(--muted); }
+body.classic-chrome .overlay-plate {
+    background:var(--classic-crt-bg); color:var(--classic-crt-text); box-shadow:var(--classic-bevel-thin-in);
+}
+body.classic-chrome .overlay-status { color:var(--classic-crt-warn); }
+body.classic-chrome .overlay-plate svg { color:var(--classic-crt-crit); }
+body.classic-chrome .overlay-plate .overlay-streaming { color:var(--classic-led); }
+body.classic-chrome .overlay-face { border-radius:0; }
+body.classic-chrome .overlay-face::after { border-color:var(--classic-led); }
+body.classic-chrome .voice-overlay.editing::before { background:var(--panel); }
+body.classic-chrome .overlay-editor button { color:var(--strong); }
 .overlay-editor, .overlay-edge { display:none; }
 .editing > .overlay-editor {
     position:absolute; inset:auto 4px 4px; display:flex; align-items:center; justify-content:space-between;

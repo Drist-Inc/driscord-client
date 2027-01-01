@@ -705,6 +705,13 @@ Rectangle {
         }
     }
 
+    component TileControl: IconButton {
+        implicitWidth: root.actionSize
+        implicitHeight: root.actionSize
+        iconColor: hovered || down ? Theme.textStrong : Theme.textOnAccent
+        restColor: Theme.scrim
+    }
+
     Row {
         id: tileControls
         objectName: "tileControls"
@@ -714,88 +721,54 @@ Rectangle {
         spacing: Theme.space8
         anchors { right: parent.right; bottom: parent.bottom; bottomMargin: Theme.space12 + root.bottomOverlayInset; rightMargin: Theme.space12 + root.rightSafeInset }
 
-        IconButton {
+        TileControl {
             objectName: "collapseTileButton"
-            implicitWidth: root.actionSize
-            implicitHeight: root.actionSize
             visible: Platform.isMobile && !root.fullscreen
             icon.source: "qrc:/icons/chevron-down.svg"
-            iconColor: Theme.textOnAccent
-            restColor: Theme.scrim
             ToolTip.visible: hovered
             ToolTip.text: qsTr("Back to call")
             Accessible.name: ToolTip.text
             onClicked: root.activated()
         }
-        IconButton {
+        TileControl {
             objectName: "shareSettingsButton"
             id: shareSettingsButton
-            implicitWidth: root.actionSize
-            implicitHeight: root.actionSize
             focusPolicy: Qt.TabFocus
             visible: !root.ended && root.isStream && root.isYou && root.media.sharing
             icon.source: "qrc:/icons/settings.svg"
-            iconColor: Theme.textOnAccent
-            restColor: Theme.scrim
             ToolTip.visible: hovered || visualFocus
             ToolTip.text: qsTr("Stream settings")
             Accessible.name: ToolTip.text
             onClicked: root.shareSettingsRequested(root)
-
-            background: Rectangle {
-                radius: Theme.radiusControl
-                color: shareSettingsButton.down ? shareSettingsButton.pressedColor
-                    : shareSettingsButton.hovered ? shareSettingsButton.hoverColor : shareSettingsButton.restColor
-                border.width: shareSettingsButton.visualFocus ? 2 : 0
-                border.color: Theme.focusRing
-            }
         }
-        IconButton {
+        TileControl {
             objectName: "stopStreamButton"
-            implicitWidth: root.actionSize
-            implicitHeight: root.actionSize
             visible: !root.ended && root.isStream && (root.isYou || root.playing)
             icon.source: "qrc:/icons/monitor-off.svg"
-            iconColor: Theme.textOnAccent
-            restColor: Theme.scrim
+            iconColor: down ? Theme.textStrong : Theme.textOnAccent
             hoverColor: Theme.danger
             ToolTip.visible: hovered
             ToolTip.text: root.isYou ? qsTr("Stop streaming") : qsTr("Stop watching")
             onClicked: root.isYou ? root.media.stopSharing() : root.call.leaveStream(root.key)
         }
-        IconButton {
+        TileControl {
             id: pictureInPictureButton
             objectName: "pictureInPictureButton"
             visible: (Platform.supportsSeparateWindows || (Platform.isWeb && root.videoSinks.webPictureInPictureAvailable))
                 && !root.isYou && root.isStream && root.playing && !root.ended
             enabled: !Platform.isWeb || root.hasFrame
-            implicitWidth: root.actionSize
-            implicitHeight: root.actionSize
             focusPolicy: Qt.TabFocus
             icon.source: "qrc:/icons/picture-in-picture.svg"
-            iconColor: Theme.textOnAccent
-            restColor: Theme.scrim
             ToolTip.visible: hovered || visualFocus
             ToolTip.text: qsTr("Picture in picture")
             Accessible.name: ToolTip.text
             onClicked: root.pictureInPictureRequested()
-            background: Rectangle {
-                radius: Theme.radiusControl
-                color: pictureInPictureButton.down ? pictureInPictureButton.pressedColor
-                    : pictureInPictureButton.hovered ? pictureInPictureButton.hoverColor : pictureInPictureButton.restColor
-                border.width: pictureInPictureButton.visualFocus ? 2 : 0
-                border.color: Theme.focusRing
-            }
         }
-        IconButton {
+        TileControl {
             objectName: "fullscreenButton"
             visible: !Platform.isMobile || !root.fullscreen
-            implicitWidth: root.actionSize
-            implicitHeight: root.actionSize
             enabled: !root.ended || root.fullscreen
             icon.source: root.fullscreen ? "qrc:/icons/minimize.svg" : "qrc:/icons/maximize.svg"
-            iconColor: Theme.textOnAccent
-            restColor: Theme.scrim
             ToolTip.visible: hovered
             ToolTip.text: root.fullscreen ? qsTr("Exit full screen") : qsTr("Full screen")
             Accessible.name: ToolTip.text
