@@ -364,6 +364,7 @@ Rectangle {
         }
 
         RowLayout {
+            id: classicTitleRow
             anchors {
                 fill: parent
                 leftMargin: Theme.space8
@@ -673,9 +674,10 @@ Rectangle {
         visible: root.overlaysVisible && root.isStream && root.expanded && !root.minimal
         spacing: Theme.space8
         anchors {
-            top: parent.top; right: parent.right
+            top: parent.top
+            right: root.classicMonitorChrome ? classicMonitorTitlebar.right : parent.right
             topMargin: root.contentInset + root.topSafeInset + root.classicTitleHeight
-            rightMargin: root.contentInset + root.rightSafeInset
+            rightMargin: root.classicMonitorChrome ? classicTitleRow.anchors.rightMargin : root.contentInset + root.rightSafeInset
         }
         StreamViewers {
             id: viewersButton

@@ -1593,6 +1593,8 @@ UiTestCase {
             verify(title.visible);
             tryVerify(() => mode.width > 0
                 && Math.abs(title.width - mode.mapToItem(title, mode.width, 0).x - Theme.space4) <= 1);
+            tryVerify(() => Math.abs(mode.mapToItem(tile, mode.width, 0).x
+                - popOut.mapToItem(tile, popOut.width, 0).x) <= 0.5);
             endStream("p1");
             const ended = child(panel, "expandedTile");
             tryCompare(child(ended, "streamViewersButton"), "visible", false);
